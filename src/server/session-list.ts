@@ -1061,11 +1061,14 @@ export function readPiSessionMessages(cwd: string, sessionId: string): Message[]
 			messages.push(browserReplayMessage(e.message as Message));
 			messageIds.push(id);
 		} else if (type === "custom_message") {
+			// Pi stores the posting time on the entry; live events use epoch milliseconds.
+			const timestamp = typeof e.timestamp === "string" ? Date.parse(e.timestamp) : NaN;
 			messages.push({
 				role: "custom",
 				customType: e.customType,
 				content: e.content,
 				details: e.details,
+				timestamp: Number.isFinite(timestamp) ? timestamp : undefined,
 			} as unknown as Message);
 			messageIds.push(id);
 		}

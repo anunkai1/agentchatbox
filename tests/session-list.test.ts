@@ -702,10 +702,12 @@ describe("readPiSessionMessages", () => {
 		const custom = msgs[2] as {
 			role: string;
 			customType?: string;
+			timestamp?: number;
 			details?: { long?: string; short?: string };
 		};
 		expect(custom.role).toBe("custom");
 		expect(custom.customType).toBe("voice-reply");
+		expect(custom.timestamp).toBe(Date.parse("2026-06-15T12:00:01.000Z"));
 		expect(custom.details?.long).toBe("the long variant");
 		expect(custom.details?.short).toBe("the short variant");
 	});

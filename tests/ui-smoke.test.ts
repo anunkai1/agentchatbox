@@ -3962,6 +3962,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 							{
 								...report,
 								content: "Done; read worker report",
+								timestamp: Date.parse("2026-11-28T14:12:00Z"),
 								details: { source: "delegate", worker: "w-1" },
 							},
 						],
@@ -4008,6 +4009,9 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await expect.poll(() => answers.count()).toBe(2);
 			await checkControls(1);
 			expect(await page.locator(".row-note .assistant-controls").count()).toBe(0);
+			const posted = page.locator(".row-note .msg-ts");
+			expect(await posted.isVisible()).toBe(true);
+			expect(await posted.innerText()).toContain("29 November 2026, 12:12am · ");
 			await answers.nth(0).locator('[data-voice-variant="short"]').click();
 			await expect.poll(() => prompts.length).toBe(1);
 			expect(prompts[0]).toContain('/voice-last short --match "✅ Worker done: Fix page');
