@@ -725,10 +725,15 @@ export function registerClaudeDelegate(
 	// Claude session in order.
 	let queue: Promise<void> = Promise.resolve();
 
-	// "claude-sticky" is set only while this chat is on Claude Code, so ACB's
-	// settings toggle can show and flip the per-chat state.
 	const restoreStatus = (ctx: StatusContext) => {
 		ctx.ui.setStatus("claude-delegate", statusText(store.readMode()));
+		ctx.ui.setStatus(
+			"claude-models",
+			JSON.stringify({
+				active: sticky ?? null,
+				models: DELEGATION_MODES.map((id) => ({ id, label: statusText(id) })),
+			}),
+		);
 		ctx.ui.setStatus("claude-sticky", sticky ? statusText(sticky) : undefined);
 	};
 
@@ -995,7 +1000,11 @@ export function registerClaudeDelegate(
 		description:
 			"send a task straight to headless Claude Code: /cc [opus|sonnet|haiku] <task>; /cc on|off keeps this chat on Claude Code; /cc stop [all] cancels; /cc ps lists runs; /cc new starts a fresh conversation",
 		handler: async (rawArgs, ctx) => {
-			const control = parseCcControl(rawArgs);
+			// A picker selection can return to Pi and change models in one command.
+			// Keep Claude Code selected if Pi rejects the requested model, including
+			// when the user picks the Pi model this chat already had underneath.
+			const target = /^off\s+([^\s/]+)\/(\S+)$/i.exec(rawArgs.trim());
+			const control = parseCcControl(target ? "off" : rawArgs);
 			if (control?.kind === "ps") {
 				const runs = registry.list();
 				ctx.ui.notify(
@@ -1029,6 +1038,18 @@ export function registerClaudeDelegate(
 				return;
 			}
 			if (control?.kind === "off") {
+				if (target) {
+					try {
+						const model = ctx.modelRegistry.find(target[1], target[2]);
+						if (!model || !(await pi.setModel(model))) {
+							ctx.ui.notify("Could not switch: the selected Pi model is unavailable.", "error");
+							return;
+						}
+					} catch (error) {
+						ctx.ui.notify(`Could not switch models: ${String(error)}`, "error");
+						return;
+					}
+				}
 				if (sticky) pi.appendEntry(STICKY_ENTRY_TYPE, { mode: "off" });
 				sticky = undefined;
 				restoreStatus(ctx);

@@ -74,7 +74,13 @@ import {
 	visibleSessionRows,
 } from "./session-tree.js";
 import { installSidebarSwipe } from "./sidebar-swipe.js";
-import { GLOBAL_PROJECT_ID, type PersistedMessage, state, voiceRewriteLabel } from "./state.js";
+import {
+	activeChatModelLabel,
+	GLOBAL_PROJECT_ID,
+	type PersistedMessage,
+	state,
+	voiceRewriteLabel,
+} from "./state.js";
 import { applyTheme } from "./theme.js";
 import { formatAbsolute, formatRelative } from "./time.js";
 import { forkPath, sessionPath } from "./url.js";
@@ -1803,11 +1809,8 @@ const voiceSlotHtml = new WeakMap<HTMLElement, string>();
 
 export function refreshStatus(): void {
 	refreshNotices();
-	// The human-readable model label is resolved once per model change
-	// (see state.refreshCurrentModelLabel) instead of searching the model
-	// list here on every status tick. Falls back to the raw id when no
-	// friendly name is known.
-	const modelLabel = state.currentModelLabel || state.currentModelId || "(no model)";
+	const usingClaudeCode = Boolean(state.extensionStatusLabels["claude-sticky"]);
+	const modelLabel = activeChatModelLabel();
 
 	// Escape the dynamic bits we interpolate into innerHTML below.
 	const esc = escapeHtml;
@@ -1818,11 +1821,18 @@ export function refreshStatus(): void {
 	const coreEl = $<HTMLSpanElement>("#status-core");
 	if (coreEl) {
 		// Core slot — clickable chips: ♥ pinned model · think level · visual context meter (click to compact).
-		const modelTitle = `Pinned (♥) models — click to switch quickly (current id: ${state.currentModelId ?? "…"})`;
+		const modelTitle = usingClaudeCode
+			? `Choose model — current: ${modelLabel}`
+			: `Pinned (♥) models — click to switch quickly (current id: ${state.currentModelId ?? "…"})`;
+		const chooseLabel = usingClaudeCode ? "Choose model" : "Choose pinned model";
 		const core = [
-			`<button type="button" class="status-core-btn status-model-chip" data-status-model title="${esc(modelTitle)}" aria-label="Choose pinned model">${esc(modelLabel)}</button>`,
-			`<button type="button" class="status-core-btn status-think-chip" data-status-think title="Thinking level (/think)" aria-label="Choose thinking level">think: ${esc(state.currentThinking)}</button>`,
-			contextFillHtml(),
+			`<button type="button" class="status-core-btn status-model-chip" data-status-model="${usingClaudeCode ? "all" : "pinned"}" title="${esc(modelTitle)}" aria-label="${chooseLabel}">${esc(modelLabel)}</button>`,
+			...(!usingClaudeCode
+				? [
+						`<button type="button" class="status-core-btn status-think-chip" data-status-think title="Thinking level (/think)" aria-label="Choose thinking level">think: ${esc(state.currentThinking)}</button>`,
+						contextFillHtml(),
+					]
+				: []),
 		].join(" ");
 		if (voiceSlotHtml.get(coreEl) !== core) {
 			voiceSlotHtml.set(coreEl, core);
@@ -1877,7 +1887,7 @@ export function refreshStatus(): void {
 	// Pro"), otherwise fall back to the raw id. Keep the raw id in the
 	// title attribute for hover-tooltips.
 	mp.textContent = modelLabel;
-	mp.title = `All models (/model) — current id: ${state.currentModelId ?? "…"}`;
+	mp.title = `All models (/model) — current: ${usingClaudeCode ? modelLabel : (state.currentModelId ?? "…")}`;
 }
 
 /**

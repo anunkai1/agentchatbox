@@ -5,7 +5,7 @@
 
 import type { SessionSummary } from "../shared/protocol.js";
 import { el, mountModal } from "./dom.js";
-import { state } from "./state.js";
+import { isActivePiModel, state } from "./state.js";
 
 export interface QuickSwitcherCommand {
 	name: string;
@@ -161,12 +161,11 @@ export function openQuickSwitcher(ctx: QuickSwitcherContext, initialQuery = ""):
 
 	const modelItems: QuickItem[] = state.availableModels.map((m) => {
 		const label = m.name ?? m.id;
-		const isCurrent = m.id === state.currentModelId;
 		return {
 			section: "Models",
 			label,
 			meta: m.id === label ? m.provider : `${m.provider} · ${m.id}`,
-			badge: isCurrent ? "active" : undefined,
+			badge: isActivePiModel(m) ? "active" : undefined,
 			searchText: `${label} ${m.id} ${m.provider} model`.toLowerCase(),
 			run: () => ctx.onSelectModel(m.id, m.provider),
 		};

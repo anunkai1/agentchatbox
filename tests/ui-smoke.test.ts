@@ -3384,6 +3384,97 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 		}
 	});
 
+	it("chooses Claude Code and returns to the previous Pi model through one picker", async () => {
+		const { page } = await openPage("/");
+		try {
+			const choices = [
+				{ id: "opus", label: "Opus 5.5 · high" },
+				{ id: "sonnet", label: "Sonnet · high" },
+				{ id: "haiku", label: "Haiku · high" },
+			];
+			let active: string | null = null;
+			const requests: string[] = [];
+			let completeSwitch: ((ok: boolean) => void) | undefined;
+			await page.routeWebSocket(/\/api\/chat$/, (ws) => {
+				const send = (frame: object) => ws.send(JSON.stringify(frame));
+				const status = (statusKey: string, statusText?: string) =>
+					send({
+						type: "event",
+						event: { type: "extension_ui_request", method: "setStatus", statusKey, statusText },
+					});
+				const publishChoices = () => {
+					status("claude-models", JSON.stringify({ active, models: choices }));
+					status("claude-sticky", choices.find((choice) => choice.id === active)?.label);
+				};
+				ws.onMessage((raw) => {
+					const message = JSON.parse(String(raw));
+					if (message.type === "init") {
+						send({
+							type: "ready",
+							sessionId: "live-session-001",
+							provider: "zai",
+							modelId: "glm-5.2",
+							thinkingLevel: "off",
+						});
+						publishChoices();
+					} else if (message.type === "prompt") {
+						requests.push(message.text);
+						completeSwitch = (ok) => {
+							if (ok) {
+								active = message.text.startsWith("/cc on ") ? message.text.slice(7) : null;
+								publishChoices();
+							}
+							send({ type: "sendResult", requestId: message.requestId, accepted: true });
+						};
+					}
+				});
+			});
+			await page.reload();
+			const header = page.locator("#model-picker");
+			const input = page.locator("#input");
+			await expect.poll(() => header.innerText()).toBe("Model 1");
+			await header.click();
+			const picker = page.getByRole("dialog", { name: "Choose model" });
+			await picker.getByRole("button", { name: "Claude Code models", exact: true }).click();
+			const sonnet = picker.getByRole("button", { name: "Sonnet · high", exact: true });
+			await sonnet.focus();
+			await page.keyboard.press("Enter");
+			await expect.poll(() => requests.at(-1)).toBe("/cc on sonnet");
+			expect(await input.isDisabled()).toBe(true);
+			expect(await header.innerText()).toBe("Model 1");
+			completeSwitch?.(true);
+			await expect.poll(() => header.innerText()).toBe("Claude Code · Sonnet · high");
+			await expect.poll(() => input.isEnabled()).toBe(true);
+
+			await page.reload();
+			await expect.poll(() => header.innerText()).toBe("Claude Code · Sonnet · high");
+			expect(await page.locator("[data-status-think]").count()).toBe(0);
+			await input.fill("Keep this draft");
+			await page.locator("#status-bar [data-status-model]").click();
+			expect(await sonnet.getAttribute("aria-current")).toBe("true");
+			const previous = picker.locator('[data-model-id="glm-5.2"] .model-row-info');
+			expect(await previous.getAttribute("aria-current")).toBeNull();
+			await picker.getByRole("searchbox", { name: "Filter models" }).fill("glm-5.2");
+			await previous.click();
+			await expect.poll(() => requests.at(-1)).toBe("/cc off zai/glm-5.2");
+			completeSwitch?.(false);
+			await expect.poll(() => input.isEnabled()).toBe(true);
+			expect(await input.inputValue()).toBe("Keep this draft");
+			expect(await header.innerText()).toBe("Claude Code · Sonnet · high");
+
+			await header.click();
+			await picker.getByRole("searchbox", { name: "Filter models" }).fill("glm-5.2");
+			await previous.click();
+			await expect.poll(() => requests.length).toBe(3);
+			completeSwitch?.(true);
+			await expect.poll(() => header.innerText()).toBe("Model 1");
+			await expect.poll(() => input.isEnabled()).toBe(true);
+			expect(await input.inputValue()).toBe("Keep this draft");
+		} finally {
+			await page.close();
+		}
+	});
+
 	it("pins beyond five models even when saved pins are unavailable, and preserves them on reload", async () => {
 		const { page } = await openPage("/");
 		const pin = (model: { id: string; provider: string }) => ({

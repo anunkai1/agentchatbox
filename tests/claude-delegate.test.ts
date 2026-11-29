@@ -374,6 +374,8 @@ function harness(
 	const registry = new RunRegistry(runsDir, () => true);
 	const notify = vi.fn();
 	const setStatus = vi.fn();
+	const setModel = vi.fn(async (_model: unknown) => true);
+	const findModel = vi.fn((provider: string, id: string) => ({ provider, id }));
 	const sendMessage = vi.fn();
 	const appendEntry = vi.fn((customType: string, data: unknown) => {
 		entries.push({ type: "custom", customType, data });
@@ -400,6 +402,7 @@ function harness(
 			},
 			sendMessage,
 			appendEntry,
+			setModel,
 		} as never,
 		store as never,
 		"/tmp/claude-delegate-workspace",
@@ -415,6 +418,7 @@ function harness(
 	const appendMessage = vi.fn();
 	const uiCtx = {
 		ui,
+		modelRegistry: { find: findModel },
 		sessionManager: {
 			getSessionId: () => "chat-1",
 			getEntries: () => entries,
@@ -429,6 +433,8 @@ function harness(
 		},
 		command: handlers.claude!,
 		cc: handlers.cc!,
+		setModel,
+		findModel,
 		sessionStart: () => sessionStart?.({}, uiCtx),
 		input: (text: string, extra: Record<string, unknown> = {}) =>
 			input?.({ type: "input", text, source: "rpc", ...extra }, uiCtx),
@@ -637,6 +643,40 @@ describe("claude-delegate sticky mode", () => {
 		expect(h.input("back to pi")).toEqual({ action: "continue" });
 		expect(h.appendEntry).toHaveBeenLastCalledWith(STICKY_ENTRY_TYPE, { mode: "off" });
 		expect(h.ui.setStatus).toHaveBeenLastCalledWith("claude-sticky", undefined);
+	});
+
+	it("publishes the picker options and only leaves Claude Code after Pi accepts the model", async () => {
+		const h = harness("sonnet", { opus: "claude-opus-5-5" }, ok);
+		h.sessionStart();
+		expect(h.ui.setStatus).toHaveBeenCalledWith(
+			"claude-models",
+			JSON.stringify({
+				active: null,
+				models: [
+					{ id: "opus", label: "Opus 5.5 · high" },
+					{ id: "sonnet", label: "Sonnet · high" },
+					{ id: "haiku", label: "Haiku · high" },
+				],
+			}),
+		);
+		await h.cc("on haiku", h.uiCtx);
+		expect(h.mode).toBe("sonnet"); // Picking for this chat didn't change the default.
+		expect(h.ui.setStatus).toHaveBeenCalledWith(
+			"claude-models",
+			expect.stringContaining('"active":"haiku"'),
+		);
+
+		h.setModel.mockResolvedValueOnce(false);
+		await h.cc("off openrouter/org/model-A", h.uiCtx);
+		expect(h.findModel).toHaveBeenCalledWith("openrouter", "org/model-A");
+		expect(h.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("unavailable"), "error");
+		expect(h.appendEntry).toHaveBeenLastCalledWith(STICKY_ENTRY_TYPE, { mode: "haiku" });
+
+		await h.cc("off openrouter/org/model-A", h.uiCtx);
+		expect(h.setModel).toHaveBeenLastCalledWith({ provider: "openrouter", id: "org/model-A" });
+		expect(h.appendEntry).toHaveBeenLastCalledWith(STICKY_ENTRY_TYPE, { mode: "off" });
+		expect(h.ui.setStatus).toHaveBeenLastCalledWith("claude-sticky", undefined);
+		expect(h.input("back on Pi")).toEqual({ action: "continue" });
 	});
 
 	it("mirrors each reply as an assistant message so pi saves the chat", async () => {

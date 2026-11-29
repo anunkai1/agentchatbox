@@ -2898,7 +2898,7 @@ body.sidebar-resizing iframe {
 .status-core-btn.status-context-btn::after {
 	content: none;
 }
-.status-model-chip::before {
+.status-model-chip[data-status-model="pinned"]::before {
 	content: "♥ ";
 	color: #f472b6;
 }

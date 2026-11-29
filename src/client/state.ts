@@ -434,8 +434,23 @@ export function refreshCurrentModelLabel(): void {
 		state.currentModelLabel = "(no model)";
 		return;
 	}
-	const opt = state.availableModels.find((m) => m.id === id);
+	const opt = state.availableModels.find(
+		(m) => m.id === id && m.provider === state.currentProvider,
+	);
 	state.currentModelLabel = opt?.name ?? id;
+}
+
+export function activeChatModelLabel(): string {
+	const claude = state.extensionStatusLabels["claude-sticky"];
+	return claude ? `Claude Code · ${claude}` : state.currentModelLabel;
+}
+
+export function isActivePiModel(m: ModelOption): boolean {
+	return (
+		!state.extensionStatusLabels["claude-sticky"] &&
+		m.id === state.currentModelId &&
+		m.provider === state.currentProvider
+	);
 }
 
 /**

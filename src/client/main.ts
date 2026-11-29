@@ -101,6 +101,7 @@ import {
 	openThinkPicker,
 	renderSessionsIntoPicker,
 	resetChatState,
+	selectModel,
 	setChatControls,
 	showSlashMenu,
 } from "./slashes.js";
@@ -1754,14 +1755,7 @@ async function boot(): Promise<void> {
 				onOpenCompact: openCompactDialog,
 				onOpenPinnedModels: openPinnedModelPicker,
 				onOpenAllModels: openModelPicker,
-				onSelectModel: (modelId, provider) => {
-					state.currentModelId = modelId;
-					state.currentProvider = provider;
-					state.pendingModelSet = modelId;
-					refreshCurrentModelLabel();
-					chatClient.setModel(modelId, provider);
-					refreshStatus();
-				},
+				onSelectModel: (id, provider) => selectModel({ id, provider }),
 				onRunSlash: (commandName, needsArgument) => {
 					const input = $<HTMLTextAreaElement>("#input");
 					if (needsArgument) {
@@ -1918,6 +1912,22 @@ async function boot(): Promise<void> {
 
 	setChatControls({
 		setModel: (modelId, provider) => chatClient.setModel(modelId, provider),
+		switchClaudeRoute: (command) => {
+			if (sessionSwitch || pendingSend || sessionMoving) return false;
+			if (state.isStreaming || claudeRunActive()) {
+				showToast("Wait for the current reply to finish before switching models.", "warning");
+				return false;
+			}
+			const id = uuid();
+			if (!mainReady || !chatClient.prompt(command, undefined, id)) {
+				showToast("Reconnect the chat before switching models.", "warning");
+				return false;
+			}
+			// Wait until the extension confirms the switch before sending the draft.
+			pendingSend = { id, commit: () => {} };
+			updateComposerLock();
+			return true;
+		},
 		setThinking: (level) => chatClient.setThinking(level),
 		abort: () => stopRun(),
 		compact: (customInstructions) => chatClient.compact(customInstructions),

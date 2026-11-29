@@ -30,8 +30,10 @@ import {
 } from "./render.js";
 import { services } from "./services.js";
 import {
+	activeChatModelLabel,
 	defaultModelForNewChats,
 	GLOBAL_PROJECT_ID,
+	isActivePiModel,
 	type ModelOption,
 	refreshCurrentModelLabel,
 	state,
@@ -317,6 +319,7 @@ export function isKnownSlash(s: string): boolean {
  */
 export interface ChatControls {
 	setModel(modelId: string, provider: string): void;
+	switchClaudeRoute(command: string): boolean;
 	setThinking(level: ThinkingLevel): void;
 	abort(): void;
 	/** Compact the context now (pi aborts any in-flight run first). */
@@ -685,8 +688,36 @@ function makeKeyboardClickable(element: HTMLElement, activate: () => void): void
 // ---------------------------------------------------------------------------
 // Picker dialogs
 // ---------------------------------------------------------------------------
+const CLAUDE_CODE_GROUP = "Claude Code";
+
+/** The extension owns the options and the current Claude Code choice. */
+function claudePickerOptions(): { models: ModelOption[]; active: string | null } {
+	const published = state.extensionStatusLabels["claude-models"];
+	if (published) {
+		try {
+			const { active, models } = JSON.parse(published);
+			if (Array.isArray(models)) {
+				return {
+					active: typeof active === "string" ? active : null,
+					models: models.flatMap((model) =>
+						typeof model?.id === "string" &&
+						/^[a-z]+$/.test(model.id) &&
+						typeof model.label === "string"
+							? [{ id: model.id, provider: CLAUDE_CODE_GROUP, name: model.label }]
+							: [],
+					),
+				};
+			}
+		} catch {
+			// Ignore an unreadable extension status; native models are unaffected.
+		}
+	}
+	return { models: [], active: null };
+}
+
 export function openModelPicker(): void {
-	if (state.availableModels.length === 0) {
+	const claude = claudePickerOptions();
+	if (state.availableModels.length === 0 && claude.models.length === 0) {
 		appendError("No models available (server has no provider keys configured).");
 		return;
 	}
@@ -695,6 +726,9 @@ export function openModelPicker(): void {
 	const groups = new Map<string, ModelOption[]>();
 	const pinned = state.availableModels.filter(isPinnedModel);
 	if (pinned.length) groups.set("__pinned__", pinned);
+	if (claude.models.length) groups.set(CLAUDE_CODE_GROUP, claude.models);
+	const isActive = (m: ModelOption) =>
+		m.provider === CLAUDE_CODE_GROUP ? m.id === claude.active : isActivePiModel(m);
 	for (const m of state.availableModels) {
 		const list = groups.get(m.provider) ?? [];
 		list.push(m);
@@ -740,19 +774,16 @@ export function openModelPicker(): void {
 
 	for (const [provider, models] of groups) {
 		const isPinnedGroup = provider === "__pinned__";
-		const activeInGroup = models.some((m) => m.id === state.currentModelId);
+		const isClaudeGroup = provider === CLAUDE_CODE_GROUP;
+		const active = models.find(isActive);
 
 		const headerLabel = el(
 			"span",
 			{ class: `model-group-title${isPinnedGroup ? " model-group-title-pinned" : ""}` },
 			`${isPinnedGroup ? "♥ Pinned" : provider} · ${models.length}`,
 		);
-		const activeTag = activeInGroup
-			? el(
-					"span",
-					{ class: "model-group-active" },
-					models.find((m) => m.id === state.currentModelId)?.name ?? state.currentModelId ?? "",
-				)
+		const activeTag = active
+			? el("span", { class: "model-group-active" }, active.name ?? active.id)
 			: null;
 
 		const header = el("div", {
@@ -777,6 +808,21 @@ export function openModelPicker(): void {
 			row.dataset.modelId = m.id;
 			row.dataset.modelProvider = m.provider;
 			const info = el("button", { class: "model-row-info", type: "button" });
+			if (isActive(m)) {
+				row.classList.add("active");
+				info.setAttribute("aria-current", "true");
+			}
+			const choose = () => {
+				const selected = isClaudeGroup
+					? chatControls?.switchClaudeRoute(`/cc on ${m.id}`)
+					: selectModel(m);
+				if (selected) overlay.remove();
+			};
+			info.addEventListener("click", choose);
+			// Preserve clicks in the row's padding without nesting interactive controls.
+			row.addEventListener("click", (event) => {
+				if (event.target === row) choose();
+			});
 			const main = el("span", { class: "model-name" }, m.name ?? m.id);
 			if (m.reasoning) {
 				main.append(
@@ -795,8 +841,13 @@ export function openModelPicker(): void {
 				);
 			}
 			info.append(main);
-			info.append(el("span", { class: "model-provider" }, m.id === m.name ? "" : m.id));
+			if (!isClaudeGroup) {
+				info.append(el("span", { class: "model-provider" }, m.id === m.name ? "" : m.id));
+			}
 			row.append(info);
+			rows.append(row);
+			raw.push(row);
+			if (isClaudeGroup) continue;
 
 			// Star button: set / clear the Global default for new chats.
 			// stopPropagation so the row click (which switches the live
@@ -839,20 +890,6 @@ export function openModelPicker(): void {
 				togglePinnedModel(box, m);
 			});
 			row.append(heart);
-
-			if (m.id === state.currentModelId) row.classList.add("active");
-			const choose = () => {
-				selectModel(m);
-				overlay.remove();
-			};
-			info.addEventListener("click", choose);
-			// Preserve clicks in the row's padding without nesting interactive
-			// controls inside a role=button (which hides their semantics).
-			row.addEventListener("click", (event) => {
-				if (event.target === row) choose();
-			});
-			rows.append(row);
-			raw.push(row);
 		}
 
 		const group = el("div", { class: "model-group" });
@@ -864,7 +901,7 @@ export function openModelPicker(): void {
 
 		// Default state: collapsed, EXCEPT the group holding the
 		// currently selected model so you can see what's active.
-		setExpanded(refs, activeInGroup);
+		setExpanded(refs, Boolean(active));
 
 		makeKeyboardClickable(header, () => {
 			// When a filter is active, the filter handler drives
@@ -889,7 +926,8 @@ export function openModelPicker(): void {
 				const row = g.raw[i];
 				const name = (m.name ?? m.id).toLowerCase();
 				const id = m.id.toLowerCase();
-				const match = !q || name.includes(q) || id.includes(q);
+				const match =
+					!q || name.includes(q) || id.includes(q) || m.provider.toLowerCase().includes(q);
 				row.classList.toggle("hidden", !match);
 				if (match) visible++;
 			}
@@ -900,10 +938,7 @@ export function openModelPicker(): void {
 				// matches are visible without an extra click.
 				setExpanded(g, visible > 0);
 			} else {
-				setExpanded(
-					g,
-					g.all.some((m) => m.id === state.currentModelId),
-				);
+				setExpanded(g, g.all.some(isActive));
 			}
 		}
 	};
@@ -929,13 +964,18 @@ export function openModelPicker(): void {
  * while marking the model as "pending" so the server's next `ready`
  * event confirms it (see onReady in boot()).
  */
-function selectModel(m: ModelOption): void {
+export function selectModel(m: ModelOption): boolean {
+	if (!chatControls) return false;
+	if (state.extensionStatusLabels["claude-sticky"]) {
+		return chatControls.switchClaudeRoute(`/cc off ${m.provider}/${m.id}`);
+	}
 	state.currentModelId = m.id;
 	state.currentProvider = m.provider;
-	state.currentModelLabel = m.name ?? m.id;
+	refreshCurrentModelLabel();
 	state.pendingModelSet = m.id;
-	chatControls?.setModel(m.id, m.provider);
+	chatControls.setModel(m.id, m.provider);
 	refreshStatus();
+	return true;
 }
 
 /**
@@ -944,7 +984,7 @@ function selectModel(m: ModelOption): void {
  * offers an "All models…" action to jump to the full picker.
  */
 export function openPinnedModelPicker(): void {
-	if (state.availableModels.length === 0) {
+	if (state.extensionStatusLabels["claude-sticky"] || state.availableModels.length === 0) {
 		openModelPicker();
 		return;
 	}
@@ -994,10 +1034,9 @@ export function openPinnedModelPicker(): void {
 			),
 		);
 		row.append(info);
-		if (m.id === state.currentModelId) row.classList.add("active");
+		if (isActivePiModel(m)) row.classList.add("active");
 		makeKeyboardClickable(row, () => {
-			selectModel(m);
-			overlay.remove();
+			if (selectModel(m)) overlay.remove();
 		});
 		box.append(row);
 	}
@@ -1456,13 +1495,12 @@ export function openModelsPanel(): void {
 	// ── Conversation ──────────────────────────────────────────────
 	box.append(svcSection("Conversation"));
 
-	const chatId = state.currentModelId ?? "(none)";
-	const chatProvider = state.currentProvider ? `${state.currentProvider} / ` : "";
+	const usingClaudeCode = Boolean(state.extensionStatusLabels["claude-sticky"]);
 	box.append(
 		svcRow(
 			"Chat model",
 			"Replies, tool use, coding. The main model — switchable here.",
-			modelLine(pill("live", "live"), `${chatProvider}${chatId}`),
+			modelLine(pill("live", "live"), activeChatModelLabel()),
 			hint("switch → ", kbd("/model")),
 			() => {
 				overlay.remove();
@@ -1471,18 +1509,20 @@ export function openModelsPanel(): void {
 		),
 	);
 
-	box.append(
-		svcRow(
-			"Thinking level",
-			"Extended reasoning budget for the chat model.",
-			modelLine(pill("live", "live"), state.currentThinking),
-			hint("switch → ", kbd("/think low")),
-			() => {
-				overlay.remove();
-				openThinkPicker();
-			},
-		),
-	);
+	if (!usingClaudeCode) {
+		box.append(
+			svcRow(
+				"Thinking level",
+				"Extended reasoning budget for the chat model.",
+				modelLine(pill("live", "live"), state.currentThinking),
+				hint("switch → ", kbd("/think low")),
+				() => {
+					overlay.remove();
+					openThinkPicker();
+				},
+			),
+		);
+	}
 
 	// ── Media ─────────────────────────────────────────────────────
 	box.append(svcSection("Media generation & analysis"));
@@ -1738,19 +1778,18 @@ export function openOverflowMenu(): void {
 	};
 
 	const chatRows = [
-		actionRow(
-			"Model",
-			state.currentModelId ?? "—",
-			closeThen(openModelPicker),
-			"Choose chat model",
-		),
-		actionRow(
-			"Thinking",
-			state.currentThinking,
-			closeThen(openThinkPicker),
-			"Choose thinking level",
-		),
+		actionRow("Model", activeChatModelLabel(), closeThen(openModelPicker), "Choose chat model"),
 	];
+	if (!state.extensionStatusLabels["claude-sticky"]) {
+		chatRows.push(
+			actionRow(
+				"Thinking",
+				state.currentThinking,
+				closeThen(openThinkPicker),
+				"Choose thinking level",
+			),
+		);
+	}
 	if (
 		state.capabilities?.some((command) => command.name === "fast" && command.source !== "skill")
 	) {
@@ -1770,23 +1809,10 @@ export function openOverflowMenu(): void {
 	) {
 		chatRows.push(
 			actionRow(
-				"Claude Code model",
-				state.extensionStatusLabels["claude-delegate"] ?? "Sonnet",
+				"Claude Code defaults",
+				state.extensionStatusLabels["claude-delegate"] ?? "Checking…",
 				closeThen(() => services.sendSlashCommand?.("/claude menu")),
-				"Choose the default Claude Code model for /cc (Opus, Sonnet, Haiku)",
-			),
-		);
-		// Per-chat sticky mode (/cc on|off). The extension sets the
-		// "claude-sticky" label only while this chat routes to Claude Code.
-		const sticky = state.extensionStatusLabels["claude-sticky"];
-		chatRows.push(
-			actionRow(
-				"Chat → Claude Code",
-				sticky ? `On · ${sticky}` : "Off",
-				closeThen(() => services.sendSlashCommand?.(sticky ? "/cc off" : "/cc on")),
-				sticky
-					? "Send this chat's messages back to pi (/cc off)"
-					: "Send every message in this chat to Claude Code (/cc on)",
+				"Configure the default Claude Code model and effort",
 			),
 		);
 	}
