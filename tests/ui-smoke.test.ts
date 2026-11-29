@@ -3384,10 +3384,11 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 		}
 	});
 
-	it("chooses Claude Code and returns to the previous Pi model through one picker", async () => {
+	it("uses one picker for Claude Code and Pi, and one Thinking setting", async () => {
 		const { page } = await openPage("/");
 		try {
 			const choices = [
+				{ id: "fable", label: "Fable · high", note: "May use paid usage credits on some plans" },
 				{ id: "opus", label: "Opus 5.5 · high" },
 				{ id: "sonnet", label: "Sonnet · high" },
 				{ id: "haiku", label: "Haiku · high" },
@@ -3403,7 +3404,10 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 						event: { type: "extension_ui_request", method: "setStatus", statusKey, statusText },
 					});
 				const publishChoices = () => {
-					status("claude-models", JSON.stringify({ active, models: choices }));
+					status(
+						"claude-models",
+						JSON.stringify({ active, effort: active ? "high" : null, models: choices }),
+					);
 					status("claude-sticky", choices.find((choice) => choice.id === active)?.label);
 				};
 				ws.onMessage((raw) => {
@@ -3419,6 +3423,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 						publishChoices();
 					} else if (message.type === "prompt") {
 						requests.push(message.text);
+						if (message.text === "/claude effort") return;
 						completeSwitch = (ok) => {
 							if (ok) {
 								active = message.text.startsWith("/cc on ") ? message.text.slice(7) : null;
@@ -3436,6 +3441,11 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await header.click();
 			const picker = page.getByRole("dialog", { name: "Choose model" });
 			await picker.getByRole("button", { name: "Claude Code models", exact: true }).click();
+			expect(
+				await picker
+					.getByRole("button", { name: /Fable.*may use paid usage credits/i })
+					.isVisible(),
+			).toBe(true);
 			const sonnet = picker.getByRole("button", { name: "Sonnet · high", exact: true });
 			await sonnet.focus();
 			await page.keyboard.press("Enter");
@@ -3448,7 +3458,12 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 
 			await page.reload();
 			await expect.poll(() => header.innerText()).toBe("Claude Code · Sonnet · high");
-			expect(await page.locator("[data-status-think]").count()).toBe(0);
+			await page.getByTitle("Settings", { exact: true }).click();
+			const settings = page.getByRole("dialog", { name: "Settings" });
+			expect(await settings.getByText("Claude Code defaults", { exact: true }).count()).toBe(0);
+			await settings.getByRole("button", { name: /^Thinking high/ }).click();
+			await expect.poll(() => requests.at(-1)).toBe("/claude effort");
+			requests.pop();
 			await input.fill("Keep this draft");
 			await page.locator("#status-bar [data-status-model]").click();
 			expect(await sonnet.getAttribute("aria-current")).toBe("true");

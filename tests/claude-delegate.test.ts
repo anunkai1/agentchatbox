@@ -51,6 +51,7 @@ import { buildCatchUp, foldClaudeSteps } from "../extensions/claude-delegate/tra
 describe("claude-delegate mode parsing", () => {
 	it("accepts only the three model names", () => {
 		expect(parseDelegationMode("opus")).toBe("opus");
+		expect(parseDelegationMode("Fable")).toBe("fable");
 		expect(parseDelegationMode("SONNET")).toBe("sonnet");
 		expect(parseDelegationMode("haiku")).toBe("haiku");
 		expect(parseDelegationMode("off")).toBeUndefined();
@@ -652,7 +653,9 @@ describe("claude-delegate sticky mode", () => {
 			"claude-models",
 			JSON.stringify({
 				active: null,
+				effort: null,
 				models: [
+					{ id: "fable", label: "Fable · high", note: "May use paid usage credits on some plans" },
 					{ id: "opus", label: "Opus 5.5 · high" },
 					{ id: "sonnet", label: "Sonnet · high" },
 					{ id: "haiku", label: "Haiku · high" },
@@ -677,6 +680,26 @@ describe("claude-delegate sticky mode", () => {
 		expect(h.appendEntry).toHaveBeenLastCalledWith(STICKY_ENTRY_TYPE, { mode: "off" });
 		expect(h.ui.setStatus).toHaveBeenLastCalledWith("claude-sticky", undefined);
 		expect(h.input("back on Pi")).toEqual({ action: "continue" });
+	});
+
+	it("uses the current Fable alias and edits its effort without changing the /cc default", async () => {
+		const run = vi.fn(ok);
+		const h = harness("sonnet", {}, run);
+		await h.cc("on fable", h.uiCtx);
+		h.ui.select.mockResolvedValueOnce("max");
+		await h.command("effort", h.uiCtx);
+		expect(h.ui.select).toHaveBeenLastCalledWith("Effort for Fable", expect.any(Array));
+		expect(h.efforts.fable).toBe("max");
+		expect(h.mode).toBe("sonnet");
+		expect(h.input("hello")).toEqual({ action: "handled" });
+		await h.whenIdle();
+		const args = run.mock.calls[0] as unknown as [string[]];
+		expect(args[0].slice(args[0].indexOf("--model"), args[0].indexOf("--model") + 4)).toEqual([
+			"--model",
+			"fable",
+			"--effort",
+			"max",
+		]);
 	});
 
 	it("mirrors each reply as an assistant message so pi saves the chat", async () => {

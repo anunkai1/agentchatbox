@@ -5,6 +5,7 @@ import Type from "typebox";
 import { readModelThinking } from "../../src/server/model-thinking.js";
 import { THINKING_LEVELS, type ThinkingLevel } from "../../src/shared/thinking.js";
 import { transportStoppedSince } from "../../src/shared/transport-state.js";
+import { parseDelegationMode } from "../claude-delegate/lib.js";
 import {
 	AcbSessions,
 	BRIEF_GUIDANCE,
@@ -45,7 +46,6 @@ const PUBLIC_URL =
 	process.env.ACB_INTERNAL_URL?.trim() ||
 	"http://localhost:3000";
 const REPORT_TOOL = "delegation_report";
-const CLAUDE_MODES = ["opus", "sonnet", "haiku"];
 
 /** What the claude-delegate extension announces about a Claude Code run. */
 interface ClaudeRunEvent {
@@ -202,7 +202,7 @@ export default function registerDelegate(
 			const sticky = claudeMode();
 			const named = params.model?.toLowerCase();
 			const claude =
-				sticky && (!named || CLAUDE_MODES.includes(named)) ? (named ?? sticky) : undefined;
+				sticky && (!named || parseDelegationMode(named)) ? (named ?? sticky) : undefined;
 			let workerModel: ModelChoice;
 			if (params.model && !claude) {
 				workerModel = pickModel(ctx, params.model, parentModel.thinkingLevel, params.thinkingLevel);

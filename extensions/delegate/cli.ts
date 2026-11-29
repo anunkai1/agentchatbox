@@ -8,6 +8,7 @@
  */
 import { readFileSync } from "node:fs";
 import { readModelThinking } from "../../src/server/model-thinking.ts";
+import { DELEGATION_MODES, parseDelegationMode } from "../claude-delegate/lib.ts";
 import {
 	AcbSessions,
 	BRIEF_GUIDANCE,
@@ -24,11 +25,11 @@ import {
 } from "./lib.ts";
 
 const CLI = `node ${DELEGATE_CLI_PATH}`;
-const CLAUDE_MODES = ["opus", "sonnet", "haiku"];
+const CLAUDE_MODES = DELEGATION_MODES.join("|");
 
 const HELP = `Delegate work to worker chats (ordinary ACB chats that report back here).
 
-  ${CLI} start --title "<short title>" --cwd <folder> [--model opus|sonnet|haiku|<provider/model>] < brief
+  ${CLI} start --title "<short title>" --cwd <folder> [--model ${CLAUDE_MODES}|<provider/model>] < brief
   ${CLI} message <worker id> < message
   ${CLI} status [words]
 
@@ -69,22 +70,15 @@ async function main(args: string[]): Promise<string> {
 			const task = readFileSync(0, "utf8").trim();
 			if (!title || !cwd || !task) throw new Error(`usage: ${CLI} start --title … --cwd … < brief`);
 			const model = option(args, "--model");
+			const requestedClaude = model ? parseDelegationMode(model) : undefined;
 			if (
 				args.includes("--model") &&
-				(!model ||
-					(!CLAUDE_MODES.includes(model.toLowerCase()) &&
-						!/^[^/\s]+\/[^/\s](?:\S*[^/\s])?$/u.test(model)))
+				(!model || (!requestedClaude && !/^[^/\s]+\/[^/\s](?:\S*[^/\s])?$/u.test(model)))
 			) {
-				throw new Error(
-					"--model must be opus, sonnet, haiku or provider/model (no default fallback)",
-				);
+				throw new Error(`--model must be ${CLAUDE_MODES} or provider/model (no default fallback)`);
 			}
 			const parentModel = chatModel();
-			const claude = model
-				? CLAUDE_MODES.includes(model.toLowerCase())
-					? model.toLowerCase()
-					: undefined
-				: process.env.ACB_CLAUDE_MODE || undefined;
+			const claude = model ? requestedClaude : process.env.ACB_CLAUDE_MODE || undefined;
 			const [provider, ...rest] = (model && !claude ? model : "").split("/");
 			const modelId = rest.join("/");
 			const workerModel =

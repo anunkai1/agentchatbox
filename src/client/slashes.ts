@@ -425,6 +425,10 @@ export function handleSlash(arg: string): void {
 			services.sendSlashCommand?.(`/research${rest ? ` ${rest}` : ""}`);
 			break;
 		case "think": {
+			if (state.extensionStatusLabels["claude-sticky"]) {
+				openThinkPicker();
+				break;
+			}
 			const requested = (THINKING_LEVELS as readonly string[]).includes(rest)
 				? (rest as ThinkingLevel)
 				: null;
@@ -691,19 +695,31 @@ function makeKeyboardClickable(element: HTMLElement, activate: () => void): void
 const CLAUDE_CODE_GROUP = "Claude Code";
 
 /** The extension owns the options and the current Claude Code choice. */
-function claudePickerOptions(): { models: ModelOption[]; active: string | null } {
+function claudePickerOptions(): {
+	models: (ModelOption & { note?: string })[];
+	active: string | null;
+	effort: string | null;
+} {
 	const published = state.extensionStatusLabels["claude-models"];
 	if (published) {
 		try {
-			const { active, models } = JSON.parse(published);
+			const { active, effort, models } = JSON.parse(published);
 			if (Array.isArray(models)) {
 				return {
 					active: typeof active === "string" ? active : null,
+					effort: typeof effort === "string" ? effort : null,
 					models: models.flatMap((model) =>
 						typeof model?.id === "string" &&
 						/^[a-z]+$/.test(model.id) &&
 						typeof model.label === "string"
-							? [{ id: model.id, provider: CLAUDE_CODE_GROUP, name: model.label }]
+							? [
+									{
+										id: model.id,
+										provider: CLAUDE_CODE_GROUP,
+										name: model.label,
+										note: typeof model.note === "string" ? model.note : undefined,
+									},
+								]
 							: [],
 					),
 				};
@@ -712,7 +728,7 @@ function claudePickerOptions(): { models: ModelOption[]; active: string | null }
 			// Ignore an unreadable extension status; native models are unaffected.
 		}
 	}
-	return { models: [], active: null };
+	return { models: [], active: null, effort: null };
 }
 
 export function openModelPicker(): void {
@@ -723,7 +739,7 @@ export function openModelPicker(): void {
 	}
 	// Pinned models are shortcuts at the top, not replacements for their
 	// entries in the complete, alphabetically sorted provider lists.
-	const groups = new Map<string, ModelOption[]>();
+	const groups = new Map<string, (ModelOption & { note?: string })[]>();
 	const pinned = state.availableModels.filter(isPinnedModel);
 	if (pinned.length) groups.set("__pinned__", pinned);
 	if (claude.models.length) groups.set(CLAUDE_CODE_GROUP, claude.models);
@@ -841,9 +857,8 @@ export function openModelPicker(): void {
 				);
 			}
 			info.append(main);
-			if (!isClaudeGroup) {
-				info.append(el("span", { class: "model-provider" }, m.id === m.name ? "" : m.id));
-			}
+			const subtitle = isClaudeGroup ? m.note : m.id === m.name ? "" : m.id;
+			if (subtitle) info.append(el("span", { class: "model-provider" }, subtitle));
 			row.append(info);
 			rows.append(row);
 			raw.push(row);
@@ -1197,6 +1212,10 @@ function currentModelThinkingLevels(): ThinkingLevel[] {
 }
 
 export function openThinkPicker(): void {
+	if (state.extensionStatusLabels["claude-sticky"]) {
+		services.sendSlashCommand?.("/claude effort");
+		return;
+	}
 	const levels = currentModelThinkingLevels();
 	const { overlay, box } = openModal("Thinking level");
 	for (const lvl of levels) {
@@ -1509,20 +1528,21 @@ export function openModelsPanel(): void {
 		),
 	);
 
-	if (!usingClaudeCode) {
-		box.append(
-			svcRow(
-				"Thinking level",
-				"Extended reasoning budget for the chat model.",
-				modelLine(pill("live", "live"), state.currentThinking),
-				hint("switch → ", kbd("/think low")),
-				() => {
-					overlay.remove();
-					openThinkPicker();
-				},
+	box.append(
+		svcRow(
+			"Thinking level",
+			"Extended reasoning budget for the chat model.",
+			modelLine(
+				pill("live", "live"),
+				usingClaudeCode ? (claudePickerOptions().effort ?? "—") : state.currentThinking,
 			),
-		);
-	}
+			hint("switch → ", kbd("/think")),
+			() => {
+				overlay.remove();
+				openThinkPicker();
+			},
+		),
+	);
 
 	// ── Media ─────────────────────────────────────────────────────
 	box.append(svcSection("Media generation & analysis"));
@@ -1777,19 +1797,16 @@ export function openOverflowMenu(): void {
 		return row;
 	};
 
+	const usingClaudeCode = Boolean(state.extensionStatusLabels["claude-sticky"]);
 	const chatRows = [
 		actionRow("Model", activeChatModelLabel(), closeThen(openModelPicker), "Choose chat model"),
+		actionRow(
+			"Thinking",
+			usingClaudeCode ? (claudePickerOptions().effort ?? "—") : state.currentThinking,
+			closeThen(openThinkPicker),
+			"Choose thinking level",
+		),
 	];
-	if (!state.extensionStatusLabels["claude-sticky"]) {
-		chatRows.push(
-			actionRow(
-				"Thinking",
-				state.currentThinking,
-				closeThen(openThinkPicker),
-				"Choose thinking level",
-			),
-		);
-	}
 	if (
 		state.capabilities?.some((command) => command.name === "fast" && command.source !== "skill")
 	) {
@@ -1799,20 +1816,6 @@ export function openOverflowMenu(): void {
 				state.extensionStatusLabels["codex-fast"] ?? "Checking…",
 				closeThen(() => services.sendSlashCommand?.("/fast menu")),
 				"Choose OpenAI response speed",
-			),
-		);
-	}
-	// Claude Code is extension-owned: the row only forwards `/claude menu` to
-	// pi, which owns the default-model file.
-	if (
-		state.capabilities?.some((command) => command.name === "claude" && command.source !== "skill")
-	) {
-		chatRows.push(
-			actionRow(
-				"Claude Code defaults",
-				state.extensionStatusLabels["claude-delegate"] ?? "Checking…",
-				closeThen(() => services.sendSlashCommand?.("/claude menu")),
-				"Configure the default Claude Code model and effort",
 			),
 		);
 	}

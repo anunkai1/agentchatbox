@@ -56,7 +56,7 @@ export function formatElapsed(ms: number): string {
 	return `${sec}s`;
 }
 
-/** Parse `/cc [opus|sonnet|haiku] <task>`; the model token is optional. */
+/** Parse `/cc [model] <task>`; the model token is optional. */
 export function parseCcArgs(raw: string): { mode?: DelegationMode; task: string } {
 	const trimmed = raw.trim();
 	const [first, ...rest] = trimmed.split(/\s+/);
@@ -76,7 +76,7 @@ export type CcControl =
 	| { kind: "stop"; all: boolean };
 
 /**
- * Recognise the controls: `/cc on [opus|sonnet|haiku]`, `/cc off`, `/cc status`,
+ * Recognise the controls: `/cc on [model]`, `/cc off`, `/cc status`,
  * `/cc ps`, `/cc new` and `/cc stop [all]`. Anything longer is an ordinary
  * task ("on Monday, book…").
  */
@@ -714,7 +714,7 @@ export function registerClaudeDelegate(
 	registry: RunRegistry = new RunRegistry(),
 	maxRunMs = MAX_RUN_MS,
 ): { whenIdle(): Promise<void> } {
-	// ACB reads extensionStatusLabels["claude-delegate"] for the default model.
+	const modelModes = DELEGATION_MODES.join("|");
 	// The text includes the resolved model version once a run has reported it.
 	const statusText = (mode: DelegationMode) =>
 		delegationLabel(mode, store.readModel(mode), store.readEffort(mode));
@@ -731,7 +731,12 @@ export function registerClaudeDelegate(
 			"claude-models",
 			JSON.stringify({
 				active: sticky ?? null,
-				models: DELEGATION_MODES.map((id) => ({ id, label: statusText(id) })),
+				effort: sticky ? store.readEffort(sticky) : null,
+				models: DELEGATION_MODES.map((id) => ({
+					id,
+					label: statusText(id),
+					...(id === "fable" ? { note: "May use paid usage credits on some plans" } : {}),
+				})),
 			}),
 		);
 		ctx.ui.setStatus("claude-sticky", sticky ? statusText(sticky) : undefined);
@@ -997,8 +1002,7 @@ export function registerClaudeDelegate(
 	};
 
 	pi.registerCommand("cc", {
-		description:
-			"send a task straight to headless Claude Code: /cc [opus|sonnet|haiku] <task>; /cc on|off keeps this chat on Claude Code; /cc stop [all] cancels; /cc ps lists runs; /cc new starts a fresh conversation",
+		description: `send a task straight to headless Claude Code: /cc [${modelModes}] <task>; /cc on|off keeps this chat on Claude Code; /cc stop [all] cancels; /cc ps lists runs; /cc new starts a fresh conversation`,
 		handler: async (rawArgs, ctx) => {
 			// A picker selection can return to Pi and change models in one command.
 			// Keep Claude Code selected if Pi rejects the requested model, including
@@ -1070,7 +1074,7 @@ export function registerClaudeDelegate(
 
 			const { mode: requested, task } = parseCcArgs(rawArgs);
 			if (!task) {
-				ctx.ui.notify("Usage: /cc [opus|sonnet|haiku] <task>, or /cc on|off|status", "warning");
+				ctx.ui.notify(`Usage: /cc [${modelModes}] <task>, or /cc on|off|status`, "warning");
 				return;
 			}
 			await delegateDirect(task, requested ?? sticky ?? store.readMode(), ctx, sessionKey(ctx));
@@ -1117,11 +1121,32 @@ export function registerClaudeDelegate(
 		return { action: "handled" };
 	});
 
-	// Chooses the model `/cc` uses when none is named (Sonnet until chosen).
+	async function chooseEffort(
+		mode: DelegationMode,
+		ctx: { ui: { select(title: string, options: string[]): Promise<string | undefined> } },
+	) {
+		const current = store.readEffort(mode);
+		const chosen = await ctx.ui.select(
+			`Effort for ${MODE_LABELS[mode]}`,
+			EFFORT_LEVELS.map((level) => `${level === current ? "✓ " : ""}${level}`),
+		);
+		return chosen ? parseEffort(chosen.replace(/^✓ /, "")) : undefined;
+	}
+
+	// Chooses the model `/cc` uses when none is named, or the effort for the active model.
 	pi.registerCommand("claude", {
-		description: "choose the default Claude Code model for /cc (opus/sonnet/haiku)",
+		description: `configure Claude Code defaults (${modelModes}) or set thinking with /claude effort`,
 		handler: async (rawArgs, ctx) => {
 			const command = rawArgs.trim().toLowerCase();
+			if (command === "effort") {
+				const mode = sticky ?? store.readMode();
+				const effort = await chooseEffort(mode, ctx);
+				if (effort) {
+					store.writeEffort(mode, effort);
+					restoreStatus(ctx);
+				}
+				return;
+			}
 			const current = store.readMode();
 
 			let next: DelegationMode | undefined;
@@ -1139,12 +1164,7 @@ export function registerClaudeDelegate(
 				next = entries.find((entry) => entry.label === selected)?.mode;
 				if (next) {
 					// Effort is per model; dismissing this step keeps the current level.
-					const currentEffort = store.readEffort(next);
-					const chosen = await ctx.ui.select(
-						`Effort for ${MODE_LABELS[next]}`,
-						EFFORT_LEVELS.map((level) => `${level === currentEffort ? "✓ " : ""}${level}`),
-					);
-					const effort = chosen ? parseEffort(chosen.replace(/^✓ /, "")) : undefined;
+					const effort = await chooseEffort(next, ctx);
 					if (effort) store.writeEffort(next, effort);
 				}
 			} else if (command === "status") {
@@ -1153,7 +1173,7 @@ export function registerClaudeDelegate(
 			} else {
 				next = parseDelegationMode(command);
 				if (!next) {
-					ctx.ui.notify("Usage: /claude [opus|sonnet|haiku|status|menu]", "warning");
+					ctx.ui.notify(`Usage: /claude [${modelModes}|status|menu|effort]`, "warning");
 					return;
 				}
 			}

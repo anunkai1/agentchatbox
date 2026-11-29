@@ -18,11 +18,11 @@ export const MIRROR_PROVIDER = "claude-code";
 /** `details.source` on the display notes this extension sends. */
 export const NOTE_SOURCE = "claude-delegate";
 
-export type DelegationMode = "opus" | "sonnet" | "haiku";
-
-export const DELEGATION_MODES: readonly DelegationMode[] = ["opus", "sonnet", "haiku"];
+export const DELEGATION_MODES = ["fable", "opus", "sonnet", "haiku"] as const;
+export type DelegationMode = (typeof DELEGATION_MODES)[number];
 
 export const MODE_LABELS: Record<DelegationMode, string> = {
+	fable: "Fable",
 	opus: "Opus",
 	sonnet: "Sonnet",
 	haiku: "Haiku",
