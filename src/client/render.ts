@@ -1810,7 +1810,8 @@ const voiceSlotHtml = new WeakMap<HTMLElement, string>();
 
 export function refreshStatus(): void {
 	refreshNotices();
-	const usingClaudeCode = Boolean(externalRunner()?.active);
+	const runner = externalRunner();
+	const usingClaudeCode = Boolean(runner?.active);
 	const modelLabel = activeChatModelLabel();
 
 	// Escape the dynamic bits we interpolate into innerHTML below.
@@ -1828,12 +1829,10 @@ export function refreshStatus(): void {
 		const chooseLabel = usingClaudeCode ? "Choose model" : "Choose pinned model";
 		const core = [
 			`<button type="button" class="status-core-btn status-model-chip" data-status-model="${usingClaudeCode ? "all" : "pinned"}" title="${esc(modelTitle)}" aria-label="${chooseLabel}">${esc(modelLabel)}</button>`,
-			...(!usingClaudeCode
-				? [
-						`<button type="button" class="status-core-btn status-think-chip" data-status-think title="Thinking level (/think)" aria-label="Choose thinking level">think: ${esc(state.currentThinking)}</button>`,
-						contextFillHtml(),
-					]
-				: []),
+			// Thinking is selectable for Claude Code too (its effort); only the
+			// context meter is Pi-specific.
+			`<button type="button" class="status-core-btn status-think-chip" data-status-think title="Thinking level (/think)" aria-label="Choose thinking level">think: ${esc(runner?.active ? (runner.effort ?? "—") : state.currentThinking)}</button>`,
+			...(!usingClaudeCode ? [contextFillHtml()] : []),
 		].join(" ");
 		if (voiceSlotHtml.get(coreEl) !== core) {
 			voiceSlotHtml.set(coreEl, core);

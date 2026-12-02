@@ -3547,6 +3547,16 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			completeSwitch?.(true);
 			await expect.poll(() => header.innerText()).toBe("Claude Code · Sonnet · high");
 			await expect.poll(() => input.isEnabled()).toBe(true);
+			// The bottom bar's thinking chip stays selectable and shows Claude Code's effort.
+			const thinkChip = page.locator("#status-bar [data-status-think]");
+			expect(await thinkChip.innerText()).toBe("think: high");
+			await thinkChip.click();
+			await page
+				.getByRole("dialog", { name: "Thinking level" })
+				.getByText("max", { exact: true })
+				.click();
+			await expect.poll(() => requests.at(-1)).toBe("/claude effort max");
+			requests.pop();
 
 			await page.reload();
 			await expect.poll(() => header.innerText()).toBe("Claude Code · Sonnet · high");
