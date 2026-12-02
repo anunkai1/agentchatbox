@@ -32,6 +32,7 @@ import { services } from "./services.js";
 import {
 	activeChatModelLabel,
 	defaultModelForNewChats,
+	externalRunner,
 	GLOBAL_PROJECT_ID,
 	isActivePiModel,
 	type ModelOption,
@@ -425,7 +426,7 @@ export function handleSlash(arg: string): void {
 			services.sendSlashCommand?.(`/research${rest ? ` ${rest}` : ""}`);
 			break;
 		case "think": {
-			if (state.extensionStatusLabels["claude-sticky"]) {
+			if (externalRunner()?.active) {
 				openThinkPicker();
 				break;
 			}
@@ -692,48 +693,31 @@ function makeKeyboardClickable(element: HTMLElement, activate: () => void): void
 // ---------------------------------------------------------------------------
 // Picker dialogs
 // ---------------------------------------------------------------------------
-const CLAUDE_CODE_GROUP = "Claude Code";
-
-/** The extension owns the options and the current Claude Code choice. */
-function claudePickerOptions(): {
+/** The extension owns the options and active state for an external runner. */
+function externalRunnerPickerOptions(): {
+	group: string | null;
 	models: (ModelOption & { note?: string })[];
 	active: string | null;
-	effort: string | null;
+	selectCommand: string | null;
 } {
-	const published = state.extensionStatusLabels["claude-models"];
-	if (published) {
-		try {
-			const { active, effort, models } = JSON.parse(published);
-			if (Array.isArray(models)) {
-				return {
-					active: typeof active === "string" ? active : null,
-					effort: typeof effort === "string" ? effort : null,
-					models: models.flatMap((model) =>
-						typeof model?.id === "string" &&
-						/^[a-z]+$/.test(model.id) &&
-						typeof model.label === "string"
-							? [
-									{
-										id: model.id,
-										provider: CLAUDE_CODE_GROUP,
-										name: model.label,
-										note: typeof model.note === "string" ? model.note : undefined,
-									},
-								]
-							: [],
-					),
-				};
-			}
-		} catch {
-			// Ignore an unreadable extension status; native models are unaffected.
-		}
-	}
-	return { models: [], active: null, effort: null };
+	const runner = externalRunner();
+	if (!runner) return { group: null, models: [], active: null, selectCommand: null };
+	return {
+		group: runner.runner,
+		active: runner.active,
+		selectCommand: runner.selectCommand,
+		models: runner.models.map((model) => ({
+			id: model.id,
+			provider: runner.runner,
+			name: model.label,
+			...(model.note ? { note: model.note } : {}),
+		})),
+	};
 }
 
 export function openModelPicker(): void {
-	const claude = claudePickerOptions();
-	if (state.availableModels.length === 0 && claude.models.length === 0) {
+	const runner = externalRunnerPickerOptions();
+	if (state.availableModels.length === 0 && runner.models.length === 0) {
 		appendError("No models available (server has no provider keys configured).");
 		return;
 	}
@@ -742,9 +726,11 @@ export function openModelPicker(): void {
 	const groups = new Map<string, (ModelOption & { note?: string })[]>();
 	const pinned = state.availableModels.filter(isPinnedModel);
 	if (pinned.length) groups.set("__pinned__", pinned);
-	if (claude.models.length) groups.set(CLAUDE_CODE_GROUP, claude.models);
+	if (runner.group && runner.models.length) groups.set(runner.group, runner.models);
 	const isActive = (m: ModelOption) =>
-		m.provider === CLAUDE_CODE_GROUP ? m.id === claude.active : isActivePiModel(m);
+		runner.group !== null && m.provider === runner.group
+			? m.id === runner.active
+			: isActivePiModel(m);
 	for (const m of state.availableModels) {
 		const list = groups.get(m.provider) ?? [];
 		list.push(m);
@@ -790,7 +776,7 @@ export function openModelPicker(): void {
 
 	for (const [provider, models] of groups) {
 		const isPinnedGroup = provider === "__pinned__";
-		const isClaudeGroup = provider === CLAUDE_CODE_GROUP;
+		const isClaudeGroup = runner.group !== null && provider === runner.group;
 		const active = models.find(isActive);
 
 		const headerLabel = el(
@@ -829,9 +815,10 @@ export function openModelPicker(): void {
 				info.setAttribute("aria-current", "true");
 			}
 			const choose = () => {
-				const selected = isClaudeGroup
-					? chatControls?.switchClaudeRoute(`/cc on ${m.id}`)
-					: selectModel(m);
+				const selected =
+					isClaudeGroup && runner.selectCommand
+						? chatControls?.switchClaudeRoute(`${runner.selectCommand} ${m.id}`)
+						: selectModel(m);
 				if (selected) overlay.remove();
 			};
 			info.addEventListener("click", choose);
@@ -981,8 +968,9 @@ export function openModelPicker(): void {
  */
 export function selectModel(m: ModelOption): boolean {
 	if (!chatControls) return false;
-	if (state.extensionStatusLabels["claude-sticky"]) {
-		return chatControls.switchClaudeRoute(`/cc off ${m.provider}/${m.id}`);
+	const runner = externalRunner();
+	if (runner?.active) {
+		return chatControls.switchClaudeRoute(`${runner.exitCommand} ${m.provider}/${m.id}`);
 	}
 	state.currentModelId = m.id;
 	state.currentProvider = m.provider;
@@ -999,7 +987,7 @@ export function selectModel(m: ModelOption): boolean {
  * offers an "All models…" action to jump to the full picker.
  */
 export function openPinnedModelPicker(): void {
-	if (state.extensionStatusLabels["claude-sticky"] || state.availableModels.length === 0) {
+	if (externalRunner()?.active || state.availableModels.length === 0) {
 		openModelPicker();
 		return;
 	}
@@ -1212,8 +1200,9 @@ function currentModelThinkingLevels(): ThinkingLevel[] {
 }
 
 export function openThinkPicker(): void {
-	if (state.extensionStatusLabels["claude-sticky"]) {
-		services.sendSlashCommand?.("/claude effort");
+	const runner = externalRunner();
+	if (runner?.active) {
+		services.sendSlashCommand?.(runner.effortCommand);
 		return;
 	}
 	const levels = currentModelThinkingLevels();
@@ -1493,6 +1482,21 @@ function svcSection(text: string): HTMLDivElement {
 	return el("div", { class: "svc-section", text });
 }
 
+/** The `{ model, source }` that pi-local-image / pi-venice-video publish via setStatus. */
+function parseMediaModelStatus(
+	raw: string | undefined,
+): { model: string; source: "override" | "env" | "default" } | null {
+	try {
+		const parsed = JSON.parse(raw ?? "") as { model?: unknown; source?: unknown };
+		if (typeof parsed.model !== "string" || !parsed.model.trim()) return null;
+		const source =
+			parsed.source === "override" || parsed.source === "env" ? parsed.source : "default";
+		return { model: parsed.model.trim(), source };
+	} catch {
+		return null;
+	}
+}
+
 /**
  * The display-only overview of every model/service driving the session.
  * Read off /api/health + live session state; nothing here is mutated by
@@ -1514,7 +1518,7 @@ export function openModelsPanel(): void {
 	// ── Conversation ──────────────────────────────────────────────
 	box.append(svcSection("Conversation"));
 
-	const usingClaudeCode = Boolean(state.extensionStatusLabels["claude-sticky"]);
+	const runner = externalRunner();
 	box.append(
 		svcRow(
 			"Chat model",
@@ -1534,7 +1538,7 @@ export function openModelsPanel(): void {
 			"Extended reasoning budget for the chat model.",
 			modelLine(
 				pill("live", "live"),
-				usingClaudeCode ? (claudePickerOptions().effort ?? "—") : state.currentThinking,
+				runner?.active ? (runner.effort ?? "—") : state.currentThinking,
 			),
 			hint("switch → ", kbd("/think")),
 			() => {
@@ -1550,15 +1554,11 @@ export function openModelsPanel(): void {
 	const hasImageModel = (state.capabilities ?? []).some(
 		(command) => command.name === "imagemodel" && command.source !== "skill",
 	);
-	const img = state.imageModel;
+	const img = parseMediaModelStatus(state.extensionStatusLabels["image-model"]);
 	if (hasImageModel || img) {
-		const imgKind = img?.source === "override" ? "set" : img?.source === "env" ? "set" : "default";
-		const imgLabel =
-			img?.source === "override" ? "override" : img?.source === "env" ? "env" : "default";
-		// Derive provider from the (source-tagged) model id so the row tells the
-		// truth for local picks too. The unified /imagemodel picker writes
-		// `local/<id>` or `venice/<id>`; bare legacy ids default to venice.
-		const imgModelRaw = img?.model ?? state.currentImageModelLabel ?? "extension default";
+		const imgSource = img?.source ?? "default";
+		const imgKind = imgSource === "default" ? "default" : "set";
+		const imgModelRaw = img?.model ?? "extension default";
 		const imgSlash = imgModelRaw.indexOf("/");
 		const imgDisplay =
 			imgSlash >= 0
@@ -1568,7 +1568,7 @@ export function openModelsPanel(): void {
 			svcRow(
 				"Image generation",
 				"Extension-routed image generation (/imagemodel).",
-				modelLine(pill(imgLabel, imgKind), imgDisplay),
+				modelLine(pill(imgSource, imgKind), imgDisplay),
 				hasImageModel ? hint("switch → ", kbd("/imagemodel")) : hint("read-only config"),
 				hasImageModel
 					? () => {
@@ -1592,13 +1592,10 @@ export function openModelsPanel(): void {
 	const hasVideoModel = (state.capabilities ?? []).some(
 		(command) => command.name === "videomodel" && command.source !== "skill",
 	);
-	const vid = state.videoModel;
+	const vid = parseMediaModelStatus(state.extensionStatusLabels["video-model"]);
 	if (hasVideoModel || vid) {
-		const vidModelRaw = state.currentVideoModelLabel ?? vid?.model ?? "extension default";
-		const vidSource =
-			state.currentVideoModelLabel && state.currentVideoModelLabel !== vid?.model
-				? "override"
-				: (vid?.source ?? "default");
+		const vidModelRaw = vid?.model ?? "extension default";
+		const vidSource = vid?.source ?? "default";
 		const vidKind = vidSource === "default" ? "default" : "set";
 		box.append(
 			svcRow(
@@ -1797,12 +1794,12 @@ export function openOverflowMenu(): void {
 		return row;
 	};
 
-	const usingClaudeCode = Boolean(state.extensionStatusLabels["claude-sticky"]);
+	const runner = externalRunner();
 	const chatRows = [
 		actionRow("Model", activeChatModelLabel(), closeThen(openModelPicker), "Choose chat model"),
 		actionRow(
 			"Thinking",
-			usingClaudeCode ? (claudePickerOptions().effort ?? "—") : state.currentThinking,
+			runner?.active ? (runner.effort ?? "—") : state.currentThinking,
 			closeThen(openThinkPicker),
 			"Choose thinking level",
 		),
@@ -1919,20 +1916,21 @@ export function openOverflowMenu(): void {
 		"Cycle Off → V (auto-submit) → V+ (auto-submit and read replies aloud)",
 	);
 
-	// Image model state remains extension-owned; only display the row when an
-	// extension actually registers `/imagemodel`.
+	// Image and video model state remain extension-owned via setStatus().
 	const hasImageModel = (state.capabilities ?? []).some(
 		(command) => command.name === "imagemodel" && command.source !== "skill",
 	);
 	const hasVideoModel = (state.capabilities ?? []).some(
 		(command) => command.name === "videomodel" && command.source !== "skill",
 	);
+	const imgStatus = parseMediaModelStatus(state.extensionStatusLabels["image-model"]);
+	const vidStatus = parseMediaModelStatus(state.extensionStatusLabels["video-model"]);
 	const mediaRows: HTMLElement[] = [];
 	if (hasImageModel) {
 		mediaRows.push(
 			actionRow(
 				"Image model",
-				state.currentImageModelLabel ?? "Default",
+				imgStatus && imgStatus.source !== "default" ? imgStatus.model : "Default",
 				closeThen(() => services.sendSlashCommand?.("/imagemodel")),
 				"Choose image-generation model",
 			),
@@ -1942,7 +1940,7 @@ export function openOverflowMenu(): void {
 		mediaRows.push(
 			actionRow(
 				"Video model",
-				state.currentVideoModelLabel ?? "Default",
+				vidStatus && vidStatus.source !== "default" ? vidStatus.model : "Default",
 				closeThen(() => services.sendSlashCommand?.("/videomodel")),
 				"Choose Venice video-generation model for /videogen",
 			),

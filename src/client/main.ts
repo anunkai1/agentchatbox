@@ -20,6 +20,12 @@ import type {
 	ToolResultMessage,
 } from "@earendil-works/pi-ai";
 import { extractText } from "../shared/content.js";
+import {
+	EXTERNAL_RUNNER_ACTIVITY_KEY,
+	EXTERNAL_RUNNER_STATE_KEY,
+	MODEL_SYNC_STATUS_KEY,
+	parseExternalRunnerActivity,
+} from "../shared/external-runner.js";
 import type { ProjectSummary, PromptImage, SessionSummary } from "../shared/protocol.js";
 import { THINKING_LEVELS } from "../shared/thinking.js";
 import { getHealth, getModels, type ModelInfo, sessionExists } from "./api.js";
@@ -107,6 +113,7 @@ import {
 } from "./slashes.js";
 import {
 	defaultModelForNewChats,
+	externalRunner,
 	type PersistedMessage,
 	refreshCurrentModelLabel,
 	state,
@@ -136,7 +143,7 @@ import {
 	toggleVoiceAutoStop,
 } from "./voice.js";
 import { nextVoiceMode, VOICE_MODE_DESCRIPTIONS } from "./voice-mode.js";
-import { isVoiceFailureNotice, pendingReplyText, voiceableReplyStamp } from "./voice-pending.js";
+import { pendingReplyText, voiceableReplyStamp } from "./voice-pending.js";
 import {
 	endRelayVoice,
 	isVoiceTestActive,
@@ -292,7 +299,10 @@ function clearComposerDraft(): void {
 type SessionSwitch = { target: string | null; deleteAfter?: string };
 /** The previous view stays intact until the requested session is ready. */
 let sessionSwitch: SessionSwitch | null = null;
-let pendingSend: { id: string; commit: () => void } | null = null;
+let pendingSend: {
+	id: string;
+	commit: (disposition?: "started" | "queued" | "handled") => void;
+} | null = null;
 let deferredSteering: unknown[] | null = null;
 let sessionMoving = false;
 const relaySessions = new Set<string>();
@@ -352,11 +362,9 @@ function handleSend(): void {
 		return;
 	}
 
-	// While the agent is streaming, a typed message is a steering comment:
-	// queued and delivered after the current turn's tool calls finish.
-	const requestId = uuid();
-	if (state.isStreaming) sendSteer(trimmed, requestId);
-	else sendAsUser(trimmed, requestId);
+	// Send with streamingBehavior: "steer" so Pi atomically starts a run if
+	// idle or queues a steering message if mid-run, returning its disposition.
+	sendAsUser(trimmed, uuid());
 }
 
 /**
@@ -364,7 +372,8 @@ function handleSend(): void {
  * nothing; the extension's own /cc stop command cancels it.
  */
 function stopRun(): void {
-	if (!state.isStreaming && claudeRunActive()) sendPromptHook("/cc stop");
+	const runner = externalRunner();
+	if (!state.isStreaming && runner?.progress) sendPromptHook(runner.stopCommand);
 	else abortPiHook();
 }
 
@@ -386,21 +395,35 @@ function prepareTypedMessage(): boolean {
 	return true;
 }
 
-/** Send a typed message as the user; agent workflows belong to pi extensions. */
+/** Send a typed message as the user; Pi decides whether to start or steer. */
 function sendAsUser(trimmed: string, requestId?: string): boolean {
 	if (!prepareTypedMessage()) return false;
 	const messageText = withAttachmentMarkdown(trimmed);
 	if (!messageText) return false;
 	const images = collectUploadedImages();
-	if (!sendPromptHook(messageText, images.length > 0 ? images : undefined, requestId)) {
+	const sentWhileStreaming = state.isStreaming;
+	if (!sendPromptHook(messageText, images.length > 0 ? images : undefined, requestId, "steer")) {
 		showSendConnectionNotice();
 		return false;
 	}
-	const finish = () => {
+	const finish = (disposition?: "started" | "queued" | "handled") => {
 		clearNotice("send-connection");
 		const attachmentTitle = state.uploadedFiles.values().next().value?.filename ?? "Photo";
 		state.uploadedImages.clear();
 		state.uploadedFiles.clear();
+
+		// Pi's authoritative disposition tells us whether this queued as a
+		// steer mid-run or started/handled a turn. Fall back to the pre-send
+		// streaming flag only when a mock/older server omits disposition.
+		const queued = disposition === "queued" || (disposition === undefined && sentWhileStreaming);
+		if (queued) {
+			const msg: PersistedMessage = { kind: "steer", text: messageText, delivered: false };
+			state.messages.push(msg);
+			appendNode(renderMessageNode(msg), { pin: true });
+			state.pendingSteerCount += 1;
+			refreshStatus();
+			return;
+		}
 
 		// Push typed text to history only after acceptance; attachment Markdown
 		// is transport/display metadata and should not reappear in the composer.
@@ -427,8 +450,8 @@ function sendAsUser(trimmed: string, requestId?: string): boolean {
 	if (requestId) {
 		pendingSend = {
 			id: requestId,
-			commit: () => {
-				finish();
+			commit: (disposition) => {
+				finish(disposition);
 				clearComposerDraft();
 			},
 		};
@@ -461,15 +484,18 @@ function autoVoiceReply(stamp: number | null): void {
  * hook because composer handlers are registered before the WebSocket client
  * finishes booting.
  */
-type SendPromptHook = (text: string, images?: PromptImage[], requestId?: string) => boolean;
+type SendPromptHook = (
+	text: string,
+	images?: PromptImage[],
+	requestId?: string,
+	streamingBehavior?: "steer" | "followUp",
+) => boolean;
 let sendPromptHook: SendPromptHook = () => false;
 let abortPiHook: () => void = () => {};
 let reconnectHook: () => void = () => {};
-/** Closure over `chatClient.steer`, wired in boot(). */
-let steerHook: SendPromptHook = () => false;
 /** Closure over `chatClient.getSessionStats`, wired in boot(). onEvent is
  *  module-scoped but `chatClient` is a boot()-local const, so the event
- *  handlers reach it through this hook (same pattern as steerHook). */
+ *  handlers reach it through this hook. */
 let getSessionStatsHook: () => void = () => {
 	/* will be replaced by boot() */
 };
@@ -515,37 +541,23 @@ function finishTool(id: string, name: string, result: string | undefined, isErro
 	}
 }
 
-interface ClaudeActivity {
-	t?: string;
-	text?: string;
-	id?: string;
-	name?: string;
-	args?: unknown;
-	isError?: boolean;
-	saved?: number;
-}
-
 /**
- * Paint one live step of a /cc run. The claude-delegate extension sends these
+ * Paint one live step of an external-runner task. The extension sends these
  * as JSON status events (thinking, tool start, tool end); they reuse the
- * renderer's thinking block and tool cards so Claude Code looks like any other
+ * renderer's thinking block and tool cards so the runner looks like any other
  * model. `saved` counts the session messages the extension wrote for the step,
  * keeping the fork ordinal aligned with the transcript.
  */
-function handleClaudeActivity(raw: string): void {
-	let a: ClaudeActivity;
-	try {
-		a = JSON.parse(raw) as ClaudeActivity;
-	} catch {
-		return;
-	}
-	if (a.t === "thinking" && typeof a.text === "string") {
+function handleExternalRunnerActivity(raw: string): void {
+	const a = parseExternalRunnerActivity(raw);
+	if (!a) return;
+	if (a.t === "thinking") {
 		const msg: PersistedMessage = { kind: "assistant", text: "", thinking: a.text, ts: Date.now() };
 		state.messages.push(msg);
 		appendNode(renderMessageNode(msg), { pin: true });
-	} else if (a.t === "tool" && typeof a.id === "string" && typeof a.name === "string") {
+	} else if (a.t === "tool") {
 		startTool(a.id, a.name, a.args);
-	} else if (a.t === "tool_end" && typeof a.id === "string") {
+	} else if (a.t === "tool_end") {
 		finishTool(a.id, a.name ?? "", a.text, a.isError === true);
 		if (typeof a.saved === "number") liveMessageSeq += a.saved;
 	}
@@ -616,73 +628,6 @@ function stampLastUserBlock(seq: number): void {
 }
 
 /**
- * Recover a steering message that pi can no longer drain on its own.
- *
- * pi only drains its steering queue mid-run (after tool calls, before
- * the next LLM call). If the agent goes idle with a steer still queued —
- * it finished its turn in the window after the steer landed, or the
- * steer arrived after idle (an inherent race, since `isStreaming` is
- * checked client-side) — the message would sit in pi's queue forever
- * and the "⏳ queued" badge would never clear.
- *
- * Re-send the stranded steer as a prompt: pi drains any leftover
- * steering queue at the top of every run, so the steer is honored, and
- * the prompt itself is what triggers the turn that delivers it. (The
- * steer text may also appear as the prompt; that's harmless — it just
- * reinforces the instruction. Images were already handed to pi with
- * the original steer and live in its queue, so they are not re-sent.)
- */
-function recoverStrandedSteer(): void {
-	if (state.isStreaming || sessionSwitch) return;
-	const stranded = state.messages.find(
-		(m): m is Extract<PersistedMessage, { kind: "steer" }> => m.kind === "steer" && !m.delivered,
-	);
-	if (!stranded) return;
-	if (!stranded.text) return;
-	sendPromptHook(stranded.text);
-	setStreaming(true);
-}
-
-/**
- * Queue a steering message while the agent is running. Rendered as a
- * user-style bubble with a "queued" badge; the badge flips to
- * "delivered" once `queue_update` reports the agent has consumed it.
- * Steering text is NOT pushed into `state.history` — it's an inline
- * course-correction, not a standalone prompt you'd recall with ↑/↓.
- */
-function sendSteer(trimmed: string, requestId?: string): boolean {
-	if (!prepareTypedMessage()) return false;
-	const messageText = withAttachmentMarkdown(trimmed);
-	if (!messageText) return false;
-	const images = collectUploadedImages();
-	if (!steerHook(messageText, images.length > 0 ? images : undefined, requestId)) {
-		showSendConnectionNotice();
-		return false;
-	}
-	const finish = () => {
-		clearNotice("send-connection");
-		state.uploadedImages.clear();
-		state.uploadedFiles.clear();
-		const msg: PersistedMessage = { kind: "steer", text: messageText, delivered: false };
-		state.messages.push(msg);
-		appendNode(renderMessageNode(msg), { pin: true });
-		state.pendingSteerCount += 1;
-		refreshStatus();
-	};
-	if (requestId) {
-		pendingSend = {
-			id: requestId,
-			commit: () => {
-				finish();
-				clearComposerDraft();
-			},
-		};
-		updateComposerLock();
-	} else finish();
-	return true;
-}
-
-/**
  * Reconcile against pi's complete pending queue. A transcript rebuild drops
  * optimistic bubbles because undelivered instructions are not on disk yet;
  * restore them from this snapshot, matching occurrences so repeated text is
@@ -721,16 +666,18 @@ let streamThinking = "";
 let lastAssistantDom: LiveAssistantDom | null = null;
 
 /**
- * Remove the whole live assistant row whose handles we captured in
- * `appendAssistantPlaceholder`. `LiveAssistantDom` deliberately exposes
- * only the in-place-updatable nodes (text/thinking), not the container —
- * so to discard a row we climb from `textPre` to its `.row` ancestor.
- * Used when a streamed assistant message ends empty (spurious turn from
- * the pi-voice-reply extension, or a model error) so the user doesn't see
- * a frozen empty bubble with a spinner.
+ * Mount the live assistant row on first real content (text, thinking, or
+ * tool call) so empty turns (e.g. immediate provider errors) never add a
+ * blank bubble or push an entry that has to be popped back out.
  */
-function removeLiveAssistantRow(dom: LiveAssistantDom): void {
-	dom.textPre.closest(".row")?.remove();
+function ensureLiveAssistantMounted(): LiveAssistantDom | null {
+	if (!lastAssistant || lastAssistant.kind !== "assistant") return null;
+	if (!lastAssistantDom) {
+		state.messages.push(lastAssistant);
+		state.lastAssistantSeq = lastAssistant.seq ?? null;
+		lastAssistantDom = appendAssistantPlaceholder(lastAssistant);
+	}
+	return lastAssistantDom;
 }
 
 /**
@@ -918,10 +865,6 @@ function onEvent(event: Record<string, unknown>): void {
 			state.retry = null;
 			// No local save — the server's `pi` child auto-persists
 			// every event to its JSONL session file as it happens.
-			// A steer stranded in pi's queue when the agent went idle
-			// (it finished before draining the steer) can't be delivered
-			// until the next run — recover now.
-			recoverStrandedSteer();
 			// The run just finished — refresh the context-window fill meter
 			// so the user can see how close they are to needing a /compact.
 			// Fired once per complete run (not per intermediate message_end),
@@ -965,8 +908,8 @@ function onEvent(event: Record<string, unknown>): void {
 				liveMessageSeq++;
 			}
 			if (e.message.role === "assistant") {
-				// New assistant message — create a fresh block and start its
-				// output-speed meter when its first text/thinking delta arrives.
+				// New assistant message — defer mounting into state.messages and DOM
+				// until first real content arrives (ensureLiveAssistantMounted).
 				startTokenSpeed();
 				// Fresh delta accumulators for this message (see message_update).
 				streamText = "";
@@ -978,12 +921,7 @@ function onEvent(event: Record<string, unknown>): void {
 					seq: liveMessageSeq,
 					ts: e.message.timestamp,
 				};
-				state.messages.push(lastAssistant);
-				// Mirror the ordinal into state so the live fork button (rendered
-				// via appendAssistantPlaceholder) can read it without a
-				// back-reference into the messages array.
-				state.lastAssistantSeq = liveMessageSeq;
-				lastAssistantDom = appendAssistantPlaceholder(lastAssistant);
+				lastAssistantDom = null;
 			} else if (e.message.role === "custom") {
 				// Custom message from an extension. The pi-voice-reply
 				// extension emits customType:"voice-reply" carrying ONE
@@ -1109,7 +1047,10 @@ function onEvent(event: Record<string, unknown>): void {
 						typeof (e.message as { content?: unknown }).content === "string"
 							? ((e.message as { content?: string }).content ?? "")
 							: "";
-					const noteMsg = e.message as { timestamp?: number; details?: { source?: string } };
+					const noteMsg = e.message as {
+						timestamp?: number;
+						details?: { source?: string; silent?: boolean };
+					};
 					if (noteMsg.details?.source === "claude-delegate") {
 						// A /cc reply. The extension saves it to the session as an
 						// assistant message (one ordinal) without a message event, so
@@ -1126,9 +1067,10 @@ function onEvent(event: Record<string, unknown>): void {
 						state.messages.push(reply);
 						state.lastAssistantSeq = liveMessageSeq;
 						appendNode(renderMessageNode(reply), { pin: true });
-						// A /cc run bypasses pi, so no agent_end follows: voice the
-						// reply here, but not the "Stopped" notices.
-						if (!/^[⏹⏱⚠]/.test(content)) autoVoiceReply(noteMsg.timestamp ?? liveMessageSeq);
+						// A /cc run bypasses pi, so no agent_end follows: voice real
+						// replies here, skipping notes marked silent (e.g. stopped notices).
+						if (noteMsg.details.silent !== true)
+							autoVoiceReply(noteMsg.timestamp ?? liveMessageSeq);
 					} else {
 						const note = projectDisplayNote({ ...noteMsg, content }, liveMessageSeq);
 						state.messages.push(note);
@@ -1208,11 +1150,14 @@ function onEvent(event: Record<string, unknown>): void {
 				lastAssistant.text = text;
 				lastAssistant.thinking = thinking;
 			}
-			if (lastAssistantDom) {
-				// Coalesce the expensive markdown repaint to one per frame
-				// (see scheduleStreamDom). The model object above is always
-				// current regardless of when the paint lands.
-				scheduleStreamDom(lastAssistantDom, text, thinking);
+			if (text.trim() || thinking.trim()) {
+				const dom = ensureLiveAssistantMounted();
+				if (dom) {
+					// Coalesce the expensive markdown repaint to one per frame
+					// (see scheduleStreamDom). The model object above is always
+					// current regardless of when the paint lands.
+					scheduleStreamDom(dom, text, thinking);
+				}
 			}
 			// Cost is added once, at message_end: usage while streaming may be
 			// cumulative, so adding it here would double count.
@@ -1244,11 +1189,6 @@ function onEvent(event: Record<string, unknown>): void {
 				break;
 			}
 			reconcileSteerQueue(steering);
-			// If a steer lands while the agent is already idle (the race:
-			// isStreaming was true when we sent, but the agent finished
-			// before the steer reached pi), pi will never drain it on its
-			// own — recover.
-			if (!state.isStreaming && steering.length > 0) recoverStrandedSteer();
 			break;
 		}
 
@@ -1256,36 +1196,10 @@ function onEvent(event: Record<string, unknown>): void {
 			if (e.message?.customType === "acb-relay") showRelayContext(e.message);
 			// Flush any streaming repaint still pending from the last tokens
 			// (message_update coalesces to rAF) so the final text is painted
-			// before this case finalizes or removes the row.
+			// before this case finalizes the row.
 			flushStreamDom();
 			const m = e.message as AssistantMessage;
 			if (m.role === "assistant") finishTokenSpeed(m);
-			// Suppress the blank spurious assistant message that the
-			// pi-voice-reply extension's sendMessage triggers (see the
-			// extension's spurious-turn handling). The extension blanks
-			// the content; we drop the empty block so the user never
-			// sees a stray empty bubble after the voice-reply buttons.
-			//
-			// ALSO suppress empty assistant messages whose stopReason is
-			// "error" — these happen when the provider returns an error
-			// (overloaded, context too long, rate limit), whether or not
-			// pi then retries. Without this, each failed attempt renders as
-			// a frozen "streaming" row with a spinner and no text, which
-			// looks like the agent is stuck. Surface a visible error
-			// instead so it's clear what happened.
-			// Authoritative final text from the message_end payload. An
-			// extension suppressing a spurious turn (pi-voice-reply) can blank
-			// the final content to "" AFTER tokens have streamed to the client,
-			// so a row may be "empty" even when lastAssistant.text (accumulated
-			// from message_update) is non-empty. Treat either as removable so
-			// no frozen bubble lingers.
-			//
-			// A turn that has no visible text can still contain thinking or
-			// tool-call context. The renderer hides the assistant shell when
-			// all of that internal detail is hidden, but we retain the raw
-			// message in state so changing the preference can reveal it
-			// immediately. Only genuinely empty assistant messages are
-			// removed here (spurious extension turns / provider errors).
 			let finalText = "";
 			let finalThinking = "";
 			let hasToolCall = false;
@@ -1296,16 +1210,6 @@ function onEvent(event: Record<string, unknown>): void {
 					else if (block.type === "toolCall") hasToolCall = true;
 				}
 			}
-			if (
-				m.role === "assistant" &&
-				(finalText || finalThinking) &&
-				lastAssistant?.kind === "assistant" &&
-				lastAssistantDom
-			) {
-				lastAssistant.text = finalText;
-				lastAssistant.thinking = finalThinking;
-				paintStreamDom({ dom: lastAssistantDom, text: finalText, thinking: finalThinking });
-			}
 			const isModelError =
 				m.role === "assistant" && (m as { stopReason?: string }).stopReason === "error";
 			const hasRawText =
@@ -1314,28 +1218,21 @@ function onEvent(event: Record<string, unknown>): void {
 			const hasRawThinking =
 				(lastAssistant?.kind === "assistant" && lastAssistant.thinking.trim().length > 0) ||
 				finalThinking.trim().length > 0;
-			if (
-				m.role === "assistant" &&
-				lastAssistant &&
-				lastAssistant.kind === "assistant" &&
-				!hasRawText &&
-				!hasRawThinking &&
-				!hasToolCall &&
-				lastAssistantDom
-			) {
-				if (isModelError) {
-					// Replace the frozen empty row with an inline error.
-					removeLiveAssistantRow(lastAssistantDom);
-					state.messages.pop();
-					appendModelError((m as { errorMessage?: string }).errorMessage);
-				} else {
-					removeLiveAssistantRow(lastAssistantDom);
-					state.messages.pop();
+			if (m.role === "assistant" && lastAssistant?.kind === "assistant") {
+				if (!hasRawText && !hasRawThinking && !hasToolCall) {
+					// Nothing was mounted for this empty turn (e.g. immediate provider error).
+					if (isModelError) appendModelError((m as { errorMessage?: string }).errorMessage);
+					lastAssistant = null;
+					lastAssistantDom = null;
+					refreshStatus();
+					break;
 				}
-				lastAssistant = null;
-				lastAssistantDom = null;
-				refreshStatus();
-				break;
+				const dom = ensureLiveAssistantMounted();
+				if (dom && (finalText || finalThinking)) {
+					lastAssistant.text = finalText;
+					lastAssistant.thinking = finalThinking;
+					paintStreamDom({ dom, text: finalText, thinking: finalThinking });
+				}
 			}
 			if (m.usage) {
 				state.costTotal.input += m.usage.input;
@@ -1474,47 +1371,31 @@ function onEvent(event: Record<string, unknown>): void {
 			// `notify` is fire-and-forget (no response expected) — handled
 			// inline here. Dialog methods (select/confirm/input) are handled
 			// by the extension-ui module, which calls the responder.
-			if (e.method === "setStatus" && e.statusKey === "claude-activity") {
-				// Live step from a /cc run (claude-delegate extension): painted
-				// with the same thinking block and tool cards as any other model.
-				// Ephemeral, so it never joins the status labels; the extension
-				// also saves each step to the session for reloads.
-				if (typeof e.statusText === "string") handleClaudeActivity(e.statusText);
+			if (e.method === "setStatus" && e.statusKey === EXTERNAL_RUNNER_ACTIVITY_KEY) {
+				// Live step from an external-runner task: painted with the same
+				// thinking block and tool cards as any other model. Ephemeral, so
+				// it never joins the status labels; the extension also saves each
+				// step to the session for reloads.
+				if (typeof e.statusText === "string") handleExternalRunnerActivity(e.statusText);
+			} else if (e.method === "setStatus" && e.statusKey === MODEL_SYNC_STATUS_KEY) {
+				// Transport-only signal for session-registry get_state refresh.
+				break;
 			} else if (e.method === "setStatus" && typeof e.statusKey === "string") {
+				if (e.statusKey === "voice-reply" && e.statusText === "failed") {
+					if (state.pendingVoiceVariant) resetPendingVoice();
+					break;
+				}
 				if (typeof e.statusText === "string") {
 					state.extensionStatusLabels[e.statusKey] = e.statusText;
 				} else {
 					delete state.extensionStatusLabels[e.statusKey];
 				}
 				refreshStatus();
-				if (e.statusKey === "claude-progress") syncStopButton();
+				if (e.statusKey === EXTERNAL_RUNNER_STATE_KEY) syncStopButton();
 			} else if (e.method === "notify" && typeof e.message === "string") {
 				const notifyType =
 					e.notifyType === "error" ? "error" : e.notifyType === "warning" ? "warning" : "info";
-				// pi-voice-reply reports a failed /voice-last only through notify.
-				if (state.pendingVoiceVariant && isVoiceFailureNotice(e.message)) resetPendingVoice();
 				showToast(e.message, notifyType);
-				// Capture the image-model label from the pi-venice-image extension's
-				// notify so the Settings row reflects the current model. The
-				// extension owns the state; this is a display-only mirror.
-				// (\S+) = stop at first whitespace, so we capture just the model id
-				// even when the notify appends extra context (e.g. pi-local-image's
-				// "... — CLI prepared, GPU prepared").
-				const imgMatch = e.message.match(/image model set to (\S+)/i);
-				const vidMatch = e.message.match(/video model set to (\S+)/i);
-				if (imgMatch) {
-					state.currentImageModelLabel = imgMatch[1];
-					refreshStatus();
-				} else if (vidMatch) {
-					state.currentVideoModelLabel = vidMatch[1];
-					refreshStatus();
-				} else if (/video model reset to default/i.test(e.message)) {
-					state.currentVideoModelLabel = null;
-					refreshStatus();
-				} else if (/reset to default/i.test(e.message)) {
-					state.currentImageModelLabel = null;
-					refreshStatus();
-				}
 			} else if (extensionUiResponder) {
 				handleExtensionUiRequest(
 					{
@@ -2105,7 +1986,13 @@ async function boot(): Promise<void> {
 		updateComposerLock();
 		if (wire.accepted === true) {
 			clearNotice("send-uncertain");
-			pending.commit();
+			const disposition =
+				wire.disposition === "started" ||
+				wire.disposition === "queued" ||
+				wire.disposition === "handled"
+					? wire.disposition
+					: undefined;
+			pending.commit(disposition);
 		} else {
 			showNotice(
 				`${String(wire.message ?? "Send was rejected")}. Your draft was kept.`,
@@ -2117,7 +2004,6 @@ async function boot(): Promise<void> {
 			const steering = deferredSteering;
 			deferredSteering = null;
 			reconcileSteerQueue(steering);
-			if (!state.isStreaming && steering.length > 0) recoverStrandedSteer();
 		}
 	});
 	chatClient.onError((msg) => {
@@ -2127,7 +2013,6 @@ async function boot(): Promise<void> {
 		) {
 			setSessionSwitch(null);
 			clearNotice("relay-opening");
-			if (msg.startsWith("could not switch session;")) recoverStrandedSteer();
 		}
 		if (msg === "not connected to server") showSendConnectionNotice();
 		else appendError(msg);
@@ -2299,9 +2184,9 @@ async function boot(): Promise<void> {
 	// Wire the prompt-send hook used by composer submissions. The hook is a
 	// no-op until this runs; user gestures can only reach it after renderShell
 	// has installed the handlers.
-	sendPromptHook = (text, images, requestId) => chatClient.prompt(text, images, requestId);
+	sendPromptHook = (text, images, requestId, streamingBehavior) =>
+		chatClient.prompt(text, images, requestId, streamingBehavior);
 	abortPiHook = () => chatClient.abort();
-	steerHook = (text, images, requestId) => chatClient.steer(text, images, requestId);
 	getSessionStatsHook = () => chatClient.getSessionStats();
 	extensionUiResponder = (id, response) => chatClient.extensionUiResponse(id, response);
 	// Wire the render→main/render→voice callbacks through the services
@@ -2444,17 +2329,6 @@ async function boot(): Promise<void> {
 			state.ttsDefaultVoice = h.ttsVoice ?? null;
 			state.voiceRewriteModel = h.voiceRewriteModel ?? null;
 			state.whisperModel = h.whisperModel ?? null;
-			state.imageModel = h.imageModel ?? null;
-			// Seed the Settings-row label from the server-known model (override/env),
-			// so it shows the actual model on load instead of "default". The notify
-			// path below keeps it fresh after in-session picks.
-			if (state.imageModel && state.imageModel.source !== "default") {
-				state.currentImageModelLabel = state.imageModel.model;
-			}
-			state.videoModel = h.videoModel ?? null;
-			if (state.videoModel && state.videoModel.source !== "default") {
-				state.currentVideoModelLabel = state.videoModel.model;
-			}
 			state.geminiKey = h.geminiKey ?? false;
 			state.availableModels = models.map((m: ModelInfo) => ({
 				id: m.id,

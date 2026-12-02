@@ -11,6 +11,11 @@
  * to it as the conversation continues.
  */
 
+import {
+	EXTERNAL_RUNNER_STATE_KEY,
+	type ExternalRunnerState,
+	parseExternalRunnerState,
+} from "../shared/external-runner.js";
 import type { ContextUsage, PiCommand, ProjectSummary, ThinkingLevel } from "../shared/protocol.js";
 import type { ThemePreference } from "./theme.js";
 import type { VoiceMode } from "./voice-mode.js";
@@ -195,20 +200,6 @@ export interface AppState {
 	/** Device-wide Enter key behaviour: true = Enter sends (Shift+Enter newline),
 	 * false = Enter inserts newline (Ctrl/Cmd+Enter sends), null = auto (desktop sends, touch inserts newline). */
 	enterToSend: boolean | null;
-	/**
-	 * Human-readable label for the current image-generation model, shown
-	 * in the status overflow row. Updated by the pi-venice-image
-	 * extension's notify events; defaults to "default". ACB no longer
-	 * owns the image model list or persistence — that moved to the
-	 * extension (selectable via `/imagemodel` → ctx.ui.select relay).
-	 */
-	currentImageModelLabel: string | null;
-	/**
-	 * Human-readable label for the current video-generation model, shown
-	 * in Settings and Models & services. Updated by pi-venice-video's
-	 * notify events (selectable via `/videomodel` → ctx.ui.select relay).
-	 */
-	currentVideoModelLabel: string | null;
 	/** Display-only status labels reported by pi extensions via ctx.ui.setStatus(). */
 	extensionStatusLabels: Record<string, string>;
 	/**
@@ -252,13 +243,6 @@ export interface AppState {
 	voiceRewriteModel: string | null;
 	/** Speech-to-text model id from /api/health. Display-only. */
 	whisperModel: string | null;
-	/** Resolved image-generation model + provenance from /api/health. null
-	 * until the health probe lands. Display-only mirror of the extension's
-	 * resolution chain. */
-	imageModel: { model: string; source: "override" | "env" | "default" } | null;
-	/** Resolved video-generation model + provenance from /api/health. null
-	 * until the health probe lands. Display-only mirror of pi-venice-video. */
-	videoModel: { model: string; source: "override" | "env" | "default" } | null;
 	/** Whether the Gemini key is configured for pi-web-access. Display-only. */
 	geminiKey: boolean;
 	/** TTS speaking speed multiplier (1.0 = normal, 1.4 = fastest supported),
@@ -378,8 +362,6 @@ export const state: AppState = {
 	currentModelId: null,
 	currentModelLabel: "(no model)",
 	currentProvider: null,
-	currentImageModelLabel: null,
-	currentVideoModelLabel: null,
 	extensionStatusLabels: {},
 	currentThinking: "high",
 	showThinking: false,
@@ -397,8 +379,6 @@ export const state: AppState = {
 	ttsDefaultVoice: null,
 	voiceRewriteModel: null,
 	whisperModel: null,
-	imageModel: null,
-	videoModel: null,
 	geminiKey: false,
 	ttsSpeed: 1.25,
 	ttsInFlight: 0,
@@ -440,14 +420,18 @@ export function refreshCurrentModelLabel(): void {
 	state.currentModelLabel = opt?.name ?? id;
 }
 
+export function externalRunner(): ExternalRunnerState | null {
+	return parseExternalRunnerState(state.extensionStatusLabels[EXTERNAL_RUNNER_STATE_KEY]);
+}
+
 export function activeChatModelLabel(): string {
-	const claude = state.extensionStatusLabels["claude-sticky"];
-	return claude ? `Claude Code · ${claude}` : state.currentModelLabel;
+	const runner = externalRunner();
+	return runner?.activeLabel ? `${runner.runner} · ${runner.activeLabel}` : state.currentModelLabel;
 }
 
 export function isActivePiModel(m: ModelOption): boolean {
 	return (
-		!state.extensionStatusLabels["claude-sticky"] &&
+		!externalRunner()?.active &&
 		m.id === state.currentModelId &&
 		m.provider === state.currentProvider
 	);

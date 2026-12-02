@@ -14,8 +14,8 @@
  */
 
 import express, { type Request, type Response, type Router } from "express";
-import { KOKORO_ALIGNMENT, ZONOS3_ALIGNMENT, ZONOS3_SAMPLE_RATE } from "../shared/kokoro.js";
 import { SpokenSentences } from "../shared/spoken-sentences.js";
+import { KOKORO_ALIGNMENT, ZONOS3_ALIGNMENT, ZONOS3_SAMPLE_RATE } from "../shared/tts-alignment.js";
 import { asyncHandler } from "./async-handler.js";
 import { createCachedProbe } from "./health-cache.js";
 import { audioFrame, pcmWav, zonosPcm } from "./zonos-audio.js";

@@ -208,7 +208,7 @@ export function mountChatWs(server: HttpServer): void {
 
 function rejectInstruction(
 	ws: PiSocket,
-	msg: Extract<ClientMessage, { type: "prompt" | "steer" }>,
+	msg: Extract<ClientMessage, { type: "prompt" }>,
 	message: string,
 ): void {
 	if (msg.requestId)
@@ -310,16 +310,16 @@ function handleConnection(ws: PiSocket): void {
 		if (isSwitch) pendingSwitches++;
 		// Remember the state at receipt, not just at dispatch: a candidate can
 		// fail synchronously before an already-queued prompt reaches the handler.
-		const duringSwitch = pendingSwitches > 0 && (msg.type === "prompt" || msg.type === "steer");
+		const duringSwitch = pendingSwitches > 0 && msg.type === "prompt";
 		const duringMutation =
-			(msg.type === "prompt" || msg.type === "steer") &&
+			msg.type === "prompt" &&
 			!!ws._session?.sessionId &&
 			registry.isMutating(ws._session.sessionId);
-		const ingress = msg.type === "prompt" || msg.type === "steer" ? ws._session : null;
+		const ingress = msg.type === "prompt" ? ws._session : null;
 		if (ingress) ingress.pendingIngress++;
 		messageQueue = messageQueue
 			.then(async () => {
-				if ((duringSwitch || duringMutation) && (msg.type === "prompt" || msg.type === "steer")) {
+				if ((duringSwitch || duringMutation) && msg.type === "prompt") {
 					rejectInstruction(ws, msg, "session is switching; wait until it is ready before sending");
 					return;
 				}
@@ -327,8 +327,7 @@ function handleConnection(ws: PiSocket): void {
 				const current = ws._session;
 				if (!current) {
 					if (isSwitch) pendingSwitches--;
-					if (msg.type === "prompt" || msg.type === "steer")
-						rejectInstruction(ws, msg, "no active session");
+					if (msg.type === "prompt") rejectInstruction(ws, msg, "no active session");
 					else deliverError(ws, "no active session");
 					return;
 				}
@@ -342,7 +341,7 @@ function handleConnection(ws: PiSocket): void {
 			})
 			.catch((err) => {
 				if (isSwitch) pendingSwitches--;
-				if ((msg.type === "prompt" || msg.type === "steer") && msg.requestId) {
+				if (msg.type === "prompt" && msg.requestId) {
 					log.error("client instruction handler threw", { error: String(err) });
 					rejectInstruction(ws, msg, "send was not confirmed; check the chat before retrying");
 				} else reportDispatchError(err, isSwitch);
@@ -378,7 +377,7 @@ async function onClientMessage(
 
 	// A switch starts the candidate asynchronously; the socket still points at
 	// the old child until it is ready. Never route a new instruction there.
-	if (ws._switching && (msg.type === "prompt" || msg.type === "steer")) {
+	if (ws._switching && msg.type === "prompt") {
 		rejectInstruction(ws, msg, "session is switching; wait until it is ready before sending");
 		return;
 	}
@@ -417,32 +416,12 @@ async function onClientMessage(
 			const message = rewriteUploadUrls(msg.text, hasImages);
 			registry.sendInstruction(
 				session,
-				{ type: "prompt", message, ...(hasImages ? { images: imageContent } : {}) },
-				msg.requestId ? { ws, requestId: msg.requestId } : undefined,
-			);
-			break;
-		}
-		case "steer": {
-			let imageContent: Awaited<ReturnType<typeof resolvePromptImages>>;
-			try {
-				imageContent = await resolvePromptImages(msg.images);
-			} catch (err) {
-				const message = err instanceof Error ? err.message : String(err);
-				rejectInstruction(ws, msg, `could not send image: ${message}`);
-				break;
-			}
-			if (registry.isMutating(session.sessionId) || pi.killed || ws._session !== session) {
-				rejectInstruction(ws, msg, "session is switching; wait until it is ready before sending");
-				break;
-			}
-			// Steering messages are queued while the agent runs and delivered
-			// after the current assistant turn finishes its tool calls,
-			// before the next LLM call. Same upload-URL rewriting as `prompt`.
-			const hasImages = imageContent !== undefined && imageContent.length > 0;
-			const message = rewriteUploadUrls(msg.text, hasImages);
-			registry.sendInstruction(
-				session,
-				{ type: "steer", message, ...(hasImages ? { images: imageContent } : {}) },
+				{
+					type: "prompt",
+					message,
+					...(hasImages ? { images: imageContent } : {}),
+					...(msg.streamingBehavior ? { streamingBehavior: msg.streamingBehavior } : {}),
+				},
 				msg.requestId ? { ws, requestId: msg.requestId } : undefined,
 			);
 			break;

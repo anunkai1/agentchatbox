@@ -1,6 +1,16 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
+	type AcpConfigOption,
+	type AcpModelInfo,
+	type AcpSessionLike,
+	ANTIGRAVITY_SHARED_RUNTIME_SYMBOL,
+	type AntigravityRuntimeLike,
+	type AntigravitySharedSlot,
+	getSharedAntigravitySlot,
+	registerAntigravityRuntimePlugin,
+} from "../shared/antigravity-runtime.js";
+import {
 	ANTIGRAVITY_PROVIDER_ID,
 	readAntigravityModelsCache,
 	resolveModelsCachePath,
@@ -61,53 +71,14 @@ export interface LazyAntigravityThinkingHandle {
 	ensureStarted(): Promise<CcpaThinkingProxy>;
 }
 
-export const ANTIGRAVITY_SHARED_RUNTIME_SYMBOL = Symbol.for("pi-antigravity-acp:runtime");
+export {
+	type AcpModelInfo,
+	type AcpSessionLike,
+	ANTIGRAVITY_SHARED_RUNTIME_SYMBOL,
+	type AntigravityRuntimeLike,
+};
+
 const WRAPPED_NATIVE_MARKER = Symbol.for("acb:antigravity-thinking:wrapped-native");
-const PATCHED_RUNTIME_MARKER = Symbol.for("acb:antigravity-thinking:patched-runtime");
-
-interface AcpSelectOption {
-	value: string;
-	name: string;
-}
-
-interface AcpConfigOption {
-	id: string;
-	type: string;
-	category?: string | null;
-	currentValue?: unknown;
-	options?: Array<AcpSelectOption | { group: string; name: string; options: AcpSelectOption[] }>;
-}
-
-export interface AcpModelInfo {
-	modelId: string;
-	name: string;
-}
-
-export interface AcpSessionLike {
-	models?: { currentModelId?: string; availableModels?: AcpModelInfo[] } | null;
-	configOptions?: AcpConfigOption[] | null;
-}
-
-interface AntigravityConnectionLike {
-	newSession?: (...args: unknown[]) => Promise<AcpSessionLike>;
-	setModel?: (sessionId: string, modelId: string, signal?: AbortSignal) => Promise<void>;
-	getSessionState?: (sessionId: string) => AcpSessionLike | undefined;
-}
-
-export interface AntigravityRuntimeLike {
-	[PATCHED_RUNTIME_MARKER]?: boolean;
-	connectionFactory?: (options: unknown) => AntigravityConnectionLike;
-	discoverModels?: (apiKey: string | undefined, signal?: AbortSignal) => Promise<AcpModelInfo[]>;
-}
-
-interface AntigravityNativeSharedSlot {
-	provider?: Record<string, unknown> & {
-		id: string;
-		getModels?: () => unknown[];
-		refreshModels?: (context: unknown) => Promise<void>;
-	};
-	runtime?: AntigravityRuntimeLike;
-}
 
 const discoverySessionStore = new AsyncLocalStorage<{ session?: AcpSessionLike }>();
 
@@ -186,65 +157,59 @@ export function selectAuthoritativeAcpModels(
 }
 
 export function patchAntigravityRuntime(runtime: AntigravityRuntimeLike | undefined): boolean {
-	if (!runtime || runtime[PATCHED_RUNTIME_MARKER]) return false;
 	if (
+		!runtime ||
 		typeof runtime.connectionFactory !== "function" ||
 		typeof runtime.discoverModels !== "function"
 	) {
 		return false;
 	}
-	runtime[PATCHED_RUNTIME_MARKER] = true;
-
-	const origFactory = runtime.connectionFactory;
-	runtime.connectionFactory = (connectionOptions: unknown) => {
-		const connection = origFactory(connectionOptions);
-		if (connection && typeof connection.newSession === "function") {
-			const origNewSession = connection.newSession.bind(connection);
-			connection.newSession = async (...args: unknown[]) => {
-				const session = await origNewSession(...args);
-				const store = discoverySessionStore.getStore();
-				if (store) store.session = session;
-				return session;
-			};
-		}
-		if (connection && typeof connection.setModel === "function") {
-			const origSetModel = connection.setModel.bind(connection);
-			connection.setModel = async (sessionId, modelId, signal) => {
-				const state = connection.getSessionState?.(sessionId);
-				const modelSel = findSelectValues(state?.configOptions, "model");
-				const thoughtSel = findSelectValues(state?.configOptions, "thought_level");
-				if (modelSel && thoughtSel) {
-					const split = splitAgainstModelSelector(modelSel.values, modelId);
-					if (
-						split &&
-						modelSel.currentValue !== split.base &&
-						!thoughtSel.values.includes(split.effort)
-					) {
-						// Switch to the base model first so ACP refreshes `thought_level`
-						// options for that model (exposing `xhigh` for Neon/Hydrogen).
-						await origSetModel(sessionId, split.base, signal);
+	return registerAntigravityRuntimePlugin(runtime, {
+		id: "antigravity-thinking",
+		onConnectionCreated(connection) {
+			if (typeof connection.newSession === "function") {
+				const origNewSession = connection.newSession.bind(connection);
+				connection.newSession = async (...args: unknown[]) => {
+					const session = await origNewSession(...args);
+					const store = discoverySessionStore.getStore();
+					if (store) store.session = session;
+					return session;
+				};
+			}
+			if (typeof connection.setModel === "function") {
+				const origSetModel = connection.setModel.bind(connection);
+				connection.setModel = async (sessionId, modelId, signal) => {
+					const state = connection.getSessionState?.(sessionId);
+					const modelSel = findSelectValues(state?.configOptions, "model");
+					const thoughtSel = findSelectValues(state?.configOptions, "thought_level");
+					if (modelSel && thoughtSel) {
+						const split = splitAgainstModelSelector(modelSel.values, modelId);
+						if (
+							split &&
+							modelSel.currentValue !== split.base &&
+							!thoughtSel.values.includes(split.effort)
+						) {
+							// Switch to the base model first so ACP refreshes `thought_level`
+							// options for that model (exposing `xhigh` for Neon/Hydrogen).
+							await origSetModel(sessionId, split.base, signal);
+						}
 					}
-				}
-				return origSetModel(sessionId, modelId, signal);
-			};
-		}
-		return connection;
-	};
-
-	const origDiscoverModels = runtime.discoverModels.bind(runtime);
-	runtime.discoverModels = async (apiKey, signal) => {
-		const box: { session?: AcpSessionLike } = {};
-		const fallback = await discoverySessionStore.run(box, () => origDiscoverModels(apiKey, signal));
-		return selectAuthoritativeAcpModels(box.session, fallback);
-	};
-
-	return true;
+					return origSetModel(sessionId, modelId, signal);
+				};
+			}
+		},
+		wrapDiscoverModels: (next) => async (apiKey, signal) => {
+			const box: { session?: AcpSessionLike } = {};
+			const fallback = await discoverySessionStore.run(box, () => next(apiKey, signal));
+			return selectAuthoritativeAcpModels(box.session, fallback);
+		},
+	});
 }
 
 function wrapNativeProviderWithCachedModels(
-	provider: AntigravityNativeSharedSlot["provider"],
+	provider: AntigravitySharedSlot["provider"],
 	cachedModels: ReturnType<typeof toAntigravityModels>,
-): (AntigravityNativeSharedSlot["provider"] & { [WRAPPED_NATIVE_MARKER]?: boolean }) | null {
+): (AntigravitySharedSlot["provider"] & { [WRAPPED_NATIVE_MARKER]?: boolean }) | null {
 	if (!provider || provider.id !== ANTIGRAVITY_PROVIDER_ID || cachedModels.length === 0) {
 		return null;
 	}
@@ -287,19 +252,14 @@ export function registerLazyAntigravityThinking(
 	const isRefreshProbe = env[MODELS_REFRESH_PROBE_ENV] === "1";
 	const cacheDisabled = env[DISABLE_MODELS_CACHE_ENV] === "1";
 
-	const getSharedSlot = (): AntigravityNativeSharedSlot | undefined =>
-		(globalThis as Record<symbol, AntigravityNativeSharedSlot | undefined>)[
-			ANTIGRAVITY_SHARED_RUNTIME_SYMBOL
-		];
-
-	patchAntigravityRuntime(getSharedSlot()?.runtime);
+	patchAntigravityRuntime(getSharedAntigravitySlot()?.runtime);
 
 	let cachedNativeApplied = false;
 	const applyCachedModelsAtLoad = (): void => {
 		if (isRefreshProbe || cacheDisabled || typeof pi.registerProvider !== "function") return;
 		const cached = toAntigravityModels(readAntigravityModelsCache(cachePath));
 		if (cached.length === 0) return;
-		const slot = getSharedSlot();
+		const slot = getSharedAntigravitySlot();
 		const wrapped = wrapNativeProviderWithCachedModels(slot?.provider, cached);
 		if (wrapped) {
 			(pi.registerProvider as (provider: unknown) => void)(wrapped);
@@ -347,12 +307,12 @@ export function registerLazyAntigravityThinking(
 	};
 
 	pi.on("session_start", async (_event, ctx) => {
-		patchAntigravityRuntime(getSharedSlot()?.runtime);
+		patchAntigravityRuntime(getSharedAntigravitySlot()?.runtime);
 		if (!cachedNativeApplied && !isRefreshProbe && !cacheDisabled) {
 			const cached = toAntigravityModels(readAntigravityModelsCache(cachePath));
 			const native = ctx.modelRegistry?.getRegisteredNativeProvider?.(ANTIGRAVITY_PROVIDER_ID);
 			const wrapped = wrapNativeProviderWithCachedModels(
-				native as AntigravityNativeSharedSlot["provider"],
+				native as AntigravitySharedSlot["provider"],
 				cached,
 			);
 			if (wrapped && typeof ctx.modelRegistry?.registerProvider === "function") {

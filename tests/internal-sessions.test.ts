@@ -28,8 +28,16 @@ vi.mock("../src/server/session-registry.js", () => ({
 	isWorking: (session: {
 		busy?: boolean;
 		streaming?: boolean;
-		statusFrames?: Map<string, unknown>;
-	}) => session.busy || session.streaming || session.statusFrames?.has("claude-progress"),
+		statusFrames?: Map<string, Record<string, unknown>>;
+	}) =>
+		session.busy ||
+		session.streaming ||
+		Boolean(
+			(() => {
+				const raw = session.statusFrames?.get("external-runner")?.statusText;
+				return typeof raw === "string" && JSON.parse(raw).progress;
+			})(),
+		),
 }));
 const getProject = vi.hoisted(() => vi.fn((): Record<string, unknown> | undefined => undefined));
 vi.mock("../src/server/chat.js", () => ({ broadcastSessions }));
@@ -266,7 +274,11 @@ describe("/api/internal", () => {
 	it.each([
 		{ busy: true },
 		{ streaming: true },
-		{ statusFrames: new Map([["claude-progress", {}]]) },
+		{
+			statusFrames: new Map([
+				["external-runner", { statusText: JSON.stringify({ progress: "Opus · working · 1s" }) }],
+			]),
+		},
 		{ compaction: "manual" },
 	])("never queues idle-only recovery behind active work: %o", async (activity) => {
 		const live = { ...liveSession(), ...activity };

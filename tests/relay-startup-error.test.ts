@@ -62,7 +62,7 @@ vi.mock("../src/client/relay-drawer.js", () => ({
 		};
 	},
 }));
-vi.mock("../src/client/kokoro-tts.js", () => ({
+vi.mock("../src/client/aligned-tts.js", () => ({
 	createZonosSpeaker: () => ({
 		connect: vi.fn(),
 		disconnect: vi.fn(),
@@ -75,7 +75,7 @@ vi.mock("../src/client/kokoro-tts.js", () => ({
 		finishUtterance: vi.fn(),
 		hasAudio: false,
 	}),
-	formatKokoroPlayedHistory: vi.fn(() => ""),
+	formatPlayedHistory: vi.fn(() => ""),
 }));
 vi.mock("../src/client/relay-wake-lock.js", () => ({
 	createRelayWakeLock: () => vi.fn(),

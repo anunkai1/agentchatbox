@@ -146,8 +146,14 @@ export function parseClientMessage(value: unknown): ClientMessage {
 					: { sessionId: identifier(msg.sessionId, "sessionId") }),
 			};
 		}
-		case "prompt":
-		case "steer":
+		case "prompt": {
+			if (
+				msg.streamingBehavior !== undefined &&
+				msg.streamingBehavior !== "steer" &&
+				msg.streamingBehavior !== "followUp"
+			) {
+				throw new ProtocolError("streamingBehavior must be steer or followUp");
+			}
 			return {
 				type,
 				text: string(msg.text, "text", MAX_PROMPT_CHARS, true),
@@ -155,7 +161,11 @@ export function parseClientMessage(value: unknown): ClientMessage {
 				...(msg.requestId === undefined
 					? {}
 					: { requestId: identifier(msg.requestId, "requestId") }),
+				...(msg.streamingBehavior === undefined
+					? {}
+					: { streamingBehavior: msg.streamingBehavior }),
 			};
+		}
 		case "abort":
 		case "abortRetry":
 		case "listSessions":

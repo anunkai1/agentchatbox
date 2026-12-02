@@ -8,7 +8,7 @@ import {
 	VOICE_CONTEXT,
 	VOICE_REQUEST,
 } from "../extensions/voice-test/relay-voice.js";
-import { formatKokoroPlayedHistory } from "../src/client/kokoro-tts.js";
+import { formatPlayedHistory } from "../src/client/aligned-tts.js";
 
 let root = "";
 beforeEach(() => {
@@ -54,14 +54,14 @@ describe("Pi Relay voice request and playback journal", () => {
 	it("persists synthesis-aligned played input verbatim in data.heard, never as a new request", async () => {
 		const h = harness();
 		await h.handle("voice-context", "owner-turn", { text: "Say Relay." });
-		const heard = formatKokoroPlayedHistory({
-			utterance: "kokoro-turn",
+		const heard = formatPlayedHistory({
+			utterance: "zonos-turn",
 			playedMs: 900,
 			text: "Relay",
 			complete: false,
 			uncertain: false,
 		});
-		await h.handle("voice-heard", "kokoro-turn", { text: heard });
+		await h.handle("voice-heard", "zonos-turn", { text: heard });
 		expect(
 			h.ctx.sessionManager
 				.getBranch()
@@ -69,7 +69,7 @@ describe("Pi Relay voice request and playback journal", () => {
 		).toMatchObject({ data: { heard } });
 		const restored = harness(SessionManager.open(h.ctx.sessionManager.getSessionFile()!));
 		restored.voice.restore(restored.ctx as never);
-		expect(restored.voice.history()).toContain("Kokoro synthesis alignment");
+		expect(restored.voice.history()).toContain("ZONOS3-Mini synthesis alignment");
 		expect(restored.voice.history()).toContain("Relay");
 		expect(restored.voice.history()).not.toContain("Riley");
 		expect(restored.pi.sendUserMessage).not.toHaveBeenCalled();

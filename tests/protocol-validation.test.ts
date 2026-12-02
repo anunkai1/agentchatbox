@@ -134,4 +134,16 @@ describe("parseClientMessage", () => {
 			parseClientMessage({ type: "forkSession", sessionId: "abc", messageCount: -1 }),
 		).toThrow();
 	});
+
+	it("accepts valid prompt streamingBehavior values and rejects others", () => {
+		expect(
+			parseClientMessage({ type: "prompt", text: "nudge", streamingBehavior: "steer" }),
+		).toEqual({ type: "prompt", text: "nudge", streamingBehavior: "steer" });
+		expect(
+			parseClientMessage({ type: "prompt", text: "later", streamingBehavior: "followUp" }),
+		).toEqual({ type: "prompt", text: "later", streamingBehavior: "followUp" });
+		expect(() =>
+			parseClientMessage({ type: "prompt", text: "bad", streamingBehavior: "interrupt" }),
+		).toThrow("streamingBehavior");
+	});
 });

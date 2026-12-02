@@ -1,4 +1,5 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { MODEL_SYNC_STATUS_KEY } from "../../src/shared/external-runner.js";
 import { WORKFLOW_COMMANDS } from "./lib.js";
 
 /**
@@ -27,4 +28,14 @@ export default function registerAcbWorkflows(pi: ExtensionAPI): void {
 			},
 		});
 	}
+
+	// Pi tells extensions, but not RPC clients, when anything (a command, another
+	// extension or Relay) changes the model or thinking level. Pass that on as a
+	// one-off status pulse so ACB refreshes get_state exactly when it matters.
+	const announceModelChange = (_event: unknown, ctx: ExtensionContext): void => {
+		ctx.ui.setStatus(MODEL_SYNC_STATUS_KEY, "1");
+		ctx.ui.setStatus(MODEL_SYNC_STATUS_KEY, undefined);
+	};
+	pi.on("model_select", announceModelChange);
+	pi.on("thinking_level_select", announceModelChange);
 }

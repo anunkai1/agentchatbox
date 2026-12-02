@@ -17,9 +17,8 @@ import * as sessionSearch from "./search/index.js";
 import "dotenv/config";
 
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import express from "express";
 import { cleanAntigravityArtifacts } from "./antigravity-cleanup.js";
 import { asyncHandler } from "./async-handler.js";
@@ -291,50 +290,6 @@ app.get("/api/changelog", (req, res) => {
 	);
 });
 
-/**
- * Display the unified image picker's configured routing:
- * override file → VENICE_IMAGE_MODEL env → DEFAULT_IMAGE_MODEL env. Read-only —
- * ACB never writes the override (the extension's /imagemodel command does).
- * Returns undefined when no image model is configured, so fresh installs do not
- * advertise a non-existent local image backend.
- */
-function readImageModel(): { model: string; source: "override" | "env" | "default" } | undefined {
-	const overrideFile = join(process.env.HOME ?? homedir(), ".config", "acb", "image-model");
-	try {
-		if (existsSync(overrideFile)) {
-			const id = readFileSync(overrideFile, "utf8").split(/\r?\n/)[0]?.trim();
-			if (id) return { model: id, source: "override" };
-		}
-	} catch {
-		/* unreadable — fall through */
-	}
-	const envModel = process.env.VENICE_IMAGE_MODEL?.trim();
-	if (envModel) return { model: envModel, source: "env" };
-	const defaultModel = process.env.DEFAULT_IMAGE_MODEL?.trim();
-	if (defaultModel) return { model: defaultModel, source: "default" };
-	return undefined;
-}
-
-/**
- * Display the Venice video-generation extension's configured model:
- * override file → VENICE_VIDEO_MODEL env. Read-only — ACB never writes the
- * override (the extension's /videomodel command does).
- */
-function readVideoModel(): { model: string; source: "override" | "env" | "default" } | undefined {
-	const overrideFile = join(process.env.HOME ?? homedir(), ".config", "acb", "video-model");
-	try {
-		if (existsSync(overrideFile)) {
-			const id = readFileSync(overrideFile, "utf8").split(/\r?\n/)[0]?.trim();
-			if (id) return { model: id, source: "override" };
-		}
-	} catch {
-		/* unreadable — fall through */
-	}
-	const envModel = process.env.VENICE_VIDEO_MODEL?.trim();
-	if (envModel) return { model: envModel, source: "env" };
-	return undefined;
-}
-
 // Health check. Reports configured provider keys, speech-to-text, local TTS,
 // and the running commit hash (so an operator can verify the live process
 // is on the expected tree via `git rev-parse HEAD`).
@@ -365,12 +320,6 @@ app.get(
 			// "provider/modelId" string; undefined when the rewrite falls back to
 			// the session model. Read from env — not a secret, just a model id.
 			voiceRewriteModel: process.env.VOICE_REWRITE_MODEL?.trim() || undefined,
-			// Resolved image-generation model when configured via override file or env.
-			// Read-only — the extension owns the override file and persistence.
-			imageModel: readImageModel(),
-			// Resolved video-generation model when configured via override file or env.
-			// Read-only — the pi-venice-video extension owns the override file.
-			videoModel: readVideoModel(),
 			// Whether the Gemini key is configured for pi-web-access (web search /
 			// fetch / YouTube transcripts). The model itself is implicit inside the
 			// extension, so we only report key presence — boolean, not a secret.

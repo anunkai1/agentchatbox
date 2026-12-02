@@ -16,6 +16,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { remainingFlag, resetAt } from "../plan-usage/format.js";
 import { fetchQuota, type QuotaGroup, type QuotaSummary } from "../plan-usage/gemini.js";
+import { getSharedAntigravitySlot } from "../shared/antigravity-runtime.js";
 import {
 	AUTO_LABEL,
 	findDuplicateLabel,
@@ -31,12 +32,7 @@ import {
 	classifyModelGroup,
 	type QuotaGroupKind,
 } from "./pool.js";
-import {
-	ANTIGRAVITY_SHARED_RUNTIME_SYMBOL,
-	type AntigravityPoolHookHandle,
-	type AntigravitySharedSlot,
-	patchAntigravityRuntimeForPool,
-} from "./runtime-hook.js";
+import { type AntigravityPoolHookHandle, patchAntigravityRuntimeForPool } from "./runtime-hook.js";
 
 function groupShortName(group: QuotaGroup): string {
 	const ids = (group.buckets ?? []).map((b) => b.bucketId ?? "");
@@ -81,11 +77,6 @@ export function registerAntigravityAccountPool(
 } {
 	let latestCtx: ExtensionContext | undefined;
 
-	const getSlot = (): AntigravitySharedSlot | undefined =>
-		(globalThis as Record<symbol, AntigravitySharedSlot | undefined>)[
-			ANTIGRAVITY_SHARED_RUNTIME_SYMBOL
-		];
-
 	const syncStatus = (ctx: ExtensionContext | undefined = latestCtx) => {
 		if (!ctx?.ui) return;
 		const accounts = pool.accounts();
@@ -98,7 +89,7 @@ export function registerAntigravityAccountPool(
 	};
 
 	const ensureHook = (): AntigravityPoolHookHandle | undefined =>
-		patchAntigravityRuntimeForPool(getSlot()?.runtime, pool, {
+		patchAntigravityRuntimeForPool(getSharedAntigravitySlot()?.runtime, pool, {
 			onFailover: ({ from, to, reason }) => {
 				syncStatus();
 				try {
@@ -249,7 +240,7 @@ export function registerAntigravityAccountPool(
 
 	const handleLogin = async (rawLabel: string, ctx: ExtensionContext) => {
 		const hook = ensureHook();
-		const runtime = getSlot()?.runtime;
+		const runtime = getSharedAntigravitySlot()?.runtime;
 		if (!hook || !runtime || typeof runtime.loginGoogle !== "function") {
 			note(
 				"**🔐 /gemini-accounts login** — Antigravity ACP provider runtime is not loaded in this session.",

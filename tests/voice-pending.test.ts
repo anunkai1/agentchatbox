@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-	isVoiceFailureNotice,
-	pendingReplyText,
-	voiceableReplyStamp,
-} from "../src/client/voice-pending.js";
+import { pendingReplyText, voiceableReplyStamp } from "../src/client/voice-pending.js";
 
 describe("pendingReplyText", () => {
 	it("plays the variant the pending request asked for", () => {
@@ -33,21 +29,6 @@ describe("pendingReplyText", () => {
 		).toBe("words");
 		// No echoed hint (the extension could not match it): still this press's reply.
 		expect(pendingReplyText({ variant: "long", hint: "row a" }, { long: "words" })).toBe("words");
-	});
-});
-
-describe("isVoiceFailureNotice", () => {
-	it("matches the extension's failure notices", () => {
-		expect(isVoiceFailureNotice("Voice reply: model produced no output.")).toBe(true);
-		expect(isVoiceFailureNotice("Voice reply failed: boom")).toBe(true);
-		expect(isVoiceFailureNotice("No assistant message to voice yet.")).toBe(true);
-	});
-
-	it("does not match the model-fallback warning that precedes a successful reply", () => {
-		expect(
-			isVoiceFailureNotice("Voice model venice/x (429) failed; used a/b instead. Log: ~/.pi/..."),
-		).toBe(false);
-		expect(isVoiceFailureNotice("Image model changed")).toBe(false);
 	});
 });
 

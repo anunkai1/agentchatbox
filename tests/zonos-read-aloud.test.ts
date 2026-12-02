@@ -3,7 +3,7 @@ import express from "express";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { checkTtsAvailable, createTtsRouter } from "../src/server/tts.js";
 import { audioFrame, pcmWav, zonosPcm } from "../src/server/zonos-audio.js";
-import { ZONOS3_ALIGNMENT } from "../src/shared/kokoro.js";
+import { ZONOS3_ALIGNMENT } from "../src/shared/tts-alignment.js";
 
 const realFetch = globalThis.fetch;
 const headers = {

@@ -38,6 +38,12 @@ import { refreshSearchIndex } from "./search/index.js";
 import { randomUUID } from "node:crypto";
 import type { Message } from "@earendil-works/pi-ai";
 import type { WebSocket } from "ws";
+import {
+	EXTERNAL_RUNNER_ACTIVITY_KEY,
+	EXTERNAL_RUNNER_STATE_KEY,
+	MODEL_SYNC_STATUS_KEY,
+	parseExternalRunnerState,
+} from "../shared/external-runner.js";
 import type {
 	ContextUsage,
 	PiCommand,
@@ -45,7 +51,6 @@ import type {
 	ThinkingLevel,
 	TranscriptPayload,
 } from "../shared/protocol.js";
-import { RELAY_MESSAGE } from "../shared/relay.js";
 import { recordTransportStop } from "../shared/transport-state.js";
 import { config, getServerApiKey } from "./config.js";
 import { log } from "./logger.js";
@@ -228,9 +233,10 @@ type StatusSession = Pick<
 	"ready" | "init" | "busy" | "streaming" | "compaction" | "lastCompaction" | "statusFrames"
 >;
 
-/** The claude-delegate extension holds "claude-progress" set for exactly the duration of a run. */
+/** An external-runner extension sets `progress` for exactly the duration of a run. */
 function hasClaudeRun(session: Pick<LiveSession, "statusFrames">): boolean {
-	return session.statusFrames.has("claude-progress");
+	const frame = session.statusFrames.get(EXTERNAL_RUNNER_STATE_KEY);
+	return parseExternalRunnerState(frame?.statusText)?.progress != null;
 }
 
 /** Work that must never be reaped: a pi turn or run, or a detached /cc run. */
@@ -848,30 +854,28 @@ class SessionRegistry {
 			}
 		}
 
-		// Extension commands can change pi's model internally with pi.setModel()
-		// without producing the normal set_model RPC acknowledgement. When an
-		// extension publishes a status update (or Relay activates/resumes), take
-		// a fresh get_state snapshot so the detachable-session state and browser
-		// picker stay in sync too.
-		const relayReady =
-			line.type === "message_end" &&
-			(line.message as { customType?: unknown; details?: { kind?: unknown } } | undefined)
-				?.customType === RELAY_MESSAGE &&
-			(line.message as { details?: { kind?: unknown } } | undefined)?.details?.kind === "ready";
+		// Extensions and Relay can change pi's model or thinking level without a
+		// set_model RPC acknowledgement. The acb-workflows extension turns pi's
+		// model_select/thinking_level_select events into a model-sync pulse;
+		// refresh get_state only then, not on every status heartbeat.
 		if (
 			session.ready &&
-			((line.type === "extension_ui_request" && line.method === "setStatus") || relayReady)
+			line.type === "extension_ui_request" &&
+			line.method === "setStatus" &&
+			line.statusKey === MODEL_SYNC_STATUS_KEY &&
+			typeof line.statusText === "string"
 		) {
 			session.pi.send({ type: "get_state" });
 		}
 
-		// Remember the latest status per key for replay on reattach. The
-		// claude-activity key is a stream of one-off live steps, not state.
+		// Remember the latest status per key for replay on reattach. Ephemeral
+		// event streams (live activity steps, model-sync pulses) are not state.
 		if (
 			line.type === "extension_ui_request" &&
 			line.method === "setStatus" &&
 			typeof line.statusKey === "string" &&
-			line.statusKey !== "claude-activity"
+			line.statusKey !== EXTERNAL_RUNNER_ACTIVITY_KEY &&
+			line.statusKey !== MODEL_SYNC_STATUS_KEY
 		) {
 			if (typeof line.statusText === "string") session.statusFrames.set(line.statusKey, line);
 			else session.statusFrames.delete(line.statusKey);
@@ -880,7 +884,7 @@ class SessionRegistry {
 			if (line.statusKey === "delegation") {
 				for (const listener of this.sessionInfoChangedListeners) listener();
 			}
-			// A detached /cc run that just finished leaves the session idle.
+			// A detached external-runner task that just finished leaves the session idle.
 			if (!session.ws && !isWorking(session)) this.scheduleIdleReap(session);
 		}
 
@@ -999,16 +1003,21 @@ class SessionRegistry {
 		) {
 			const data =
 				line.data && typeof line.data === "object" ? (line.data as Record<string, unknown>) : {};
+			const disposition =
+				data.disposition === "started" ||
+				data.disposition === "queued" ||
+				data.disposition === "handled"
+					? data.disposition
+					: undefined;
 			const started =
-				line.command === "prompt" &&
-				data.disposition !== "handled" &&
-				data.disposition !== "queued";
+				line.command === "prompt" && disposition !== "handled" && disposition !== "queued";
 			const pending = session.pendingInstructions.get(line.id)!;
 			if (pending.delivery) {
 				deliver(pending.delivery.ws, {
 					type: "sendResult",
 					requestId: pending.delivery.requestId,
 					accepted: line.success !== false,
+					...(line.success !== false && disposition ? { disposition } : {}),
 					...(line.success === false
 						? { message: String(line.error ?? "Pi rejected the send") }
 						: {}),
@@ -1038,7 +1047,7 @@ class SessionRegistry {
 
 		if (
 			line.type === "message_end" ||
-			(line.type === "extension_ui_request" && line.statusKey === "claude-activity")
+			(line.type === "extension_ui_request" && line.statusKey === EXTERNAL_RUNNER_ACTIVITY_KEY)
 		) {
 			// The JSONL changed (a /cc run saves its steps without pi's
 			// message_end). The next reconnect rebuilds the projection once;

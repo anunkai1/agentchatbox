@@ -47,6 +47,23 @@ import {
 	withImagePaths,
 } from "../extensions/claude-delegate/lib.js";
 import { buildCatchUp, foldClaudeSteps } from "../extensions/claude-delegate/transcript.js";
+import {
+	EXTERNAL_RUNNER_STATE_KEY,
+	parseExternalRunnerState,
+} from "../src/shared/external-runner.js";
+
+function latestRunnerState(setStatus: ReturnType<typeof vi.fn>) {
+	const match = [...setStatus.mock.calls]
+		.reverse()
+		.find(([key]: [string]) => key === EXTERNAL_RUNNER_STATE_KEY);
+	return match ? parseExternalRunnerState(match[1]) : null;
+}
+
+function allProgressUpdates(setStatus: ReturnType<typeof vi.fn>): Array<string | null> {
+	return setStatus.mock.calls
+		.filter(([key]: [string]) => key === EXTERNAL_RUNNER_STATE_KEY)
+		.map(([, text]: [string, string]) => parseExternalRunnerState(text)?.progress ?? null);
+}
 
 describe("claude-delegate mode parsing", () => {
 	it("accepts only the three model names", () => {
@@ -461,14 +478,14 @@ describe("claude-delegate registration", () => {
 	it("reports the default model label, with its version once known", async () => {
 		const h = harness("opus", { opus: "claude-opus-5-5" });
 		h.sessionStart();
-		expect(h.ui.setStatus).toHaveBeenCalledWith("claude-delegate", "Opus 5.5 · high");
+		expect(latestRunnerState(h.ui.setStatus)?.defaultLabel).toBe("Opus 5.5 · high");
 	});
 
 	it("sets the default model with /claude", async () => {
 		const h = harness("sonnet");
 		await h.command("opus", h.uiCtx);
 		expect(h.mode).toBe("opus");
-		expect(h.ui.setStatus).toHaveBeenCalledWith("claude-delegate", "Opus · high");
+		expect(latestRunnerState(h.ui.setStatus)?.defaultLabel).toBe("Opus · high");
 		await h.command("off", h.uiCtx);
 		expect(h.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("Usage"), "warning");
 		expect(h.mode).toBe("opus");
@@ -499,8 +516,11 @@ describe("claude-delegate registration", () => {
 			"max",
 		]);
 		expect(h.efforts.opus).toBe("xhigh");
-		expect(h.ui.setStatus).toHaveBeenLastCalledWith("claude-sticky", undefined);
-		expect(h.ui.setStatus).toHaveBeenCalledWith("claude-delegate", "Opus 5.5 · xhigh");
+		expect(latestRunnerState(h.ui.setStatus)).toMatchObject({
+			active: null,
+			activeLabel: null,
+			defaultLabel: "Opus 5.5 · xhigh",
+		});
 	});
 
 	it("parses /cc arguments with an optional model token", () => {
@@ -628,8 +648,11 @@ describe("claude-delegate sticky mode", () => {
 		}) as never);
 		await h.cc("on opus", h.uiCtx);
 		expect(h.appendEntry).toHaveBeenLastCalledWith(STICKY_ENTRY_TYPE, { mode: "opus" });
-		expect(h.ui.setStatus).toHaveBeenCalledWith("claude-delegate", "Sonnet · high");
-		expect(h.ui.setStatus).toHaveBeenLastCalledWith("claude-sticky", "Opus 5.5 · high");
+		expect(latestRunnerState(h.ui.setStatus)).toMatchObject({
+			defaultLabel: "Sonnet · high",
+			active: "opus",
+			activeLabel: "Opus 5.5 · high",
+		});
 
 		expect(h.input("check my inbox")).toEqual({ action: "handled" });
 		expect(h.input("and reply to Sam")).toEqual({ action: "handled" });
@@ -643,31 +666,33 @@ describe("claude-delegate sticky mode", () => {
 		await h.cc("off", h.uiCtx);
 		expect(h.input("back to pi")).toEqual({ action: "continue" });
 		expect(h.appendEntry).toHaveBeenLastCalledWith(STICKY_ENTRY_TYPE, { mode: "off" });
-		expect(h.ui.setStatus).toHaveBeenLastCalledWith("claude-sticky", undefined);
+		expect(latestRunnerState(h.ui.setStatus)?.active).toBeNull();
 	});
 
 	it("publishes the picker options and only leaves Claude Code after Pi accepts the model", async () => {
 		const h = harness("sonnet", { opus: "claude-opus-5-5" }, ok);
 		h.sessionStart();
-		expect(h.ui.setStatus).toHaveBeenCalledWith(
-			"claude-models",
-			JSON.stringify({
-				active: null,
-				effort: null,
-				models: [
-					{ id: "fable", label: "Fable · high", note: "May use paid usage credits on some plans" },
-					{ id: "opus", label: "Opus 5.5 · high" },
-					{ id: "sonnet", label: "Sonnet · high" },
-					{ id: "haiku", label: "Haiku · high" },
-				],
-			}),
-		);
+		expect(latestRunnerState(h.ui.setStatus)).toEqual({
+			runner: "Claude Code",
+			active: null,
+			activeLabel: null,
+			defaultLabel: "Sonnet · high",
+			effort: null,
+			progress: null,
+			models: [
+				{ id: "fable", label: "Fable · high", note: "May use paid usage credits on some plans" },
+				{ id: "opus", label: "Opus 5.5 · high" },
+				{ id: "sonnet", label: "Sonnet · high" },
+				{ id: "haiku", label: "Haiku · high" },
+			],
+			selectCommand: "/cc on",
+			exitCommand: "/cc off",
+			effortCommand: "/claude effort",
+			stopCommand: "/cc stop",
+		});
 		await h.cc("on haiku", h.uiCtx);
 		expect(h.mode).toBe("sonnet"); // Picking for this chat didn't change the default.
-		expect(h.ui.setStatus).toHaveBeenCalledWith(
-			"claude-models",
-			expect.stringContaining('"active":"haiku"'),
-		);
+		expect(latestRunnerState(h.ui.setStatus)?.active).toBe("haiku");
 
 		h.setModel.mockResolvedValueOnce(false);
 		await h.cc("off openrouter/org/model-A", h.uiCtx);
@@ -678,7 +703,7 @@ describe("claude-delegate sticky mode", () => {
 		await h.cc("off openrouter/org/model-A", h.uiCtx);
 		expect(h.setModel).toHaveBeenLastCalledWith({ provider: "openrouter", id: "org/model-A" });
 		expect(h.appendEntry).toHaveBeenLastCalledWith(STICKY_ENTRY_TYPE, { mode: "off" });
-		expect(h.ui.setStatus).toHaveBeenLastCalledWith("claude-sticky", undefined);
+		expect(latestRunnerState(h.ui.setStatus)?.active).toBeNull();
 		expect(h.input("back on Pi")).toEqual({ action: "continue" });
 	});
 
@@ -764,14 +789,12 @@ describe("claude-delegate sticky mode", () => {
 		]);
 		expect(live[2]).toMatchObject({ id: "t1", text: "contents", saved: 2 });
 
-		const progress = h.ui.setStatus.mock.calls.filter(
-			([key]: [string]) => key === "claude-progress",
+		const progress = allProgressUpdates(h.ui.setStatus).filter(
+			(text): text is string => text !== null,
 		);
-		expect(progress[0][1]).toMatch(/^Opus .* · working · 0s$/);
-		expect(
-			progress.some(([, text]: [string, string | undefined]) => text?.includes("Read: /x/y.ts")),
-		).toBe(true);
-		expect(progress.at(-1)?.[1]).toBeUndefined();
+		expect(progress[0]).toMatch(/^Opus .* · working · 0s$/);
+		expect(progress.some((text) => text.includes("Read: /x/y.ts"))).toBe(true);
+		expect(latestRunnerState(h.ui.setStatus)?.progress).toBeNull();
 	});
 
 	it("adds a follow-up to the live run instead of queueing a new one", async () => {
@@ -815,8 +838,8 @@ describe("claude-delegate sticky mode", () => {
 		await Promise.resolve();
 		expect(h.input("and reply to Sam")).toEqual({ action: "handled" });
 		expect(written.at(-1)).toBe("and reply to Sam");
-		const queued = h.ui.setStatus.mock.calls.filter(([key]: [string]) => key === "claude-progress");
-		expect(queued.some(([, text]: [string, string]) => text?.includes("⟳ 1 queued"))).toBe(true);
+		const queued = allProgressUpdates(h.ui.setStatus);
+		expect(queued.some((text) => text?.includes("⟳ 1 queued"))).toBe(true);
 		finish();
 		await h.whenIdle();
 
@@ -861,7 +884,7 @@ describe("claude-delegate sticky mode", () => {
 		await h.cc("on", h.uiCtx);
 		await h.command("opus", h.uiCtx);
 		expect(h.appendEntry).toHaveBeenLastCalledWith(STICKY_ENTRY_TYPE, { mode: "opus" });
-		expect(h.ui.setStatus).toHaveBeenLastCalledWith("claude-sticky", "Opus · high");
+		expect(latestRunnerState(h.ui.setStatus)?.activeLabel).toBe("Opus · high");
 		h.input("hello");
 		await h.whenIdle();
 		expect(seen[0][seen[0].indexOf("--model") + 1]).toBe("opus");
@@ -1203,7 +1226,10 @@ describe("stopping runs", () => {
 			.find((m) => m.customType === "note");
 		expect(note.content).toBe("⏹ Stopped.");
 		// The progress label is cleared once the run is gone.
-		expect(h.ui.setStatus).toHaveBeenLastCalledWith("claude-sticky", "Opus 5.5 · high");
+		expect(latestRunnerState(h.ui.setStatus)).toMatchObject({
+			activeLabel: "Opus 5.5 · high",
+			progress: null,
+		});
 	});
 
 	it("/cc stop reports when nothing is running", async () => {

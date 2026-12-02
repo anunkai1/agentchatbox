@@ -3,6 +3,11 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import {
+	EXTERNAL_RUNNER_ACTIVITY_KEY,
+	EXTERNAL_RUNNER_STATE_KEY,
+	type ExternalRunnerState,
+} from "../../src/shared/external-runner.js";
 import { recordTransportStop } from "../../src/shared/transport-state.js";
 
 import {
@@ -515,7 +520,7 @@ export function mirrorReplyToSession(
 }
 
 /** Status key carrying live activity events to ACB's browser client. */
-export const ACTIVITY_STATUS_KEY = "claude-activity";
+export const ACTIVITY_STATUS_KEY = EXTERNAL_RUNNER_ACTIVITY_KEY;
 const THINKING_LIVE_LIMIT = 8000;
 
 /** One-line description of a tool call, for the status label. */
@@ -725,21 +730,26 @@ export function registerClaudeDelegate(
 	// Claude session in order.
 	let queue: Promise<void> = Promise.resolve();
 
+	let currentProgress: string | null = null;
 	const restoreStatus = (ctx: StatusContext) => {
-		ctx.ui.setStatus("claude-delegate", statusText(store.readMode()));
-		ctx.ui.setStatus(
-			"claude-models",
-			JSON.stringify({
-				active: sticky ?? null,
-				effort: sticky ? store.readEffort(sticky) : null,
-				models: DELEGATION_MODES.map((id) => ({
-					id,
-					label: statusText(id),
-					...(id === "fable" ? { note: "May use paid usage credits on some plans" } : {}),
-				})),
-			}),
-		);
-		ctx.ui.setStatus("claude-sticky", sticky ? statusText(sticky) : undefined);
+		const payload: ExternalRunnerState = {
+			runner: "Claude Code",
+			active: sticky ?? null,
+			activeLabel: sticky ? statusText(sticky) : null,
+			defaultLabel: statusText(store.readMode()),
+			effort: sticky ? store.readEffort(sticky) : null,
+			progress: currentProgress,
+			models: DELEGATION_MODES.map((id) => ({
+				id,
+				label: statusText(id),
+				...(id === "fable" ? { note: "May use paid usage credits on some plans" } : {}),
+			})),
+			selectCommand: "/cc on",
+			exitCommand: "/cc off",
+			effortCommand: "/claude effort",
+			stopCommand: "/cc stop",
+		};
+		ctx.ui.setStatus(EXTERNAL_RUNNER_STATE_KEY, JSON.stringify(payload));
 	};
 
 	// The run currently going, so a follow-up can join it instead of queueing.
@@ -821,7 +831,8 @@ export function registerClaudeDelegate(
 				const waiting = channel.queuedFollowUps;
 				const queued = waiting > 0 ? ` · ⟳ ${waiting} queued` : "";
 				const warn = quiet >= QUIET_WARNING_MS ? ` · ⚠ quiet ${formatElapsed(quiet)}` : "";
-				ctx.ui.setStatus("claude-progress", `${label} · ${doing} · ${elapsed}${queued}${warn}`);
+				currentProgress = `${label} · ${doing} · ${elapsed}${queued}${warn}`;
+				restoreStatus(ctx);
 			};
 			const fail = (failure: string, model: string) => {
 				ended.error = failure;
@@ -842,7 +853,7 @@ export function registerClaudeDelegate(
 					customType: "note",
 					content: why,
 					display: true,
-					details: { source: NOTE_SOURCE },
+					details: { source: NOTE_SOURCE, silent: true },
 				});
 				mirrorReplyToSession(ctx, why, model, trace.takeTrailingThinking());
 			};
@@ -951,8 +962,8 @@ export function registerClaudeDelegate(
 				}
 				if (live?.channel === channel) live = undefined;
 				clearInterval(heartbeat);
-				ctx.ui.setStatus("claude-progress", undefined);
-				// Restore the steady-state label (now with the resolved version).
+				currentProgress = null;
+				// Restore the steady-state payload (now idle, with any resolved model version).
 				restoreStatus(ctx);
 				pi.events?.emit("claude-delegate:run-end", { ctx, ...ended });
 			}

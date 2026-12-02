@@ -1,73 +1,55 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-	completedKokoroWords,
+	AlignedTtsFrames,
+	completedAlignedWords,
 	createZonosSpeaker,
-	formatKokoroPlayedHistory,
-	hasReliableKokoroWords,
-	KOKORO_TTS_CONFIG,
-	KokoroFrames,
-	KokoroTtsTransport,
-	validateKokoroAlignment,
-} from "../src/client/kokoro-tts.js";
-import { type PcmPlayedReport, PcmTtsSpeaker, PlayedAudioClock } from "../src/client/pcm-tts.js";
-import { KOKORO_ALIGNMENT, ZONOS3_ALIGNMENT, ZONOS3_SAMPLE_RATE } from "../src/shared/kokoro.js";
+	formatPlayedHistory,
+	hasReliableAlignedWords,
+	validateSynthesisAlignment,
+} from "../src/client/aligned-tts.js";
+import { type PcmPlayedReport, PlayedAudioClock } from "../src/client/pcm-tts.js";
+import { ZONOS3_ALIGNMENT, ZONOS3_SAMPLE_RATE } from "../src/shared/tts-alignment.js";
 
-// Captured from the deployed Python backend, not estimated/divided in the client.
+// Sample timings at 44.1 kHz (ZONOS3-Mini PCM16 stream), never estimated in the client.
+const RATE = ZONOS3_SAMPLE_RATE;
 const metadata = {
-	alignment: KOKORO_ALIGNMENT,
-	sampleRate: 24000,
+	alignment: ZONOS3_ALIGNMENT,
+	sampleRate: RATE,
 	submittedText: "Hello world.",
 	text: "Hello world.",
 	startSample: 0,
-	endSample: 37800,
+	endSample: 66150, // 1.50 s
 	alignmentComplete: true,
 	unalignedTokens: [],
 	words: [
-		{ text: "Hello", whitespace: " ", startSample: 8400, endSample: 15000 },
-		{ text: "world", whitespace: "", startSample: 15000, endSample: 31200 },
-		{ text: ".", whitespace: "", startSample: 31200, endSample: 35400 },
+		{ text: "Hello", whitespace: " ", startSample: 13230, endSample: 26460 }, // 0.30–0.60 s
+		{ text: "world", whitespace: "", startSample: 26460, endSample: 52920 }, // 0.60–1.20 s
+		{ text: ".", whitespace: "", startSample: 52920, endSample: 61740 }, // 1.20–1.40 s
 	],
 };
-// Also captured from loopback 8181: the model's tokens omit ] and $ respectively.
 const bracketMetadata = {
 	...metadata,
 	submittedText: "[code block]",
 	text: "[code block]",
 	words: [
-		{ text: "[code", whitespace: " ", startSample: 8400, endSample: 15600 },
-		{ text: "block", whitespace: "", startSample: 15600, endSample: 35400 },
+		{ text: "[code", whitespace: " ", startSample: 13230, endSample: 26460 },
+		{ text: "block", whitespace: "", startSample: 26460, endSample: 61740 },
 	],
 };
 const priceMetadata = {
 	...metadata,
 	submittedText: "It costs $5.00.",
 	text: "It costs $5.00.",
-	endSample: 49800,
+	endSample: 88200, // 2.00 s
 	words: [
-		{ text: "It", whitespace: " ", startSample: 6000, endSample: 9000 },
-		{ text: "costs", whitespace: " ", startSample: 9000, endSample: 18000 },
-		{ text: "5.00", whitespace: "", startSample: 18000, endSample: 43800 },
-		{ text: ".", whitespace: "", startSample: 43800, endSample: 47400 },
+		{ text: "It", whitespace: " ", startSample: 8820, endSample: 17640 },
+		{ text: "costs", whitespace: " ", startSample: 17640, endSample: 35280 },
+		{ text: "5.00", whitespace: "", startSample: 35280, endSample: 70560 },
+		{ text: ".", whitespace: "", startSample: 70560, endSample: 83790 },
 	],
 };
-function wav(samples = 37800): Uint8Array {
-	const bytes = new Uint8Array(44 + samples * 2),
-		view = new DataView(bytes.buffer);
-	const tag = (at: number, text: string) => bytes.set(new TextEncoder().encode(text), at);
-	tag(0, "RIFF");
-	view.setUint32(4, bytes.length - 8, true);
-	tag(8, "WAVE");
-	tag(12, "fmt ");
-	view.setUint32(16, 16, true);
-	view.setUint16(20, 1, true);
-	view.setUint16(22, 1, true);
-	view.setUint32(24, 24000, true);
-	view.setUint32(28, 48000, true);
-	view.setUint16(32, 2, true);
-	view.setUint16(34, 16, true);
-	tag(36, "data");
-	view.setUint32(40, samples * 2, true);
-	return bytes;
+function pcm16(samples = 66150): Uint8Array {
+	return new Uint8Array(samples * 2);
 }
 function frame(type: number, payload = new Uint8Array()): Uint8Array {
 	const bytes = new Uint8Array(5 + payload.length);
@@ -79,19 +61,19 @@ function frame(type: number, payload = new Uint8Array()): Uint8Array {
 function meta(value: unknown = metadata): Uint8Array {
 	return frame(2, new TextEncoder().encode(JSON.stringify(value)));
 }
-function response(parts = [meta(), frame(1, wav()), frame(0)]): Response {
+function zonosResponse(parts = [meta(), frame(1, pcm16()), frame(0)]): Response {
 	return new Response(
 		new ReadableStream({
 			start(controller) {
 				for (const part of parts) {
 					// Split both frame headers and payloads over unrelated network reads.
-					for (const piece of [part.slice(0, 2), part.slice(2, 7), part.slice(7)])
+					for (const piece of [part.slice(0, 3), part.slice(3, 9), part.slice(9)])
 						if (piece.length) controller.enqueue(piece);
 				}
 				controller.close();
 			},
 		}),
-		{ headers: { "X-Kokoro-Alignment": KOKORO_ALIGNMENT } },
+		{ headers: { "X-Zonos-Alignment": ZONOS3_ALIGNMENT } },
 	);
 }
 class AudioNode {
@@ -143,17 +125,19 @@ class AudioContext {
 class NoServer4Socket {
 	static OPEN = 1;
 	constructor() {
-		throw new Error("Kokoro must not contact Server4");
+		throw new Error("Aligned TTS must not contact Server4");
 	}
 }
 
 function harness() {
 	const reports: PcmPlayedReport[] = [];
 	const error = vi.fn();
-	const speaker = new PcmTtsSpeaker(
-		{ onStatus: vi.fn(), onPlaying: vi.fn(), onIdle: vi.fn(), onError: error },
-		{ create: () => new KokoroTtsTransport(KOKORO_TTS_CONFIG), label: "Server2 Kokoro" },
-	);
+	const speaker = createZonosSpeaker({
+		onStatus: vi.fn(),
+		onPlaying: vi.fn(),
+		onIdle: vi.fn(),
+		onError: error,
+	});
 	const begin = (text = "Hello world.") => {
 		speaker.beginUtterance("turn-one", 0, (report) => reports.push(report));
 		speaker.enqueueSegment(text);
@@ -162,7 +146,7 @@ function harness() {
 	return { speaker, reports, error, begin, clock: () => AudioContext.instances[0] };
 }
 
-describe("Kokoro Relay transport and shared playback clock", () => {
+describe("ZONOS3-Mini aligned TTS transport and shared playback clock", () => {
 	beforeEach(() => {
 		AudioContext.instances = [];
 		vi.stubGlobal("AudioContext", AudioContext);
@@ -173,23 +157,22 @@ describe("Kokoro Relay transport and shared playback clock", () => {
 		vi.unstubAllGlobals();
 	});
 
-	it("parses negotiated metadata/WAV into the shared player and retains only completed words", async () => {
-		const fetch = vi.fn(async () => response());
+	it("parses negotiated metadata/PCM16 into the shared player and retains only completed words", async () => {
+		const fetch = vi.fn(async () => zonosResponse());
 		vi.stubGlobal("fetch", fetch);
 		const h = harness();
-		// Start at the rendered synthesis input, not raw **Hello** Markdown.
-		// DOM rendering itself is exercised by the existing browser smoke suite.
 		const rendered = "Hello world.";
 		h.begin(rendered);
 		await vi.waitFor(() => expect(h.clock().nodes).toHaveLength(1));
 		expect(fetch.mock.calls[0]).toMatchObject([
-			"/api/tts/relay-stream",
+			"/api/tts/zonos-relay-stream",
 			{
-				headers: { "X-Kokoro-Alignment": KOKORO_ALIGNMENT },
+				headers: { "X-Zonos-Alignment": ZONOS3_ALIGNMENT },
 				body: JSON.stringify({ text: rendered, speed: 1 }),
 			},
 		]);
 		const ctx = h.clock();
+		expect(ctx.createdRates).toContain(RATE);
 		ctx.currentTime = ctx.outputStampTime = ctx.nodes[0].startedAt + 0.9;
 		h.speaker.stop(true);
 		expect(h.reports[0]).toMatchObject({
@@ -198,29 +181,31 @@ describe("Kokoro Relay transport and shared playback clock", () => {
 			complete: false,
 			uncertain: false,
 			submittedTexts: [rendered],
-			alignment: KOKORO_ALIGNMENT,
+			alignment: ZONOS3_ALIGNMENT,
 		});
 		expect(ctx.nodes).toHaveLength(2);
 		expect(ctx.nodes[1].buffer?.duration).toBe(0.03); // Same playback-gated tick.
-		expect(formatKokoroPlayedHistory(h.reports[0])).toContain("Pronunciation not verified");
+		expect(formatPlayedHistory(h.reports[0])).toContain("Pronunciation not verified");
 		h.speaker.close();
 	});
 
 	it("never rounds a partially played word up, including exact sample boundaries and gaps", () => {
 		const clock = new PlayedAudioClock();
-		clock.add(1, 1.575);
+		clock.add(1, 1.5);
 		clock.add(3, 0.2);
-		expect(completedKokoroWords(metadata.words, clock.samples(1 + 14999 / 24000))).toBe("");
-		expect(completedKokoroWords(metadata.words, clock.samples(1 + 15000 / 24000))).toBe("Hello");
-		expect(completedKokoroWords(metadata.words, 31199)).toBe("Hello");
-		expect(completedKokoroWords(metadata.words, 31200)).toBe("Hello world");
-		expect(clock.samples(2.8)).toBe(37800); // Scheduling silence isn't played PCM.
-		expect(completedKokoroWords(metadata.words, 0)).toBe("");
+		expect(completedAlignedWords(metadata.words, clock.samples(1 + 26459 / RATE, RATE))).toBe("");
+		expect(completedAlignedWords(metadata.words, clock.samples(1 + 26460 / RATE, RATE))).toBe(
+			"Hello",
+		);
+		expect(completedAlignedWords(metadata.words, 52919)).toBe("Hello");
+		expect(completedAlignedWords(metadata.words, 52920)).toBe("Hello world");
+		expect(clock.samples(2.8, RATE)).toBe(66150); // Scheduling silence isn't played PCM.
+		expect(completedAlignedWords(metadata.words, 0)).toBe("");
 	});
 
 	it("bounds saved history without inventing partial-word fragments", () => {
 		const word = "supercalifragilisticexpialidocious";
-		const history = formatKokoroPlayedHistory({
+		const history = formatPlayedHistory({
 			utterance: "bounded",
 			playedMs: 900,
 			text: `${word} `.repeat(1000),
@@ -237,7 +222,7 @@ describe("Kokoro Relay transport and shared playback clock", () => {
 	it("keeps zero-play empty and never ticks for queued/idle audio", async () => {
 		vi.stubGlobal(
 			"fetch",
-			vi.fn(async () => response()),
+			vi.fn(async () => zonosResponse()),
 		);
 		const h = harness();
 		h.speaker.stop(true);
@@ -246,7 +231,7 @@ describe("Kokoro Relay transport and shared playback clock", () => {
 		h.speaker.stop(true); // 25 ms scheduled ahead; output clock has not passed it.
 		expect(h.reports[0]).toMatchObject({ playedMs: 0, text: "", complete: false });
 		expect(h.clock().nodes).toHaveLength(1);
-		expect(formatKokoroPlayedHistory(h.reports[0])).toContain("No generated speech was played");
+		expect(formatPlayedHistory(h.reports[0])).toContain("No generated speech was played");
 		h.speaker.close();
 	});
 
@@ -256,10 +241,10 @@ describe("Kokoro Relay transport and shared playback clock", () => {
 			...metadata,
 			submittedText: submitted,
 			text: submitted,
-			endSample: 480,
-			words: [{ text: submitted, whitespace: "", startSample: 0, endSample: 240 }],
+			endSample: 882,
+			words: [{ text: submitted, whitespace: "", startSample: 0, endSample: 441 }],
 		};
-		const fetch = vi.fn(async () => response([meta(m), frame(1, wav(480)), frame(0)]));
+		const fetch = vi.fn(async () => zonosResponse([meta(m), frame(1, pcm16(882)), frame(0)]));
 		vi.stubGlobal("fetch", fetch);
 		const h = harness();
 		h.begin("x".repeat(400));
@@ -288,10 +273,10 @@ describe("Kokoro Relay transport and shared playback clock", () => {
 						start(c) {
 							controller = c;
 							c.enqueue(meta());
-							c.enqueue(frame(1, wav()));
+							c.enqueue(frame(1, pcm16()));
 						},
 					}),
-					{ headers: { "X-Kokoro-Alignment": KOKORO_ALIGNMENT } },
+					{ headers: { "X-Zonos-Alignment": ZONOS3_ALIGNMENT } },
 				),
 		);
 		vi.stubGlobal("fetch", fetch);
@@ -314,10 +299,10 @@ describe("Kokoro Relay transport and shared playback clock", () => {
 		h.speaker.close();
 	});
 
-	it("reconciles the real omitted closing bracket without inventing source punctuation", async () => {
+	it("reconciles an omitted closing bracket without inventing source punctuation", async () => {
 		vi.stubGlobal(
 			"fetch",
-			vi.fn(async () => response([meta(bracketMetadata), frame(1, wav()), frame(0)])),
+			vi.fn(async () => zonosResponse([meta(bracketMetadata), frame(1, pcm16()), frame(0)])),
 		);
 		const h = harness();
 		h.begin("[code block]");
@@ -337,9 +322,9 @@ describe("Kokoro Relay transport and shared playback clock", () => {
 	it("retains known words on both sides of an unreconciled played chunk, with an explicit gap", async () => {
 		const fetch = vi
 			.fn()
-			.mockResolvedValueOnce(response())
-			.mockResolvedValueOnce(response([meta(priceMetadata), frame(1, wav(49800)), frame(0)]))
-			.mockResolvedValueOnce(response());
+			.mockResolvedValueOnce(zonosResponse())
+			.mockResolvedValueOnce(zonosResponse([meta(priceMetadata), frame(1, pcm16(88200)), frame(0)]))
+			.mockResolvedValueOnce(zonosResponse());
 		vi.stubGlobal("fetch", fetch);
 		const h = harness();
 		h.speaker.beginUtterance("turn-one", 0, (r) => h.reports.push(r));
@@ -348,10 +333,11 @@ describe("Kokoro Relay transport and shared playback clock", () => {
 		h.speaker.finishUtterance();
 		await vi.waitFor(() => expect(h.clock().nodes).toHaveLength(3));
 		const ctx = h.clock();
-		ctx.currentTime = ctx.outputStampTime = ctx.nodes[0].startedAt + 109200 / 24000;
+		// 66150 (chunk 1) + 88200 (chunk 2) + 39690 (0.9 s into chunk 3, past "Hello" @ 26460)
+		ctx.currentTime = ctx.outputStampTime = ctx.nodes[0].startedAt + (66150 + 88200 + 39690) / RATE;
 		h.speaker.stop();
 		expect(h.reports[0]).toMatchObject({
-			text: "Hello world. [UNKNOWN_WORDS:audio_samples=37800–87600] Hello",
+			text: "Hello world. [UNKNOWN_WORDS:audio_samples=66150–154350] Hello",
 			uncertain: true,
 			complete: false,
 		});
@@ -363,14 +349,16 @@ describe("Kokoro Relay transport and shared playback clock", () => {
 	});
 
 	it.each([
-		0, 21600,
+		0, 39690,
 	])("does not taint %s played samples with an unknown chunk still queued", async (samples) => {
 		vi.stubGlobal(
 			"fetch",
 			vi
 				.fn()
-				.mockResolvedValueOnce(response())
-				.mockResolvedValueOnce(response([meta(priceMetadata), frame(1, wav(49800)), frame(0)])),
+				.mockResolvedValueOnce(zonosResponse())
+				.mockResolvedValueOnce(
+					zonosResponse([meta(priceMetadata), frame(1, pcm16(88200)), frame(0)]),
+				),
 		);
 		const h = harness();
 		h.speaker.beginUtterance("turn-one", 0, (r) => h.reports.push(r));
@@ -379,7 +367,7 @@ describe("Kokoro Relay transport and shared playback clock", () => {
 		h.speaker.finishUtterance();
 		await vi.waitFor(() => expect(h.clock().nodes).toHaveLength(2));
 		const ctx = h.clock();
-		ctx.currentTime = ctx.outputStampTime = ctx.nodes[0].startedAt + samples / 24000;
+		ctx.currentTime = ctx.outputStampTime = ctx.nodes[0].startedAt + samples / RATE;
 		h.speaker.stop();
 		expect(h.reports[0]).toMatchObject({ text: samples ? "Hello" : "", uncertain: false });
 		expect(h.error).not.toHaveBeenCalled();
@@ -401,7 +389,7 @@ describe("Kokoro Relay transport and shared playback clock", () => {
 		};
 		vi.stubGlobal(
 			"fetch",
-			vi.fn(async () => response([meta(m), frame(1, wav()), frame(0)])),
+			vi.fn(async () => zonosResponse([meta(m), frame(1, pcm16()), frame(0)])),
 		);
 		const h = harness();
 		h.begin();
@@ -412,7 +400,7 @@ describe("Kokoro Relay transport and shared playback clock", () => {
 		expect(h.reports[0]).toMatchObject({ complete: false, uncertain: true });
 		expect(h.reports[0].text).toContain("UNKNOWN_WORDS");
 		expect(h.reports[0].text).not.toContain("Riley");
-		expect(formatKokoroPlayedHistory(h.reports[0])).toContain("not spoken text");
+		expect(formatPlayedHistory(h.reports[0])).toContain("not spoken text");
 		expect(h.error).not.toHaveBeenCalled();
 		h.speaker.close();
 	});
@@ -426,20 +414,20 @@ describe("Kokoro Relay transport and shared playback clock", () => {
 	])("fails honestly for %s", async (kind) => {
 		const parts =
 			kind === "missing timings"
-				? [frame(1, wav()), frame(0)]
+				? [frame(1, pcm16()), frame(0)]
 				: kind === "wrong input"
 					? [
 							meta({ ...metadata, submittedText: "Invented chat fallback" }),
-							frame(1, wav()),
+							frame(1, pcm16()),
 							frame(0),
 						]
 					: kind === "truncated frame"
 						? [meta().slice(0, 10)]
-						: [meta(), frame(1, wav())];
+						: [meta(), frame(1, pcm16())];
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(async () =>
-				kind === "missing negotiation" ? new Response("old backend") : response(parts),
+				kind === "missing negotiation" ? new Response("old backend") : zonosResponse(parts),
 			),
 		);
 		const h = harness();
@@ -452,7 +440,7 @@ describe("Kokoro Relay transport and shared playback clock", () => {
 	it("rebases word ranges across multiple 380-character wire segments", async () => {
 		vi.stubGlobal(
 			"fetch",
-			vi.fn(async () => response()),
+			vi.fn(async () => zonosResponse()),
 		);
 		const h = harness();
 		h.speaker.beginUtterance("turn-one", 0, (r) => h.reports.push(r));
@@ -461,7 +449,7 @@ describe("Kokoro Relay transport and shared playback clock", () => {
 		h.speaker.finishUtterance();
 		await vi.waitFor(() => expect(h.clock().nodes).toHaveLength(2));
 		const ctx = h.clock();
-		ctx.currentTime = ctx.outputStampTime = ctx.nodes[0].startedAt + 1.575 + 0.9;
+		ctx.currentTime = ctx.outputStampTime = ctx.nodes[0].startedAt + 1.5 + 0.9;
 		h.speaker.stop();
 		expect(h.reports[0].text).toBe("Hello world. Hello");
 		expect(h.reports[0].submittedTexts).toEqual(["Hello world.", "Hello world."]);
@@ -469,20 +457,20 @@ describe("Kokoro Relay transport and shared playback clock", () => {
 	});
 
 	it("bounds frame sizes and rejects unreliable token/audio mappings", () => {
-		const parser = new KokoroFrames();
+		const parser = new AlignedTtsFrames();
 		const bad = new Uint8Array(5);
 		new DataView(bad.buffer).setUint32(1, 12000001, true);
 		expect(() => parser.push(bad)).toThrow("bound");
 		expect(() =>
-			validateKokoroAlignment(
+			validateSynthesisAlignment(
 				{ ...metadata, words: [{ ...metadata.words[0], endSample: 999999 }] },
 				"Hello world.",
 				0,
 			),
 		).toThrow("range");
 		expect(
-			hasReliableKokoroWords(
-				validateKokoroAlignment({ ...metadata, text: "Riley" }, "Hello world.", 0),
+			hasReliableAlignedWords(
+				validateSynthesisAlignment({ ...metadata, text: "Riley" }, "Hello world.", 0),
 			),
 		).toBe(false);
 		for (const [source, tokenText] of [
@@ -499,56 +487,11 @@ describe("Kokoro Relay transport and shared playback clock", () => {
 				text: source,
 				words: [{ ...metadata.words[0], text: tokenText, whitespace: "" }],
 			};
-			expect(hasReliableKokoroWords(validateKokoroAlignment(m, "Hello world.", 0))).toBe(
+			expect(hasReliableAlignedWords(validateSynthesisAlignment(m, "Hello world.", 0))).toBe(
 				source.startsWith("Hello"),
 			);
 		}
 	});
-});
-
-describe("ZONOS3-Mini Relay transport at 44.1 kHz", () => {
-	beforeEach(() => {
-		AudioContext.instances = [];
-		vi.stubGlobal("AudioContext", AudioContext);
-		vi.stubGlobal("WebSocket", NoServer4Socket);
-		vi.stubGlobal("navigator", {});
-	});
-	afterEach(() => {
-		vi.unstubAllGlobals();
-	});
-	function pcm16(samples: number): Uint8Array {
-		return new Uint8Array(samples * 2);
-	}
-	function zonosResponse(parts: Uint8Array[]): Response {
-		return new Response(
-			new ReadableStream({
-				start(controller) {
-					for (const part of parts) {
-						for (const piece of [part.slice(0, 3), part.slice(3, 9), part.slice(9)])
-							if (piece.length) controller.enqueue(piece);
-					}
-					controller.close();
-				},
-			}),
-			{ headers: { "X-Zonos-Alignment": ZONOS3_ALIGNMENT } },
-		);
-	}
-	function zonosHarness() {
-		const reports: PcmPlayedReport[] = [];
-		const error = vi.fn();
-		const speaker = createZonosSpeaker({
-			onStatus: vi.fn(),
-			onPlaying: vi.fn(),
-			onIdle: vi.fn(),
-			onError: error,
-		});
-		const begin = (text = "Hello world.") => {
-			speaker.beginUtterance("turn-z", 0, (report) => reports.push(report));
-			speaker.enqueueSegment(text);
-			speaker.finishUtterance();
-		};
-		return { speaker, reports, error, begin, clock: () => AudioContext.instances[0] };
-	}
 
 	it("handles incremental empty-word chunks, cross-chunk word boundaries, and causal interruption at 44.1 kHz", async () => {
 		const submitted = "Hello world.";
@@ -557,7 +500,7 @@ describe("ZONOS3-Mini Relay transport at 44.1 kHz", () => {
 		// Chunk 3: [26460, 44100) — word "world." ends at 44100
 		const m1 = {
 			alignment: ZONOS3_ALIGNMENT,
-			sampleRate: ZONOS3_SAMPLE_RATE,
+			sampleRate: RATE,
 			submittedText: submitted,
 			text: "",
 			startSample: 0,
@@ -568,7 +511,7 @@ describe("ZONOS3-Mini Relay transport at 44.1 kHz", () => {
 		};
 		const m2 = {
 			alignment: ZONOS3_ALIGNMENT,
-			sampleRate: ZONOS3_SAMPLE_RATE,
+			sampleRate: RATE,
 			submittedText: submitted,
 			text: "Hello ",
 			startSample: 8820,
@@ -579,7 +522,7 @@ describe("ZONOS3-Mini Relay transport at 44.1 kHz", () => {
 		};
 		const m3 = {
 			alignment: ZONOS3_ALIGNMENT,
-			sampleRate: ZONOS3_SAMPLE_RATE,
+			sampleRate: RATE,
 			submittedText: submitted,
 			text: "world.",
 			startSample: 26460,
@@ -601,7 +544,7 @@ describe("ZONOS3-Mini Relay transport at 44.1 kHz", () => {
 		);
 		vi.stubGlobal("fetch", fetch);
 
-		const h = zonosHarness();
+		const h = harness();
 		h.begin(submitted);
 		await vi.waitFor(() => expect(h.clock().nodes.length).toBeGreaterThanOrEqual(2));
 		expect(fetch.mock.calls[0]).toMatchObject([
@@ -626,7 +569,7 @@ describe("ZONOS3-Mini Relay transport at 44.1 kHz", () => {
 			alignment: ZONOS3_ALIGNMENT,
 			submittedTexts: [submitted],
 		});
-		expect(formatKokoroPlayedHistory(h.reports[0])).toContain(
+		expect(formatPlayedHistory(h.reports[0])).toContain(
 			"ZONOS3-Mini synthesis alignment (500 ms played",
 		);
 		h.speaker.close();
@@ -639,7 +582,7 @@ describe("ZONOS3-Mini Relay transport at 44.1 kHz", () => {
 		const submitted = "Hello world.";
 		const m1 = {
 			alignment: ZONOS3_ALIGNMENT,
-			sampleRate: ZONOS3_SAMPLE_RATE,
+			sampleRate: RATE,
 			submittedText: submitted,
 			text: "Hello ",
 			startSample: 0,
@@ -650,7 +593,7 @@ describe("ZONOS3-Mini Relay transport at 44.1 kHz", () => {
 		};
 		const mTail = {
 			alignment: ZONOS3_ALIGNMENT,
-			sampleRate: ZONOS3_SAMPLE_RATE,
+			sampleRate: RATE,
 			submittedText: submitted,
 			text: "world.",
 			startSample: 22050,
@@ -671,7 +614,7 @@ describe("ZONOS3-Mini Relay transport at 44.1 kHz", () => {
 				]),
 			),
 		);
-		const h = zonosHarness();
+		const h = harness();
 		h.begin(submitted);
 		await vi.waitFor(() => expect(h.clock().nodes).toHaveLength(1));
 		const ctx = h.clock();
@@ -693,7 +636,7 @@ describe("ZONOS3-Mini Relay transport at 44.1 kHz", () => {
 		const submitted = "Привет.";
 		const m = {
 			alignment: ZONOS3_ALIGNMENT,
-			sampleRate: ZONOS3_SAMPLE_RATE,
+			sampleRate: RATE,
 			submittedText: submitted,
 			text: submitted,
 			startSample: 0,
@@ -704,7 +647,7 @@ describe("ZONOS3-Mini Relay transport at 44.1 kHz", () => {
 		};
 		const fetch = vi.fn(async () => zonosResponse([meta(m), frame(1, pcm16(22050)), frame(0)]));
 		vi.stubGlobal("fetch", fetch);
-		const h = zonosHarness();
+		const h = harness();
 		h.begin(submitted);
 		await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
 		expect(JSON.parse(String(fetch.mock.calls[0][1]?.body)).text).toBe(submitted);
@@ -717,7 +660,7 @@ describe("ZONOS3-Mini Relay transport at 44.1 kHz", () => {
 			const { text } = JSON.parse(String(init?.body)) as { text: string };
 			const m = {
 				alignment: ZONOS3_ALIGNMENT,
-				sampleRate: ZONOS3_SAMPLE_RATE,
+				sampleRate: RATE,
 				submittedText: text,
 				text,
 				startSample: 0,

@@ -76,6 +76,7 @@ import {
 import { installSidebarSwipe } from "./sidebar-swipe.js";
 import {
 	activeChatModelLabel,
+	externalRunner,
 	GLOBAL_PROJECT_ID,
 	type PersistedMessage,
 	state,
@@ -131,9 +132,9 @@ export function autoSize(): void {
 	ta.style.height = `${Math.min(ta.scrollHeight, expanded ? 540 : 200)}px`;
 }
 
-/** A /cc run bypasses pi, so it has no streaming state; its heartbeat label says it is going. */
+/** An external-runner task bypasses pi, so it has no streaming state; its heartbeat says it is going. */
 export function claudeRunActive(): boolean {
-	return Boolean(state.extensionStatusLabels["claude-progress"]);
+	return Boolean(externalRunner()?.progress);
 }
 
 /** Show Stop for a running Claude Code task as well as for a pi run. */
@@ -1809,7 +1810,7 @@ const voiceSlotHtml = new WeakMap<HTMLElement, string>();
 
 export function refreshStatus(): void {
 	refreshNotices();
-	const usingClaudeCode = Boolean(state.extensionStatusLabels["claude-sticky"]);
+	const usingClaudeCode = Boolean(externalRunner()?.active);
 	const modelLabel = activeChatModelLabel();
 
 	// Escape the dynamic bits we interpolate into innerHTML below.
@@ -1978,9 +1979,9 @@ function paintStatusDynamic(): void {
 			`<span class="retry-banner">↻ Retrying (${r.attempt}/${r.maxAttempts}) in ${secs}s — ${esc(r.errorMessage)}</span>`,
 		);
 	}
-	// A /cc run bypasses pi, so isStreaming is false; the claude-delegate
-	// extension publishes its own heartbeat (model · tool · elapsed · quiet warning).
-	const claudeProgress = state.extensionStatusLabels["claude-progress"];
+	// An external-runner task bypasses pi, so isStreaming is false; the extension
+	// publishes its own heartbeat (model · tool · elapsed · quiet warning).
+	const claudeProgress = externalRunner()?.progress;
 	if (claudeProgress) dyn.push(`<span class="streaming-dot"></span> ${esc(claudeProgress)}`);
 	if (state.pendingSteerCount > 0) dyn.push(`⟳ ${state.pendingSteerCount} queued`);
 	if (state.connectionStatus !== "open") {

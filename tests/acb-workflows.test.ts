@@ -10,16 +10,21 @@ type Handler = (args: string, ctx: Context) => Promise<void>;
 
 function harness(idle = true) {
 	const handlers = new Map<string, Handler>();
+	const events = new Map<string, (event: unknown, ctx: unknown) => void>();
 	const sendUserMessage = vi.fn();
 	const notify = vi.fn();
 	registerAcbWorkflows({
 		registerCommand(name: string, options: { handler: Handler }) {
 			handlers.set(name, options.handler);
 		},
+		on(name: string, handler: (event: unknown, ctx: unknown) => void) {
+			events.set(name, handler);
+		},
 		sendUserMessage,
 	} as never);
 	return {
 		handlers,
+		events,
 		sendUserMessage,
 		notify,
 		ctx: { isIdle: () => idle, ui: { notify } },
@@ -27,6 +32,18 @@ function harness(idle = true) {
 }
 
 describe("ACB pi workflows", () => {
+	it("pulses model-sync when pi changes the model or thinking level", () => {
+		const { events } = harness();
+		for (const name of ["model_select", "thinking_level_select"]) {
+			const setStatus = vi.fn();
+			events.get(name)!({}, { ui: { setStatus } });
+			expect(setStatus.mock.calls).toEqual([
+				["model-sync", "1"],
+				["model-sync", undefined],
+			]);
+		}
+	});
+
 	it("registers every workflow as a pi command", () => {
 		const { handlers } = harness();
 		expect([...handlers.keys()]).toEqual(WORKFLOW_COMMANDS.map((command) => command.name));

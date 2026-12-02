@@ -1,5 +1,5 @@
 /** Transport adapter: Zonos progressive mono PCM16 frames → ordinary chat WAVs. */
-import { ZONOS3_SAMPLE_RATE } from "../shared/kokoro.js";
+import { ZONOS3_SAMPLE_RATE } from "../shared/tts-alignment.js";
 
 const MAX_FRAME = 10 * 1024 * 1024;
 

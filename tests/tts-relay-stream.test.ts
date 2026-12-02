@@ -1,7 +1,11 @@
 import { createServer, type Server } from "node:http";
 import express from "express";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { KOKORO_ALIGNMENT, ZONOS3_ALIGNMENT, ZONOS3_SAMPLE_RATE } from "../src/shared/kokoro.js";
+import {
+	KOKORO_ALIGNMENT,
+	ZONOS3_ALIGNMENT,
+	ZONOS3_SAMPLE_RATE,
+} from "../src/shared/tts-alignment.js";
 
 vi.stubEnv("ZONOS_TTFB_TIMEOUT_MS", "100");
 const { createTtsRouter } = await import("../src/server/tts.js");

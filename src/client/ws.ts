@@ -59,13 +59,13 @@ export interface ChatClient {
 		thinkingLevel: ThinkingLevel;
 		sessionId?: string;
 	}): void;
-	/** Send a user prompt. Optionally attach uploaded image references. */
-	prompt(text: string, images?: PromptImage[], requestId?: string): boolean;
-	/**
-	 * Queue a steering message while the agent is running. Delivered
-	 * after the current assistant turn finishes its tool calls.
-	 */
-	steer(text: string, images?: PromptImage[], requestId?: string): boolean;
+	/** Send a user prompt. Optionally attach uploaded image references or a streaming behavior. */
+	prompt(
+		text: string,
+		images?: PromptImage[],
+		requestId?: string,
+		streamingBehavior?: "steer" | "followUp",
+	): boolean;
 	/** Abort the current run, if any. */
 	abort(): void;
 	/**
@@ -420,7 +420,7 @@ export function createChatClient(): ChatClient {
 			inited = true;
 			send({ type: "init", ...opts });
 		},
-		prompt: (text, images, requestId) => {
+		prompt: (text, images, requestId, streamingBehavior) => {
 			if (!inited) {
 				for (const l of errorListeners) l("prompt sent before init");
 				return false;
@@ -430,18 +430,7 @@ export function createChatClient(): ChatClient {
 				text,
 				...(images && images.length > 0 ? { images } : {}),
 				...(requestId ? { requestId } : {}),
-			});
-		},
-		steer: (text, images, requestId) => {
-			if (!inited) {
-				for (const l of errorListeners) l("steer sent before init");
-				return false;
-			}
-			return send({
-				type: "steer",
-				text,
-				...(images && images.length > 0 ? { images } : {}),
-				...(requestId ? { requestId } : {}),
+				...(streamingBehavior ? { streamingBehavior } : {}),
 			});
 		},
 		abort: () => {

@@ -90,13 +90,10 @@ export interface TranscribeResponse {
 // Client → server:
 //   { type: "init", provider, modelId, thinkingLevel, sessionId? }
 //       FIRST message after open. Spawns the `pi` child.
-//   { type: "prompt", text, images? }
+//   { type: "prompt", text, images?, streamingBehavior? }
 //       send a user prompt (with optional images). Translated to the
-//       `pi` `prompt` RPC command.
-//   { type: "steer", text, images? }
-//       queue a steering message while the agent is running. Delivered
-//       after the current assistant turn finishes its tool calls,
-//       before the next LLM call. Translated to `pi` `steer`.
+//       `pi` `prompt` RPC command; with streamingBehavior "steer", pi
+//       itself starts a run when idle or queues a steer mid-run.
 //   { type: "abort" }
 //       abort the current run. Translated to `pi` `abort`.
 //   { type: "compact", customInstructions? }
@@ -271,7 +268,13 @@ export type ServerMessage =
 	| { type: "projects"; projects: ProjectSummary[] }
 	| { type: "ping" }
 	| { type: "error"; message: string }
-	| { type: "sendResult"; requestId: string; accepted: boolean; message?: string }
+	| {
+			type: "sendResult";
+			requestId: string;
+			accepted: boolean;
+			disposition?: "started" | "queued" | "handled";
+			message?: string;
+	  }
 	| { type: "sessionMoving"; sessionId: string }
 	/** Reply to forkSession: the new session's id, ready to resume. */
 	| { type: "forked"; sessionId: string }
@@ -319,8 +322,13 @@ export type ClientMessage =
 			thinkingLevel: ThinkingLevel;
 			sessionId?: string;
 	  }
-	| { type: "prompt"; text: string; images?: PromptImage[]; requestId?: string }
-	| { type: "steer"; text: string; images?: PromptImage[]; requestId?: string }
+	| {
+			type: "prompt";
+			text: string;
+			images?: PromptImage[];
+			requestId?: string;
+			streamingBehavior?: "steer" | "followUp";
+	  }
 	| { type: "abort" }
 	| { type: "compact"; customInstructions?: string }
 	| { type: "abortRetry" }

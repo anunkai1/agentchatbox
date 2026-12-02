@@ -49,9 +49,10 @@ while [ $# -gt 0 ]; do
   shift
 done
 n=0
+streaming=0
 while IFS= read -r line; do
   type="$(echo "$line" | jq -r '.type // ""')"
-  if [[ "$type" == "prompt" || "$type" == "steer" ]]; then
+  if [[ "$type" == "prompt" ]]; then
     printf '%s\\n' "$line" >> "$ACB_TEST_PROMPT_LOG"
   fi
   case "$type" in
@@ -62,6 +63,18 @@ while IFS= read -r line; do
       echo '${JSON.stringify({ type: "response", command: "get_available_models", success: true, data: { models: MODELS } })}'
       ;;
     "prompt")
+      raw_text="$(echo "$line" | jq -r '.message // ""')"
+      behavior="$(echo "$line" | jq -r '.streamingBehavior // ""')"
+      if [ "$raw_text" = "__stream__" ]; then
+        streaming=1
+        echo "$line" | jq -c '{type:"response",command:"prompt",success:true,id:.id,data:{disposition:"started"}}'
+        echo '{"type":"agent_start"}'
+        continue
+      fi
+      if [ "$streaming" = "1" ] && [ "$behavior" = "steer" ]; then
+        echo "$line" | jq -c '{type:"response",command:"prompt",success:true,id:.id,data:{disposition:"queued"}}'
+        continue
+      fi
       n=$((n + 1))
       text="$(echo "$line" | jq -c '.message // ""')"
       user="{\\"role\\":\\"user\\",\\"content\\":[{\\"type\\":\\"text\\",\\"text\\":$text}],\\"timestamp\\":1}"
@@ -77,8 +90,10 @@ while IFS= read -r line; do
       echo "{\\"type\\":\\"turn_end\\",\\"message\\":$reply,\\"toolResults\\":[]}"
       echo "{\\"type\\":\\"agent_end\\",\\"messages\\":[$reply],\\"willRetry\\":false}"
       ;;
-    "steer")
-      echo "$line" | jq -c '{type:"response",command:"steer",success:true,id:.id,data:{disposition:"queued"}}'
+    "abort")
+      streaming=0
+      echo '{"type":"agent_end","messages":[],"willRetry":false}'
+      echo '{"type":"response","command":"abort","success":true}'
       ;;
     "set_model")
       echo "$line" | jq -c '{type:"response",command:"set_model",success:true,data:{provider:.provider,id:.modelId}}'
@@ -187,7 +202,7 @@ async function relayChatFixture(
 			onMessage(listener) {
 				socket.onMessage((raw) => {
 					const message = JSON.parse(String(raw));
-					if ((message.type === "prompt" || message.type === "steer") && message.requestId) {
+					if (message.type === "prompt" && message.requestId) {
 						socket.send(
 							JSON.stringify({ type: "sendResult", requestId: message.requestId, accepted: true }),
 						);
@@ -352,7 +367,12 @@ async function send(page: Page, text: string): Promise<void> {
 
 const messages = (page: Page) => page.locator(".messages");
 
-function lastPrompt(): { type: string; message: string; images?: unknown[] } {
+function lastPrompt(): {
+	type: string;
+	message: string;
+	images?: unknown[];
+	streamingBehavior?: string;
+} {
 	return JSON.parse(readFileSync(join(tmp, "prompts.jsonl"), "utf8").trim().split("\n").at(-1)!);
 }
 
@@ -597,7 +617,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 							thinkingLevel: "off",
 						}),
 					);
-				if (message.type === "prompt" || message.type === "steer") sent.push(message);
+				if (message.type === "prompt") sent.push(message);
 			});
 		});
 		try {
@@ -1278,7 +1298,6 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 						providers: ["venice"],
 						whisper: false,
 						tts: false,
-						videoModel: { model: "minimax-h3-chili-text-to-video", source: "override" },
 					}),
 				}),
 			);
@@ -1293,6 +1312,21 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 								provider: "zai",
 								modelId: "glm-5.2",
 								thinkingLevel: "off",
+							}),
+						);
+						ws.send(
+							JSON.stringify({
+								type: "event",
+								event: {
+									type: "extension_ui_request",
+									id: "vid-status-0",
+									method: "setStatus",
+									statusKey: "video-model",
+									statusText: JSON.stringify({
+										model: "minimax-h3-chili-text-to-video",
+										source: "override",
+									}),
+								},
 							}),
 						);
 					} else if (message.type === "getCapabilities") {
@@ -1336,6 +1370,21 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 						}
 					} else if (message.type === "extensionUiResponse") {
 						selectResponses.push({ id: message.id, value: message.value });
+						ws.send(
+							JSON.stringify({
+								type: "event",
+								event: {
+									type: "extension_ui_request",
+									id: "vid-status-1",
+									method: "setStatus",
+									statusKey: "video-model",
+									statusText: JSON.stringify({
+										model: "wan-2-6-text-to-video",
+										source: "override",
+									}),
+								},
+							}),
+						);
 						ws.send(
 							JSON.stringify({
 								type: "event",
@@ -1746,23 +1795,50 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 	});
 
 	it("queues a file-only attachment while the agent is running", async () => {
-		const { page, sockets } = await openPage(`/s/${SEEDED_ID}`);
+		const { page } = await openPage(`/s/${SEEDED_ID}`);
 		try {
 			await expect.poll(() => messages(page).innerText()).toContain("stored answer");
+			await send(page, "__stream__");
+			await expect.poll(() => page.locator("#stop-btn").isVisible()).toBe(true);
 			await page.locator("#file-input").setInputFiles({
 				name: "steer.txt",
 				mimeType: "text/plain",
 				buffer: Buffer.from("queued file"),
 			});
 			await page.getByRole("button", { name: "Remove steer.txt", exact: true }).waitFor();
-			sockets.at(-1)!.send(JSON.stringify({ type: "event", event: { type: "agent_start" } }));
-			await expect.poll(() => page.locator("#stop-btn").isVisible()).toBe(true);
 			await page.locator("#send-btn").click();
-			await expect.poll(() => lastPrompt().type).toBe("steer");
-			expect(lastPrompt().message).toContain("[file: steer.txt]");
+			await expect.poll(() => lastPrompt().message).toContain("[file: steer.txt]");
+			expect(lastPrompt().type).toBe("prompt");
+			expect(lastPrompt().streamingBehavior).toBe("steer");
 			expect(lastPrompt().images).toBeUndefined();
+			await expect.poll(() => page.locator(".row-steer").count()).toBe(1);
 			expect(await page.locator(".row-steer").innerText()).toContain("file: steer.txt");
 			expect(await page.locator("#attachment-previews .attachment-preview").count()).toBe(0);
+			await page.locator("#stop-btn").click();
+			await expect.poll(() => page.locator("#stop-btn").isVisible()).toBe(false);
+		} finally {
+			await page.close();
+		}
+	});
+
+	it("commits a normal user turn when Pi already finished before a steer-intent message arrived", async () => {
+		const { page, sockets } = await openPage(`/s/${SEEDED_ID}`);
+		try {
+			await expect.poll(() => messages(page).innerText()).toContain("stored answer");
+			// Browser believes the agent is still streaming, while FAKE_PI is already idle.
+			sockets.at(-1)!.send(JSON.stringify({ type: "event", event: { type: "agent_start" } }));
+			await expect.poll(() => page.locator("#stop-btn").isVisible()).toBe(true);
+			await send(page, "arrived right as agent went idle");
+			await expect.poll(() => lastPrompt().message).toBe("arrived right as agent went idle");
+			expect(lastPrompt().type).toBe("prompt");
+			expect(lastPrompt().streamingBehavior).toBe("steer");
+			// Pi replied disposition="started", so it commits as a normal user bubble (not a stranded steer)
+			// and produces a reply without duplicate resend.
+			await expect.poll(() => page.locator("#stop-btn").isVisible()).toBe(false);
+			expect(await page.locator(".row-steer").count()).toBe(0);
+			expect(await page.locator(".row-user").last().innerText()).toContain(
+				"arrived right as agent went idle",
+			);
 		} finally {
 			await page.close();
 		}
@@ -1773,11 +1849,11 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 		try {
 			await expect.poll(() => messages(page).innerText()).toContain("stored answer");
 			const socket = sockets.at(-1)!;
-			socket.send(JSON.stringify({ type: "event", event: { type: "agent_start" } }));
+			await send(page, "__stream__");
 			await expect.poll(() => page.locator("#stop-btn").isVisible()).toBe(true);
 			await send(page, "queued course correction");
 			await expect.poll(() => lastPrompt().message).toBe("queued course correction");
-			expect(await page.locator(".row-steer").count()).toBe(1);
+			await expect.poll(() => page.locator(".row-steer").count()).toBe(1);
 			const submitted = readFileSync(join(tmp, "prompts.jsonl"), "utf8");
 
 			// A reconnect replaces the local optimistic steering bubble with the
@@ -1806,6 +1882,8 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			queue([]);
 			await expect.poll(() => page.locator(".steer-badge.delivered").count()).toBe(3);
 			expect(readFileSync(join(tmp, "prompts.jsonl"), "utf8")).toBe(submitted);
+			await page.locator("#stop-btn").click();
+			await expect.poll(() => page.locator("#stop-btn").isVisible()).toBe(false);
 		} finally {
 			await page.close();
 		}
@@ -3404,11 +3482,23 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 						event: { type: "extension_ui_request", method: "setStatus", statusKey, statusText },
 					});
 				const publishChoices = () => {
+					const activeChoice = choices.find((choice) => choice.id === active);
 					status(
-						"claude-models",
-						JSON.stringify({ active, effort: active ? "high" : null, models: choices }),
+						"external-runner",
+						JSON.stringify({
+							runner: "Claude Code",
+							active,
+							activeLabel: activeChoice?.label ?? null,
+							defaultLabel: choices[1].label,
+							effort: active ? "high" : null,
+							progress: null,
+							models: choices,
+							selectCommand: "/cc on",
+							exitCommand: "/cc off",
+							effortCommand: "/claude effort",
+							stopCommand: "/cc stop",
+						}),
 					);
-					status("claude-sticky", choices.find((choice) => choice.id === active)?.label);
 				};
 				ws.onMessage((raw) => {
 					const message = JSON.parse(String(raw));

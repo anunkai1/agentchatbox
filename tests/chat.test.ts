@@ -280,10 +280,37 @@ while IFS= read -r line; do
 done
 `;
 
+const CLAUDE_RUN_ACTIVE = JSON.stringify({
+	runner: "Claude Code",
+	active: "opus",
+	activeLabel: "Opus · high",
+	defaultLabel: "Opus · high",
+	effort: "high",
+	progress: "working",
+	models: [],
+	selectCommand: "/cc on",
+	exitCommand: "/cc off",
+	effortCommand: "/claude effort",
+	stopCommand: "/cc stop",
+});
+const CLAUDE_RUN_IDLE = JSON.stringify({
+	runner: "Claude Code",
+	active: "opus",
+	activeLabel: "Opus · high",
+	defaultLabel: "Opus · high",
+	effort: "high",
+	progress: null,
+	models: [],
+	selectCommand: "/cc on",
+	exitCommand: "/cc off",
+	effortCommand: "/claude effort",
+	stopCommand: "/cc stop",
+});
+
 const CLAUDE_RUN_SCRIPT = `#!/usr/bin/env bash
-# Mimic a detached /cc run: the claude-delegate extension sets the
-# "claude-progress" status, pi itself emits no turn events (busy and streaming
-# stay false), and the status is cleared when the run ends.
+# Mimic a detached /cc run: the claude-delegate extension sets
+# external-runner progress, pi itself emits no turn events (busy and streaming
+# stay false), and progress is cleared to null when the run ends.
 if [ -n "\${AGENTCHATBOX_FAKE_PI_MARKER}" ]; then
   echo "$$" >> "\${AGENTCHATBOX_FAKE_PI_MARKER}"
 fi
@@ -295,10 +322,10 @@ while IFS= read -r line; do
       echo '{"type":"response","command":"get_state","success":true,"data":{"sessionId":"claude-run-session-001","messageCount":0}}'
       ;;
     "prompt")
-      echo '{"type":"extension_ui_request","id":"s1","method":"setStatus","statusKey":"claude-progress","statusText":"working"}'
+      echo '${JSON.stringify({ type: "extension_ui_request", id: "s1", method: "setStatus", statusKey: "external-runner", statusText: CLAUDE_RUN_ACTIVE })}'
       echo "$line" | jq -c '{type:"response",command:"prompt",success:true,id:.id,data:{disposition:"handled"}}'
       sleep 0.8
-      echo '{"type":"extension_ui_request","id":"s2","method":"setStatus","statusKey":"claude-progress"}'
+      echo '${JSON.stringify({ type: "extension_ui_request", id: "s2", method: "setStatus", statusKey: "external-runner", statusText: CLAUDE_RUN_IDLE })}'
       ;;
   esac
 done
@@ -389,10 +416,10 @@ while IFS= read -r line; do
 done
 `;
 
-const STEER_RACE_SCRIPT = `#!/usr/bin/env bash
-# Fake pi that REFUSES steers (success:false, simulating the agent
-# having just gone idle). Used to verify the server forwards
-# success:false responses instead of silently dropping them.
+const REJECT_PROMPT_SCRIPT = `#!/usr/bin/env bash
+# Fake pi that REFUSES prompts (success:false). Used to verify the
+# server forwards success:false responses instead of silently
+# dropping them.
 # Single-quoted echoes so the JSON is literal (no shell escaping).
 sleep 0.05
 while IFS= read -r line; do
@@ -401,13 +428,8 @@ while IFS= read -r line; do
     "get_state")
       echo '{"type":"response","command":"get_state","success":true,"data":{"sessionId":"race-session-001","messageCount":0}}'
       ;;
-    "steer")
-      echo '{"type":"response","command":"steer","success":false,"error":"Cannot steer while idle"}'
-      ;;
     "prompt")
-      echo '{"type":"response","command":"prompt","success":true}'
-      echo '{"type":"agent_start"}'
-      echo '{"type":"agent_end","messages":[],"willRetry":false}'
+      echo '{"type":"response","command":"prompt","success":false,"error":"Prompt rejected"}'
       ;;
     "")
       ;;
@@ -557,7 +579,7 @@ function makeFakePi(
 		| "exit-after-ready"
 		| "delete-flush"
 		| "switch-fail"
-		| "steer-race"
+		| "reject-prompt"
 		| "track"
 		| "retry"
 		| "running"
@@ -575,8 +597,8 @@ function makeFakePi(
 			? ECHO_SCRIPT
 			: behavior === "ack"
 				? ackScript()
-				: behavior === "steer-race"
-					? STEER_RACE_SCRIPT
+				: behavior === "reject-prompt"
+					? REJECT_PROMPT_SCRIPT
 					: behavior === "track"
 						? TRACK_SCRIPT
 						: behavior === "delete-flush"
@@ -797,7 +819,7 @@ while IFS= read -r line; do
   type="$(echo "$line" | jq -r '.type // ""')"
   case "$type" in
     get_state) printf '{"type":"response","command":"get_state","success":true,"data":{"sessionId":"%s","messageCount":0}}\\n' "$session" ;;
-    prompt|steer) printf '%s:%s\\n' "$session" "$type" >> "$AGENTCHATBOX_FAKE_PI_MARKER.prompts" ;;
+    prompt) printf '%s:%s\\n' "$session" "$type" >> "$AGENTCHATBOX_FAKE_PI_MARKER.prompts" ;;
     abort) printf '%s:%s\\n' "$session" "$type" >> "$AGENTCHATBOX_FAKE_PI_MARKER.controls" ;;
   esac
 done
@@ -956,17 +978,22 @@ const { createInterface } = require('node:readline');
 const send = (event) => console.log(JSON.stringify(event));
 const status = (statusKey, statusText) =>
   send({ type: 'extension_ui_request', id: statusKey + '-' + statusText, method: 'setStatus', statusKey, statusText });
+let getStateCount = 0;
 createInterface({ input: process.stdin }).on('line', (line) => {
   const command = JSON.parse(line);
   if (command.type === 'get_state') {
+    getStateCount += 1;
     send({ type: 'response', command: 'get_state', success: true, data: { sessionId: 'status-replay-session', messageCount: 0 } });
   } else if (command.type === 'prompt') {
-    status('claude-sticky', 'Opus');
-    status('claude-sticky', 'Sonnet'); // the latest one is what a reattach should see
-    status('claude-activity', 'reading a file'); // a one-off live step, not state
+    status('external-runner', 'Opus');
+    status('external-runner', 'Sonnet'); // the latest one is what a reattach should see
+    status('external-runner:activity', 'reading a file'); // a one-off live step, not state
+    status('model-sync', '1'); // transient model-sync pulse, triggers one get_state and is not replayed
+    status('model-sync', undefined);
     status('codex-fast', 'Enabled');
     status('codex-fast', undefined); // cleared: must not come back
     send({ type: 'agent_start' });
+    setTimeout(() => status('debug-get-state-count', String(getStateCount)), 120);
   }
 });
 `,
@@ -987,6 +1014,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
 			expect(await waitForType(first.inbox, "ready", 1)).toHaveLength(1);
 			first.ws.send(JSON.stringify({ type: "prompt", text: "go" }));
 			expect(await waitForEventOfType(first.inbox, "agent_start", 0, 3000)).toHaveLength(1);
+			await new Promise((r) => setTimeout(r, 250));
 			const closed = new Promise<void>((resolve) => first.ws.once("close", () => resolve()));
 			first.close();
 			await closed;
@@ -996,7 +1024,11 @@ createInterface({ input: process.stdin }).on('line', (line) => {
 			expect(await waitForType(second.inbox, "ready", 1)).toHaveLength(1);
 			await new Promise((r) => setTimeout(r, 300));
 			const replayed = statuses(second.inbox).map((e) => [e.statusKey, e.statusText]);
-			expect(replayed).toEqual([["claude-sticky", "Sonnet"]]);
+			// 1 initial startup get_state + 1 from model-sync = 2 (NOT 6+ from routine setStatus calls).
+			expect(replayed).toEqual([
+				["external-runner", "Sonnet"],
+				["debug-get-state-count", "2"],
+			]);
 		} finally {
 			first.close();
 			second?.close();
@@ -1016,6 +1048,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   const command = JSON.parse(line);
   if (command.type === 'get_state') {
     send({ type: 'response', command: 'get_state', success: true, data: { sessionId: 'queue-replay-session', messageCount: 0 } });
+  } else if (command.type === 'prompt' && command.streamingBehavior === 'steer') {
+    send({ type: 'queue_update', steering: [], followUp: [] });
   } else if (command.type === 'prompt') {
     send({ type: 'agent_start' });
     send({ type: 'turn_start' });
@@ -1023,8 +1057,6 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     if (command.message === 'between-turns') send({ type: 'turn_end' });
     send({ type: 'queue_update', steering: ['keep this instruction', 'keep this instruction'], followUp: ['later'] });
     send({ type: 'compaction_start', reason: 'threshold' });
-  } else if (command.type === 'steer') {
-    send({ type: 'queue_update', steering: [], followUp: [] });
   }
 });
 `,
@@ -1056,7 +1088,9 @@ createInterface({ input: process.stdin }).on('line', (line) => {
 			]);
 
 			const beforeClear = second.inbox.all().length;
-			second.ws.send(JSON.stringify({ type: "steer", text: "clear test queue" }));
+			second.ws.send(
+				JSON.stringify({ type: "prompt", text: "clear test queue", streamingBehavior: "steer" }),
+			);
 			const updated = await waitForEventOfType(second.inbox, "queue_update", beforeClear, 3000);
 			expect(updated.map((message) => message.event)).toEqual([
 				{ type: "queue_update", steering: [], followUp: [] },
@@ -1746,11 +1780,10 @@ createInterface({ input: process.stdin }).on('line', (line) => {
 
 	it("forwards pi's success:false response frames (transparent pipe)", async () => {
 		// The server must NOT silently drop failure responses — a
-		// success:false steer tells the client its message wasn't
-		// delivered (the agent went idle), so it can recover. Without
-		// forwarding, the client's steer bubble hangs forever. Success
-		// acks are still dropped (noise); only failures pass through.
-		fakePiPath = makeFakePi("steer-race");
+		// success:false prompt tells the client its message wasn't
+		// delivered. Success acks are still dropped (noise); only
+		// failures pass through.
+		fakePiPath = makeFakePi("reject-prompt");
 		process.env.PI_BIN = fakePiPath;
 		vi.resetModules();
 
@@ -1769,8 +1802,10 @@ createInterface({ input: process.stdin }).on('line', (line) => {
 			);
 			await inbox.waitFor(1); // ready
 
-			// Send a steer; fake-pi refuses it with success:false.
-			ws.send(JSON.stringify({ type: "steer", text: "make it shorter" }));
+			// Send a mid-run message; fake-pi refuses it with success:false.
+			ws.send(
+				JSON.stringify({ type: "prompt", text: "make it shorter", streamingBehavior: "steer" }),
+			);
 
 			// The failure response must reach the client as a forwarded
 			// event (not silently dropped). It arrives as the 2nd message
@@ -1783,7 +1818,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
 					(m.event as { success?: boolean })?.success === false,
 			);
 			expect(failure).toBeTruthy();
-			expect((failure?.event as { command?: string }).command).toBe("steer");
+			expect((failure?.event as { command?: string }).command).toBe("prompt");
 		} finally {
 			close();
 		}
@@ -2012,7 +2047,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
 					.some(
 						(m) =>
 							m.type === "event" &&
-							(m.event as { statusKey?: string }).statusKey === "claude-progress",
+							(m.event as { statusKey?: string }).statusKey === "external-runner",
 					)
 			) {
 				await new Promise((r) => setTimeout(r, 20));
@@ -2023,7 +2058,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
 					.some(
 						(m) =>
 							m.type === "event" &&
-							(m.event as { statusKey?: string }).statusKey === "claude-progress",
+							(m.event as { statusKey?: string }).statusKey === "external-runner",
 					),
 			).toBe(true);
 
@@ -2234,7 +2269,13 @@ done
 			ws.send(JSON.stringify({ type: "resumeSession", sessionId: "target-session-001" }));
 			await vi.waitFor(() => expect(existsSync(`${marker}.waiting`)).toBe(true), { timeout: 3000 });
 			ws.send(JSON.stringify({ type: "prompt", text: "not for the old chat" }));
-			ws.send(JSON.stringify({ type: "steer", text: "not for the old chat either" }));
+			ws.send(
+				JSON.stringify({
+					type: "prompt",
+					text: "not for the old chat either",
+					streamingBehavior: "steer",
+				}),
+			);
 			ws.send(JSON.stringify({ type: "abort" }));
 			await vi.waitFor(
 				() =>
@@ -2400,7 +2441,9 @@ done
 		const marker = join(markerDir, "commands");
 		process.env.AGENTCHATBOX_FAKE_PI_MARKER = marker;
 		fakePiPath = makeFakePi("ack");
-		writeFileSync(fakePiPath, `#!/usr/bin/env bash
+		writeFileSync(
+			fakePiPath,
+			`#!/usr/bin/env bash
 while IFS= read -r line; do
   type="$(echo "$line" | jq -r '.type // ""')"
   case "$type" in
@@ -2411,7 +2454,9 @@ while IFS= read -r line; do
       echo '{"type":"response","command":"set_session_name","success":true}' ;;
   esac
 done
-`, { mode: 0o755 });
+`,
+			{ mode: 0o755 },
+		);
 		process.env.PI_BIN = fakePiPath;
 		const dir = join(sessionsRoot!, "--tmp--");
 		mkdirSync(dir, { recursive: true });
@@ -2423,13 +2468,30 @@ done
 		mountChatWs(server!);
 		const { ws, inbox, close } = await connectClient();
 		try {
-			ws.send(JSON.stringify({ type: "init", provider: "deepseek", modelId: "m1", thinkingLevel: "off" }));
+			ws.send(
+				JSON.stringify({ type: "init", provider: "deepseek", modelId: "m1", thinkingLevel: "off" }),
+			);
 			expect(await waitForReadyCount(inbox, 1, 3000)).toBe(true);
-			ws.send(JSON.stringify({ type: "renameSessionById", sessionId: "rename-live-session-001", name: "renamed" }));
+			ws.send(
+				JSON.stringify({
+					type: "renameSessionById",
+					sessionId: "rename-live-session-001",
+					name: "renamed",
+				}),
+			);
 			await vi.waitFor(() => expect(existsSync(marker)).toBe(true));
-			expect(JSON.parse(readFileSync(marker, "utf8").trim())).toMatchObject({ type: "set_session_name", name: "renamed" });
+			expect(JSON.parse(readFileSync(marker, "utf8").trim())).toMatchObject({
+				type: "set_session_name",
+				name: "renamed",
+			});
 			expect(readFileSync(transcript, "utf8")).toBe(original);
-			ws.send(JSON.stringify({ type: "renameSessionById", sessionId: "rename-live-session-001", name: "" }));
+			ws.send(
+				JSON.stringify({
+					type: "renameSessionById",
+					sessionId: "rename-live-session-001",
+					name: "",
+				}),
+			);
 			const errors = await waitForType(inbox, "error", 1, 3000);
 			expect(String(errors[0]?.message)).toContain("close the chat before clearing");
 		} finally {
@@ -2444,7 +2506,9 @@ done
 		const marker = join(markerDir, "events");
 		process.env.AGENTCHATBOX_FAKE_PI_MARKER = marker;
 		fakePiPath = makeFakePi("ack");
-		writeFileSync(fakePiPath, `#!/usr/bin/env node
+		writeFileSync(
+			fakePiPath,
+			`#!/usr/bin/env node
 const fs = require('node:fs');
 const readline = require('node:readline');
 fs.appendFileSync(process.env.AGENTCHATBOX_FAKE_PI_MARKER, 'spawn ' + process.cwd() + '\\n');
@@ -2457,11 +2521,16 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const msg = JSON.parse(line);
   if (msg.type === 'get_state') console.log(JSON.stringify({ type: 'response', command: 'get_state', success: true, data: { sessionId: 'move-fence-session-001' } }));
 });
-`, { mode: 0o755 });
+`,
+			{ mode: 0o755 },
+		);
 		process.env.PI_BIN = fakePiPath;
 		const dir = join(sessionsRoot!, "--tmp--");
 		mkdirSync(dir, { recursive: true });
-		writeFileSync(join(dir, "move.jsonl"), `${JSON.stringify({ type: "session", version: 3, id: "move-fence-session-001", cwd: "/tmp" })}\n`);
+		writeFileSync(
+			join(dir, "move.jsonl"),
+			`${JSON.stringify({ type: "session", version: 3, id: "move-fence-session-001", cwd: "/tmp" })}\n`,
+		);
 		vi.resetModules();
 		const { mountChatWs, shutdownChatWs } = await import("../src/server/chat.js");
 		const { createProject } = await import("../src/server/projects.js");
@@ -2470,17 +2539,27 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 		const first = await connectClient();
 		let second: Awaited<ReturnType<typeof connectClient>> | undefined;
 		try {
-			const init = { type: "init", provider: "deepseek", modelId: "m1", thinkingLevel: "off", sessionId: "move-fence-session-001" };
+			const init = {
+				type: "init",
+				provider: "deepseek",
+				modelId: "m1",
+				thinkingLevel: "off",
+				sessionId: "move-fence-session-001",
+			};
 			first.ws.send(JSON.stringify(init));
 			expect(await waitForReadyCount(first.inbox, 1, 3000)).toBe(true);
-			first.ws.send(JSON.stringify({ type: "moveSession", sessionId: init.sessionId, projectId: project.id }));
+			first.ws.send(
+				JSON.stringify({ type: "moveSession", sessionId: init.sessionId, projectId: project.id }),
+			);
 			await vi.waitFor(() => expect(readFileSync(marker, "utf8")).toContain("term"));
 			const moving = await waitForType(first.inbox, "sessionMoving", 1, 3000);
 			expect(moving[0]).toMatchObject({ sessionId: init.sessionId });
 			first.ws.send(JSON.stringify({ type: "prompt", text: "during move" }));
 			const moveErrors = await waitForType(first.inbox, "error", 1, 3000);
 			expect(String(moveErrors[0]?.message)).toContain("session is switching");
-			first.ws.send(JSON.stringify({ type: "prompt", text: "keep draft", requestId: "draft-request-001" }));
+			first.ws.send(
+				JSON.stringify({ type: "prompt", text: "keep draft", requestId: "draft-request-001" }),
+			);
 			const results = await waitForType(first.inbox, "sendResult", 1, 3000);
 			expect(results[0]).toMatchObject({ requestId: "draft-request-001", accepted: false });
 			second = await connectClient();
@@ -2488,7 +2567,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 			const errors = await waitForType(second.inbox, "error", 1, 3000);
 			expect(String(errors[0]?.message)).toContain("session is being moved or deleted");
 			expect(await waitForReadyCount(first.inbox, 2, 3000)).toBe(true);
-			const spawns = readFileSync(marker, "utf8").split("\n").filter((line) => line.startsWith("spawn "));
+			const spawns = readFileSync(marker, "utf8")
+				.split("\n")
+				.filter((line) => line.startsWith("spawn "));
 			expect(spawns).toEqual(["spawn /tmp", `spawn ${project.cwd}`]);
 		} finally {
 			first.close();
@@ -2505,7 +2586,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 		const marker = join(markerDir, "events");
 		process.env.AGENTCHATBOX_FAKE_PI_MARKER = marker;
 		fakePiPath = makeFakePi("ack");
-		writeFileSync(fakePiPath, `#!/usr/bin/env node
+		writeFileSync(
+			fakePiPath,
+			`#!/usr/bin/env node
 const fs = require('node:fs');
 const readline = require('node:readline');
 const index = process.argv.indexOf('--session');
@@ -2525,18 +2608,31 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       : { type: 'response', command: 'prompt', success: true, id: msg.id, data: { disposition: 'handled' } }));
   }
 });
-`, { mode: 0o755 });
+`,
+			{ mode: 0o755 },
+		);
 		process.env.PI_BIN = fakePiPath;
 		const dir = join(sessionsRoot!, "--tmp--");
 		mkdirSync(dir, { recursive: true });
-		writeFileSync(join(dir, "upload-race.jsonl"), `${JSON.stringify({ type: "session", version: 3, id: "move-upload-race-001", cwd: "/tmp" })}\n`);
+		writeFileSync(
+			join(dir, "upload-race.jsonl"),
+			`${JSON.stringify({ type: "session", version: 3, id: "move-upload-race-001", cwd: "/tmp" })}\n`,
+		);
 		let release!: () => void;
 		let started!: () => void;
-		const waiting = new Promise<void>((resolve) => { release = resolve; });
-		const imageStarted = new Promise<void>((resolve) => { started = resolve; });
+		const waiting = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const imageStarted = new Promise<void>((resolve) => {
+			started = resolve;
+		});
 		vi.resetModules();
 		vi.doMock("../src/server/prompt-images.js", () => ({
-			resolvePromptImages: async () => { started(); await waiting; return undefined; },
+			resolvePromptImages: async () => {
+				started();
+				await waiting;
+				return undefined;
+			},
 		}));
 		const { mountChatWs, shutdownChatWs } = await import("../src/server/chat.js");
 		const { createProject } = await import("../src/server/projects.js");
@@ -2545,30 +2641,64 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 		const owner = await connectClient();
 		const controller = await connectClient();
 		try {
-			owner.ws.send(JSON.stringify({ type: "init", provider: "deepseek", modelId: "m1", thinkingLevel: "off", sessionId: "move-upload-race-001" }));
-			controller.ws.send(JSON.stringify({ type: "init", provider: "deepseek", modelId: "m1", thinkingLevel: "off" }));
+			owner.ws.send(
+				JSON.stringify({
+					type: "init",
+					provider: "deepseek",
+					modelId: "m1",
+					thinkingLevel: "off",
+					sessionId: "move-upload-race-001",
+				}),
+			);
+			controller.ws.send(
+				JSON.stringify({ type: "init", provider: "deepseek", modelId: "m1", thinkingLevel: "off" }),
+			);
 			expect(await waitForReadyCount(owner.inbox, 1, 3000)).toBe(true);
 			expect(await waitForReadyCount(controller.inbox, 1, 3000)).toBe(true);
 			owner.ws.send(JSON.stringify({ type: "prompt", text: "delayed upload" }));
 			await imageStarted;
-			controller.ws.send(JSON.stringify({ type: "moveSession", sessionId: "move-upload-race-001", projectId: project.id }));
+			controller.ws.send(
+				JSON.stringify({
+					type: "moveSession",
+					sessionId: "move-upload-race-001",
+					projectId: project.id,
+				}),
+			);
 			const errors = await waitForType(controller.inbox, "error", 1, 3000);
 			expect(String(errors[0]?.message)).toContain("still running");
 			release();
-			await vi.waitFor(() => expect(readFileSync(marker, "utf8")).toContain("prompt move-upload-race-001"));
+			await vi.waitFor(() =>
+				expect(readFileSync(marker, "utf8")).toContain("prompt move-upload-race-001"),
+			);
 			expect(readFileSync(marker, "utf8")).not.toContain("term move-upload-race-001");
 			const { registry } = await import("../src/server/session-registry.js");
-			await vi.waitFor(() => expect(registry.liveFor("move-upload-race-001")?.pendingInstructions.size).toBe(0));
-			controller.ws.send(JSON.stringify({ type: "moveSession", sessionId: "move-upload-race-001", projectId: project.id }));
+			await vi.waitFor(() =>
+				expect(registry.liveFor("move-upload-race-001")?.pendingInstructions.size).toBe(0),
+			);
+			controller.ws.send(
+				JSON.stringify({
+					type: "moveSession",
+					sessionId: "move-upload-race-001",
+					projectId: project.id,
+				}),
+			);
 			const moving = await waitForType(owner.inbox, "sessionMoving", 1, 3000);
 			expect(moving[0]).toMatchObject({ sessionId: "move-upload-race-001" });
 			expect(await waitForReadyCount(owner.inbox, 2, 3000)).toBe(true);
-			owner.ws.send(JSON.stringify({ type: "prompt", text: "reject preflight", requestId: "rejected-by-pi" }));
+			owner.ws.send(
+				JSON.stringify({ type: "prompt", text: "reject preflight", requestId: "rejected-by-pi" }),
+			);
 			const rejected = await waitForType(owner.inbox, "sendResult", 1, 3000);
-			expect(rejected[0]).toMatchObject({ requestId: "rejected-by-pi", accepted: false, message: "preflight rejected" });
+			expect(rejected[0]).toMatchObject({
+				requestId: "rejected-by-pi",
+				accepted: false,
+				message: "preflight rejected",
+			});
 		} finally {
 			release();
-			owner.close(); controller.close(); shutdownChatWs();
+			owner.close();
+			controller.close();
+			shutdownChatWs();
 			vi.doUnmock("../src/server/prompt-images.js");
 			delete process.env.AGENTCHATBOX_FAKE_PI_MARKER;
 			rmSync(project.cwd, { recursive: true, force: true });
@@ -2581,7 +2711,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 		const marker = join(markerDir, "events");
 		process.env.AGENTCHATBOX_FAKE_PI_MARKER = marker;
 		fakePiPath = makeFakePi("ack");
-		writeFileSync(fakePiPath, `#!/usr/bin/env node
+		writeFileSync(
+			fakePiPath,
+			`#!/usr/bin/env node
 const fs = require('node:fs');
 const readline = require('node:readline');
 const index = process.argv.indexOf('--session');
@@ -2597,11 +2729,16 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     }, 500);
   }
 });
-`, { mode: 0o755 });
+`,
+			{ mode: 0o755 },
+		);
 		process.env.PI_BIN = fakePiPath;
 		const dir = join(sessionsRoot!, "--tmp--");
 		mkdirSync(dir, { recursive: true });
-		writeFileSync(join(dir, "preflight.jsonl"), `${JSON.stringify({ type: "session", version: 3, id: "move-preflight-001", cwd: "/tmp" })}\n`);
+		writeFileSync(
+			join(dir, "preflight.jsonl"),
+			`${JSON.stringify({ type: "session", version: 3, id: "move-preflight-001", cwd: "/tmp" })}\n`,
+		);
 		vi.resetModules();
 		const { mountChatWs, shutdownChatWs } = await import("../src/server/chat.js");
 		const { createProject } = await import("../src/server/projects.js");
@@ -2610,25 +2747,57 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 		const owner = await connectClient();
 		const controller = await connectClient();
 		try {
-			owner.ws.send(JSON.stringify({ type: "init", provider: "deepseek", modelId: "m1", thinkingLevel: "off", sessionId: "move-preflight-001" }));
-			controller.ws.send(JSON.stringify({ type: "init", provider: "deepseek", modelId: "m1", thinkingLevel: "off" }));
+			owner.ws.send(
+				JSON.stringify({
+					type: "init",
+					provider: "deepseek",
+					modelId: "m1",
+					thinkingLevel: "off",
+					sessionId: "move-preflight-001",
+				}),
+			);
+			controller.ws.send(
+				JSON.stringify({ type: "init", provider: "deepseek", modelId: "m1", thinkingLevel: "off" }),
+			);
 			expect(await waitForReadyCount(owner.inbox, 1, 3000)).toBe(true);
 			expect(await waitForReadyCount(controller.inbox, 1, 3000)).toBe(true);
-			owner.ws.send(JSON.stringify({ type: "prompt", text: "pending preflight", requestId: "preflight-request" }));
+			owner.ws.send(
+				JSON.stringify({
+					type: "prompt",
+					text: "pending preflight",
+					requestId: "preflight-request",
+				}),
+			);
 			await vi.waitFor(() => expect(readFileSync(marker, "utf8")).toContain("received"));
 			expect(owner.inbox.all().filter((item) => item.type === "sendResult")).toHaveLength(0);
-			controller.ws.send(JSON.stringify({ type: "moveSession", sessionId: "move-preflight-001", projectId: project.id }));
+			controller.ws.send(
+				JSON.stringify({
+					type: "moveSession",
+					sessionId: "move-preflight-001",
+					projectId: project.id,
+				}),
+			);
 			const errors = await waitForType(controller.inbox, "error", 1, 3000);
 			expect(String(errors[0]?.message)).toContain("still running");
 			await vi.waitFor(() => expect(readFileSync(marker, "utf8")).toContain("acknowledged"));
 			const confirmations = await waitForType(owner.inbox, "sendResult", 1, 3000);
 			expect(confirmations[0]).toMatchObject({ requestId: "preflight-request", accepted: true });
 			const { registry } = await import("../src/server/session-registry.js");
-			await vi.waitFor(() => expect(registry.liveFor("move-preflight-001")?.pendingInstructions.size).toBe(0));
-			controller.ws.send(JSON.stringify({ type: "moveSession", sessionId: "move-preflight-001", projectId: project.id }));
+			await vi.waitFor(() =>
+				expect(registry.liveFor("move-preflight-001")?.pendingInstructions.size).toBe(0),
+			);
+			controller.ws.send(
+				JSON.stringify({
+					type: "moveSession",
+					sessionId: "move-preflight-001",
+					projectId: project.id,
+				}),
+			);
 			expect(await waitForReadyCount(owner.inbox, 2, 3000)).toBe(true);
 		} finally {
-			owner.close(); controller.close(); shutdownChatWs();
+			owner.close();
+			controller.close();
+			shutdownChatWs();
 			delete process.env.AGENTCHATBOX_FAKE_PI_MARKER;
 			rmSync(project.cwd, { recursive: true, force: true });
 			rmSync(markerDir, { recursive: true, force: true });
@@ -2641,11 +2810,16 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 		const dir = join(sessionsRoot!, "--tmp--");
 		mkdirSync(dir, { recursive: true });
 		const transcript = join(dir, "delete-fence.jsonl");
-		writeFileSync(transcript, `${JSON.stringify({ type: "session", version: 3, id: "delete-fence-session-001", cwd: "/tmp" })}\n`);
+		writeFileSync(
+			transcript,
+			`${JSON.stringify({ type: "session", version: 3, id: "delete-fence-session-001", cwd: "/tmp" })}\n`,
+		);
 		process.env.AGENTCHATBOX_FAKE_PI_MARKER = marker;
 		process.env.AGENTCHATBOX_FAKE_SESSION_FILE = transcript;
 		fakePiPath = makeFakePi("ack");
-		writeFileSync(fakePiPath, `#!/usr/bin/env node
+		writeFileSync(
+			fakePiPath,
+			`#!/usr/bin/env node
 const fs = require('node:fs');
 const readline = require('node:readline');
 fs.appendFileSync(process.env.AGENTCHATBOX_FAKE_PI_MARKER, 'spawn\\n');
@@ -2659,7 +2833,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const msg = JSON.parse(line);
   if (msg.type === 'get_state') console.log(JSON.stringify({ type: 'response', command: 'get_state', success: true, data: { sessionId: 'delete-fence-session-001' } }));
 });
-`, { mode: 0o755 });
+`,
+			{ mode: 0o755 },
+		);
 		process.env.PI_BIN = fakePiPath;
 		vi.resetModules();
 		const { mountChatWs, shutdownChatWs } = await import("../src/server/chat.js");
@@ -2667,7 +2843,13 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 		const first = await connectClient();
 		let second: Awaited<ReturnType<typeof connectClient>> | undefined;
 		try {
-			const init = { type: "init", provider: "deepseek", modelId: "m1", thinkingLevel: "off", sessionId: "delete-fence-session-001" };
+			const init = {
+				type: "init",
+				provider: "deepseek",
+				modelId: "m1",
+				thinkingLevel: "off",
+				sessionId: "delete-fence-session-001",
+			};
 			first.ws.send(JSON.stringify(init));
 			expect(await waitForReadyCount(first.inbox, 1, 3000)).toBe(true);
 			first.ws.send(JSON.stringify({ type: "deleteSession", sessionId: init.sessionId }));
@@ -2677,7 +2859,11 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 			const errors = await waitForType(second.inbox, "error", 1, 3000);
 			expect(String(errors[0]?.message)).toContain("session is being moved or deleted");
 			await vi.waitFor(() => expect(existsSync(transcript)).toBe(false));
-			expect(readFileSync(marker, "utf8").split("\n").filter((line) => line === "spawn")).toHaveLength(1);
+			expect(
+				readFileSync(marker, "utf8")
+					.split("\n")
+					.filter((line) => line === "spawn"),
+			).toHaveLength(1);
 		} finally {
 			first.close();
 			second?.close();
@@ -2692,7 +2878,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 		const marker = join(markerDir, "prompts");
 		process.env.AGENTCHATBOX_FAKE_PI_MARKER = marker;
 		fakePiPath = makeFakePi("ack");
-		writeFileSync(fakePiPath, `#!/usr/bin/env node
+		writeFileSync(
+			fakePiPath,
+			`#!/usr/bin/env node
 const fs = require('node:fs');
 const readline = require('node:readline');
 readline.createInterface({ input: process.stdin }).on('line', line => {
@@ -2700,7 +2888,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   if (msg.type === 'get_state') console.log(JSON.stringify({ type: 'response', command: 'get_state', success: true, data: { sessionId: 'move-conflict-session-001' } }));
   if (msg.type === 'prompt') fs.appendFileSync(process.env.AGENTCHATBOX_FAKE_PI_MARKER, msg.message + '\\n');
 });
-`, { mode: 0o755 });
+`,
+			{ mode: 0o755 },
+		);
 		process.env.PI_BIN = fakePiPath;
 		const dir = join(sessionsRoot!, "--tmp--");
 		mkdirSync(dir, { recursive: true });
@@ -2719,9 +2909,23 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 		mountChatWs(server!);
 		const client = await connectClient();
 		try {
-			client.ws.send(JSON.stringify({ type: "init", provider: "deepseek", modelId: "m1", thinkingLevel: "off", sessionId: "move-conflict-session-001" }));
+			client.ws.send(
+				JSON.stringify({
+					type: "init",
+					provider: "deepseek",
+					modelId: "m1",
+					thinkingLevel: "off",
+					sessionId: "move-conflict-session-001",
+				}),
+			);
 			expect(await waitForReadyCount(client.inbox, 1, 3000)).toBe(true);
-			client.ws.send(JSON.stringify({ type: "moveSession", sessionId: "move-conflict-session-001", projectId: project.id }));
+			client.ws.send(
+				JSON.stringify({
+					type: "moveSession",
+					sessionId: "move-conflict-session-001",
+					projectId: project.id,
+				}),
+			);
 			expect(await waitForReadyCount(client.inbox, 2, 3000)).toBe(true);
 			const errors = await waitForType(client.inbox, "error", 1, 3000);
 			expect(String(errors[0]?.message)).toContain("already has a session");
@@ -2743,7 +2947,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 		const marker = join(markerDir, "started");
 		process.env.AGENTCHATBOX_FAKE_PI_MARKER = marker;
 		fakePiPath = makeFakePi("ack");
-		writeFileSync(fakePiPath, `#!/usr/bin/env node
+		writeFileSync(
+			fakePiPath,
+			`#!/usr/bin/env node
 const fs = require('node:fs');
 const readline = require('node:readline');
 if (fs.existsSync(process.env.AGENTCHATBOX_FAKE_PI_MARKER)) process.exit(42);
@@ -2752,7 +2958,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const msg = JSON.parse(line);
   if (msg.type === 'get_state') console.log(JSON.stringify({ type: 'response', command: 'get_state', success: true, data: { sessionId: 'move-conflict-restart-001' } }));
 });
-`, { mode: 0o755 });
+`,
+			{ mode: 0o755 },
+		);
 		process.env.PI_BIN = fakePiPath;
 		const dir = join(sessionsRoot!, "--tmp--");
 		mkdirSync(dir, { recursive: true });
@@ -2770,10 +2978,24 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 		mountChatWs(server!);
 		const client = await connectClient();
 		try {
-			client.ws.send(JSON.stringify({ type: "init", provider: "deepseek", modelId: "m1", thinkingLevel: "off", sessionId: "move-conflict-restart-001" }));
+			client.ws.send(
+				JSON.stringify({
+					type: "init",
+					provider: "deepseek",
+					modelId: "m1",
+					thinkingLevel: "off",
+					sessionId: "move-conflict-restart-001",
+				}),
+			);
 			expect(await waitForReadyCount(client.inbox, 1, 3000)).toBe(true);
 			const closed = new Promise<number>((resolve) => client.ws.once("close", resolve));
-			client.ws.send(JSON.stringify({ type: "moveSession", sessionId: "move-conflict-restart-001", projectId: project.id }));
+			client.ws.send(
+				JSON.stringify({
+					type: "moveSession",
+					sessionId: "move-conflict-restart-001",
+					projectId: project.id,
+				}),
+			);
 			const errors = await waitForType(client.inbox, "error", 1, 3000);
 			expect(String(errors[0]?.message)).toContain("could not reopen session after move");
 			expect(String(errors[0]?.message)).not.toContain("current session is still active");
@@ -2790,18 +3012,25 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 
 	it("closes the view for reconnect if a moved session cannot restart", async () => {
 		fakePiPath = makeFakePi("ack");
-		writeFileSync(fakePiPath, `#!/usr/bin/env node
+		writeFileSync(
+			fakePiPath,
+			`#!/usr/bin/env node
 const readline = require('node:readline');
 if (process.cwd() !== '/tmp') process.exit(42);
 readline.createInterface({ input: process.stdin }).on('line', line => {
   const msg = JSON.parse(line);
   if (msg.type === 'get_state') console.log(JSON.stringify({ type: 'response', command: 'get_state', success: true, data: { sessionId: 'move-failure-session-001' } }));
 });
-`, { mode: 0o755 });
+`,
+			{ mode: 0o755 },
+		);
 		process.env.PI_BIN = fakePiPath;
 		const dir = join(sessionsRoot!, "--tmp--");
 		mkdirSync(dir, { recursive: true });
-		writeFileSync(join(dir, "failure.jsonl"), `${JSON.stringify({ type: "session", version: 3, id: "move-failure-session-001", cwd: "/tmp" })}\n`);
+		writeFileSync(
+			join(dir, "failure.jsonl"),
+			`${JSON.stringify({ type: "session", version: 3, id: "move-failure-session-001", cwd: "/tmp" })}\n`,
+		);
 		vi.resetModules();
 		const { mountChatWs, shutdownChatWs } = await import("../src/server/chat.js");
 		const { createProject } = await import("../src/server/projects.js");
@@ -2809,10 +3038,24 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 		mountChatWs(server!);
 		const client = await connectClient();
 		try {
-			client.ws.send(JSON.stringify({ type: "init", provider: "deepseek", modelId: "m1", thinkingLevel: "off", sessionId: "move-failure-session-001" }));
+			client.ws.send(
+				JSON.stringify({
+					type: "init",
+					provider: "deepseek",
+					modelId: "m1",
+					thinkingLevel: "off",
+					sessionId: "move-failure-session-001",
+				}),
+			);
 			expect(await waitForReadyCount(client.inbox, 1, 3000)).toBe(true);
 			const closed = new Promise<number>((resolve) => client.ws.once("close", resolve));
-			client.ws.send(JSON.stringify({ type: "moveSession", sessionId: "move-failure-session-001", projectId: project.id }));
+			client.ws.send(
+				JSON.stringify({
+					type: "moveSession",
+					sessionId: "move-failure-session-001",
+					projectId: project.id,
+				}),
+			);
 			const errors = await waitForType(client.inbox, "error", 1, 3000);
 			expect(String(errors[0]?.message)).toContain("could not reopen session after move");
 			expect(String(errors[0]?.message)).not.toContain("current session is still active");
@@ -3131,7 +3374,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 		}
 	});
 
-	it("syncs initial get_state model/thinking into ready and refreshes modelState on acb-relay ready", async () => {
+	it("syncs initial get_state model/thinking into ready and refreshes modelState on a model-sync pulse", async () => {
 		fakePiPath = makeFakePi("ack");
 		writeFileSync(
 			fakePiPath,
@@ -3153,10 +3396,16 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     provider = 'venice';
     id = 'deepseek-v4-1-flash-1017';
     thinkingLevel = 'off';
-    console.log(JSON.stringify({
-      type: 'message_end',
-      message: { role: 'custom', customType: 'acb-relay', details: { kind: 'ready' } },
-    }));
+    // acb-workflows forwards pi's model_select as a model-sync status pulse.
+    for (const statusText of ['1', undefined]) {
+      console.log(JSON.stringify({
+        type: 'extension_ui_request',
+        id: 'sync-' + String(statusText),
+        method: 'setStatus',
+        statusKey: 'model-sync',
+        statusText,
+      }));
+    }
   }
 });
 `,

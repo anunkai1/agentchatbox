@@ -1,11 +1,12 @@
 /** Voice-test UI only. The dedicated Pi session owns the model, prompt and history. */
-import { ZONOS3_ALIGNMENT } from "../shared/kokoro.js";
+
 import type { ClientMessage } from "../shared/protocol.js";
 import { RELAY_MESSAGE, type RelayEvent } from "../shared/relay.js";
+import { ZONOS3_ALIGNMENT } from "../shared/tts-alignment.js";
 import { VOICE_TEST_MESSAGE, type VoiceTestEvent } from "../shared/voice-test.js";
+import { createZonosSpeaker, formatPlayedHistory } from "./aligned-tts.js";
 import { transcribeAudio } from "./api.js";
 import { el, mountModal, uuid } from "./dom.js";
-import { createZonosSpeaker, formatKokoroPlayedHistory } from "./kokoro-tts.js";
 import { setRichText } from "./linkify.js";
 import type { PcmPlayedReport, PcmUtteranceMetrics } from "./pcm-tts.js";
 import { mountRelayDrawer, type RelayDrawer } from "./relay-drawer.js";
@@ -1088,7 +1089,7 @@ function openVoice(
 		if (!ready || !connected()) return;
 		pcmReportedIds.add(report.utterance);
 		while (pcmReportedIds.size > 40) pcmReportedIds.delete(pcmReportedIds.values().next().value!);
-		const history = formatKokoroPlayedHistory({ ...report, alignment: ZONOS3_ALIGNMENT });
+		const history = formatPlayedHistory({ ...report, alignment: ZONOS3_ALIGNMENT });
 		command(`/relay voice-heard ${report.utterance} ${encodeRelayVoice({ text: history })}`);
 	}
 	function setConversationModel(id: string, thinking = "off"): void {

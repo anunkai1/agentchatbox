@@ -1,12 +1,10 @@
 /** Relay-only synthesis alignment transport; shared player owns the output clock. */
 import {
-	KOKORO_ALIGNMENT,
-	type KokoroAlignment,
-	type KokoroWord,
-	type RelaySynthesisAlignment,
+	type AlignedWord,
 	ZONOS3_ALIGNMENT,
 	ZONOS3_SAMPLE_RATE,
-} from "../shared/kokoro.js";
+	type Zonos3Alignment,
+} from "../shared/tts-alignment.js";
 import {
 	type PcmPlayedReport,
 	PcmTtsSpeaker,
@@ -14,15 +12,13 @@ import {
 	type TtsTransport,
 } from "./pcm-tts.js";
 
-const RATE = 24_000;
 const MAX_FRAME = 12_000_000;
 
 export interface AlignedTtsConfig {
 	endpoint: string;
 	alignmentHeader: string;
-	alignmentValue: RelaySynthesisAlignment["alignment"];
-	sampleRate: RelaySynthesisAlignment["sampleRate"];
-	audioFormat: "wav" | "pcm16";
+	alignmentValue: Zonos3Alignment["alignment"];
+	sampleRate: Zonos3Alignment["sampleRate"];
 	label: string;
 	shortLabel: string;
 	/**
@@ -34,33 +30,22 @@ export interface AlignedTtsConfig {
 	speedParam?: boolean;
 }
 
-export const KOKORO_TTS_CONFIG: AlignedTtsConfig = {
-	endpoint: "/api/tts/relay-stream",
-	alignmentHeader: "X-Kokoro-Alignment",
-	alignmentValue: KOKORO_ALIGNMENT,
-	sampleRate: RATE,
-	audioFormat: "wav",
-	label: "Server2 Kokoro",
-	shortLabel: "Kokoro",
-};
-
 export const ZONOS3_TTS_CONFIG: AlignedTtsConfig = {
 	endpoint: "/api/tts/zonos-relay-stream",
 	alignmentHeader: "X-Zonos-Alignment",
 	alignmentValue: ZONOS3_ALIGNMENT,
 	sampleRate: ZONOS3_SAMPLE_RATE,
-	audioFormat: "pcm16",
 	label: "Server2 ZONOS3-Mini",
 	shortLabel: "ZONOS3-Mini",
 	speedParam: true,
 };
 
 /** Handles arbitrary HTTP chunk boundaries, bounded before allocating payloads. */
-export class KokoroFrames {
+export class AlignedTtsFrames {
 	private pending = new Uint8Array(0);
 	push(bytes: Uint8Array): Array<{ type: number; payload: Uint8Array }> {
 		if (this.pending.length + bytes.length > MAX_FRAME + 5)
-			throw new Error("Kokoro stream buffer exceeded");
+			throw new Error("Aligned TTS stream buffer exceeded");
 		const combined = new Uint8Array(this.pending.length + bytes.length);
 		combined.set(this.pending);
 		combined.set(bytes, this.pending.length);
@@ -69,75 +54,48 @@ export class KokoroFrames {
 		while (combined.length - offset >= 5) {
 			const type = combined[offset];
 			const length = new DataView(combined.buffer, offset + 1, 4).getUint32(0, true);
-			if (length > MAX_FRAME) throw new Error("Kokoro frame exceeds the playback bound");
+			if (length > MAX_FRAME) throw new Error("Aligned TTS frame exceeds the playback bound");
 			if (combined.length - offset < 5 + length) break;
 			frames.push({ type, payload: combined.slice(offset + 5, offset + 5 + length) });
 			offset += 5 + length;
 		}
 		this.pending = combined.slice(offset);
-		if (this.pending.length > MAX_FRAME + 5) throw new Error("Kokoro stream buffer exceeded");
+		if (this.pending.length > MAX_FRAME + 5) throw new Error("Aligned TTS stream buffer exceeded");
 		return frames;
 	}
 	finish(): void {
-		if (this.pending.length) throw new Error("Truncated Kokoro stream frame");
+		if (this.pending.length) throw new Error("Truncated aligned TTS stream frame");
 	}
 }
 
-/** Read PCM without decodeAudioData/resampling: timing units stay exactly 24 kHz. */
-export function kokoroWavPcm(bytes: Uint8Array): Uint8Array {
-	const ascii = (at: number, length: number) =>
-		String.fromCharCode(...bytes.subarray(at, at + length));
-	if (bytes.length < 44 || ascii(0, 4) !== "RIFF" || ascii(8, 4) !== "WAVE")
-		throw new Error("Invalid Kokoro WAV");
-	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	let validFormat = false;
-	let pcm: Uint8Array | undefined;
-	for (let offset = 12; offset + 8 <= bytes.length; ) {
-		const size = view.getUint32(offset + 4, true);
-		const start = offset + 8;
-		if (start + size > bytes.length) throw new Error("Truncated Kokoro WAV");
-		if (ascii(offset, 4) === "fmt ") {
-			validFormat =
-				size >= 16 &&
-				view.getUint16(start, true) === 1 &&
-				view.getUint16(start + 2, true) === 1 &&
-				view.getUint32(start + 4, true) === RATE &&
-				view.getUint16(start + 12, true) === 2 &&
-				view.getUint16(start + 14, true) === 16;
-		}
-		if (ascii(offset, 4) === "data") pcm = bytes.slice(start, start + size);
-		offset = start + size + (size % 2);
-	}
-	if (!validFormat || !pcm?.length || pcm.length % 2)
-		throw new Error("Kokoro must return mono 24 kHz PCM16");
-	return pcm;
-}
-
-export function validateSynthesisAlignment<T extends RelaySynthesisAlignment>(
+export function validateSynthesisAlignment(
 	value: unknown,
 	submitted: string,
 	offset: number,
 	options: {
-		alignment: T["alignment"];
-		sampleRate: T["sampleRate"];
+		alignment?: Zonos3Alignment["alignment"];
+		sampleRate?: Zonos3Alignment["sampleRate"];
 		minWordSample?: number;
 		allowEmptyChunk?: boolean;
 		shortLabel?: string;
-	},
-): T {
-	const m = value as T | null;
-	const label = options.shortLabel ?? "Kokoro";
+	} = {},
+): Zonos3Alignment {
+	const m = value as Zonos3Alignment | null;
+	const alignment = options.alignment ?? ZONOS3_ALIGNMENT;
+	const sampleRate = options.sampleRate ?? ZONOS3_SAMPLE_RATE;
+	const allowEmptyChunk = options.allowEmptyChunk ?? true;
+	const label = options.shortLabel ?? ZONOS3_TTS_CONFIG.shortLabel;
 	const validEnd =
 		m &&
 		Number.isSafeInteger(m.endSample) &&
-		(options.allowEmptyChunk
+		(allowEmptyChunk
 			? m.endSample > offset ||
 				(m.endSample === offset && Array.isArray(m.words) && m.words.length > 0)
 			: m.endSample > offset);
 	if (
 		!m ||
-		m.alignment !== options.alignment ||
-		m.sampleRate !== options.sampleRate ||
+		m.alignment !== alignment ||
+		m.sampleRate !== sampleRate ||
 		m.submittedText !== submitted ||
 		m.startSample !== offset ||
 		!validEnd ||
@@ -165,22 +123,8 @@ export function validateSynthesisAlignment<T extends RelaySynthesisAlignment>(
 	return m;
 }
 
-export function validateKokoroAlignment(
-	value: unknown,
-	submitted: string,
-	offset: number,
-): KokoroAlignment {
-	return validateSynthesisAlignment<KokoroAlignment>(value, submitted, offset, {
-		alignment: KOKORO_ALIGNMENT,
-		sampleRate: RATE,
-		minWordSample: offset,
-		allowEmptyChunk: false,
-		shortLabel: "Kokoro",
-	});
-}
-
 /** Reconcile presentation only, never currency, numeric expansion or new words. */
-export function hasReliableKokoroWords(m: RelaySynthesisAlignment): boolean {
+export function hasReliableAlignedWords(m: Zonos3Alignment): boolean {
 	if (m.alignmentComplete !== true || m.unalignedTokens.length || !m.words.length) return false;
 	const space = (text: string) => text.replace(/\s+/gu, " ").trim();
 	const tokens = m.words.map((word) => word.text + word.whitespace).join("");
@@ -198,7 +142,7 @@ export function hasReliableKokoroWords(m: RelaySynthesisAlignment): boolean {
 interface TimedChunk {
 	startSample: number;
 	endSample: number;
-	words: KokoroWord[] | null;
+	words: AlignedWord[] | null;
 }
 
 interface Ledger {
@@ -214,7 +158,7 @@ interface Ledger {
 	running: boolean;
 }
 
-export function completedKokoroWords(words: KokoroWord[], playedSamples: number): string {
+export function completedAlignedWords(words: AlignedWord[], playedSamples: number): string {
 	let text = "";
 	if (playedSamples <= 0) return text;
 	for (const word of words) {
@@ -224,8 +168,7 @@ export function completedKokoroWords(words: KokoroWord[], playedSamples: number)
 	return text.trim();
 }
 
-export function formatKokoroPlayedHistory(report: PcmPlayedReport): string {
-	const engineLabel = report.alignment === ZONOS3_ALIGNMENT ? "ZONOS3-Mini" : "Kokoro";
+export function formatPlayedHistory(report: PcmPlayedReport): string {
 	let text = report.text.trim();
 	const build = (omitted = false) => {
 		const state = report.complete ? "completed" : "interrupted/stopped";
@@ -238,7 +181,7 @@ export function formatKokoroPlayedHistory(report: PcmPlayedReport): string {
 		const prefix = text
 			? `${omitted ? "[Earlier completed input words omitted] " : ""}${text}`
 			: "none";
-		return `${engineLabel} synthesis alignment (${report.playedMs} ms played, ${state}${report.uncertain ? "; incomplete/uncertain" : ""}${issues}): ${prefix}\nPronunciation not verified; playback is not proof the owner heard it. Only timed input tokens whose end sample passed the output clock are retained; bracketed UNKNOWN entries describe gaps, not spoken text. ${(report.playedSamples ?? report.playedMs) <= 0 ? "No generated speech was played. " : ""}Do not assume remaining generated text was played. Tools/workers continue.`;
+		return `ZONOS3-Mini synthesis alignment (${report.playedMs} ms played, ${state}${report.uncertain ? "; incomplete/uncertain" : ""}${issues}): ${prefix}\nPronunciation not verified; playback is not proof the owner heard it. Only timed input tokens whose end sample passed the output clock are retained; bracketed UNKNOWN entries describe gaps, not spoken text. ${(report.playedSamples ?? report.playedMs) <= 0 ? "No generated speech was played. " : ""}Do not assume remaining generated text was played. Tools/workers continue.`;
 	};
 	let formatted = build();
 	while (
@@ -255,8 +198,8 @@ export function formatKokoroPlayedHistory(report: PcmPlayedReport): string {
 	return formatted;
 }
 
-/** Adapts the negotiated HTTP stream to the existing progressive PCM player. */
-export class KokoroTtsTransport implements TtsTransport {
+/** Adapts the negotiated PCM16 HTTP stream to the existing progressive PCM player. */
+export class AlignedTtsTransport implements TtsTransport {
 	onmessage: TtsTransport["onmessage"] = null;
 	private closed = false;
 	private ledgers = new Map<number, Ledger>();
@@ -266,7 +209,7 @@ export class KokoroTtsTransport implements TtsTransport {
 	 */
 	private readonly getSpeed: () => number;
 	constructor(
-		private readonly config: AlignedTtsConfig,
+		private readonly config: AlignedTtsConfig = ZONOS3_TTS_CONFIG,
 		speed: number | (() => number) = 1,
 	) {
 		this.getSpeed = typeof speed === "function" ? speed : () => speed;
@@ -337,7 +280,7 @@ export class KokoroTtsTransport implements TtsTransport {
 		const text = playedChunks
 			.map((chunk) =>
 				chunk.words
-					? completedKokoroWords(chunk.words, samples)
+					? completedAlignedWords(chunk.words, samples)
 					: `[UNKNOWN_WORDS:audio_samples=${chunk.startSample}–${Math.min(samples, chunk.endSample)}]`,
 			)
 			.filter(Boolean)
@@ -394,7 +337,6 @@ export class KokoroTtsTransport implements TtsTransport {
 		}
 	}
 	private async synthesize(epoch: number, ledger: Ledger, text: string): Promise<void> {
-		const isPcm16 = this.config.audioFormat === "pcm16";
 		const response = await fetch(this.config.endpoint, {
 			method: "POST",
 			headers: {
@@ -413,11 +355,11 @@ export class KokoroTtsTransport implements TtsTransport {
 				`${this.config.shortLabel} alignment negotiation failed; no ASR or whole-answer fallback`,
 			);
 		const reader = response.body.getReader();
-		const frames = new KokoroFrames();
+		const frames = new AlignedTtsFrames();
 		const base = ledger.samples;
 		let offset = 0;
 		let wordOffset = 0;
-		let metadata: RelaySynthesisAlignment | undefined;
+		let metadata: Zonos3Alignment | undefined;
 		let ended = false;
 		let remaining = text.replace(/\s+/g, " ").trim();
 		let matchedChunk = "";
@@ -438,8 +380,8 @@ export class KokoroTtsTransport implements TtsTransport {
 							{
 								alignment: this.config.alignmentValue,
 								sampleRate: this.config.sampleRate,
-								minWordSample: isPcm16 ? wordOffset : offset,
-								allowEmptyChunk: isPcm16,
+								minWordSample: wordOffset,
+								allowEmptyChunk: true,
 								shortLabel: this.config.shortLabel,
 							},
 						);
@@ -448,7 +390,7 @@ export class KokoroTtsTransport implements TtsTransport {
 						}
 						matchedChunk = metadata.text.replace(/\s+/g, " ").trim();
 						if (matchedChunk === "") {
-							if (!isPcm16 || metadata.words.length > 0 || metadata.text !== "")
+							if (metadata.words.length > 0 || metadata.text !== "")
 								throw new Error(
 									`${this.config.shortLabel} chunk does not match complete submitted input words`,
 								);
@@ -463,27 +405,21 @@ export class KokoroTtsTransport implements TtsTransport {
 						if (offset === 0) ledger.submitted.push(metadata.submittedText);
 					} else if (frame.type === 1) {
 						if (!metadata) throw new Error(`${this.config.shortLabel} audio missing word timings`);
-						let pcm: Uint8Array;
-						if (isPcm16) {
-							if (frame.payload.length % 2 !== 0)
-								throw new Error(
-									`${this.config.shortLabel} must return mono ${this.config.sampleRate} Hz PCM16`,
-								);
-							pcm = frame.payload;
-						} else {
-							pcm = kokoroWavPcm(frame.payload);
-						}
+						if (frame.payload.length % 2 !== 0)
+							throw new Error(
+								`${this.config.shortLabel} must return mono ${this.config.sampleRate} Hz PCM16`,
+							);
+						const pcm = frame.payload;
 						if (metadata.endSample - metadata.startSample !== pcm.length / 2)
 							throw new Error(`${this.config.shortLabel} timing/audio sample count mismatch`);
-						const emptyPcm16Block =
-							isPcm16 &&
+						const emptyBlock =
 							metadata.text === "" &&
 							metadata.words.length === 0 &&
 							metadata.alignmentComplete === true &&
 							metadata.unalignedTokens.length === 0;
-						const reliableWords: KokoroWord[] | null = emptyPcm16Block
+						const reliableWords: AlignedWord[] | null = emptyBlock
 							? []
-							: hasReliableKokoroWords(metadata)
+							: hasReliableAlignedWords(metadata)
 								? metadata.words.map((word) => ({
 										...word,
 										startSample: base + word.startSample,
@@ -548,7 +484,7 @@ export function createZonosSpeaker(
 	speed: number | (() => number) = 1,
 ): PcmTtsSpeaker {
 	return new PcmTtsSpeaker(callbacks, {
-		create: () => new KokoroTtsTransport(ZONOS3_TTS_CONFIG, speed),
+		create: () => new AlignedTtsTransport(ZONOS3_TTS_CONFIG, speed),
 		label: ZONOS3_TTS_CONFIG.label,
 		outputRate: ZONOS3_TTS_CONFIG.sampleRate,
 	});

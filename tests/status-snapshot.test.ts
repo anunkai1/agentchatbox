@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildStatusSnapshot } from "../src/server/session-registry.js";
+import { EXTERNAL_RUNNER_STATE_KEY } from "../src/shared/external-runner.js";
 
 describe("Shed lifecycle projection", () => {
 	it("exposes ready transport state without pending sessions", () => {
@@ -9,6 +10,19 @@ describe("Shed lifecycle projection", () => {
 			estimatedTokensAfter: 7_000,
 			completedAt: 1234,
 		};
+		const activeExternalRunner = JSON.stringify({
+			runner: "Claude Code",
+			active: "opus",
+			activeLabel: "Opus · high",
+			defaultLabel: "Opus · high",
+			effort: "high",
+			progress: "Opus · working · 5s",
+			models: [],
+			selectCommand: "/cc on",
+			exitCommand: "/cc off",
+			effortCommand: "/claude effort",
+			stopCommand: "/cc stop",
+		});
 		const entries = new Map([
 			[
 				"ready-session",
@@ -36,7 +50,9 @@ describe("Shed lifecycle projection", () => {
 					streaming: false,
 					compaction: null,
 					lastCompaction: null,
-					statusFrames: new Map<string, Record<string, unknown>>([["claude-progress", {}]]),
+					statusFrames: new Map<string, Record<string, unknown>>([
+						[EXTERNAL_RUNNER_STATE_KEY, { statusText: activeExternalRunner }],
+					]),
 				},
 			],
 			[
