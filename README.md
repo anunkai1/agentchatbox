@@ -98,7 +98,7 @@ extensions/
   colab/                   # pi-owned Google Colab GPU runner and /colab command
   delegate/                # pi-owned background worker chats (/delegate)
   claude-delegate/         # optional Claude Code CLI passthrough (/cc)
-  plan-usage/              # /gpt-usage and /gemini-usage subscription allowance checks
+  plan-usage/              # /gpt-usage, /gemini-usage, /claude-usage subscription allowance checks
   session-recovery/        # bounded post-restart continuation for active owner chats
   venice-key-pool/         # Venice API key pool rotation and /venice-balance
   venice-no-system-prompt/ # disables Venice's injected persona prompt

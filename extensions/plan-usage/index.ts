@@ -7,13 +7,16 @@
  *  - `/gpt-usage`     ChatGPT plan windows and credits (see gpt.ts).
  *  - `/gemini-usage`  Antigravity's five-hour and weekly Gemini/Claude allowance
  *                     (see gemini.ts).
+ *  - `/claude-usage`  Claude Code subscription windows (see claude.ts); also
+ *                     answers to `/usage-claude`.
  *
  * `/venice-balance` reports Venice's key balances and lives with the key pool;
- * this extension is the same idea for the two plan-limited providers. Each
+ * this extension is the same idea for the plan-limited providers. Each
  * command is one note, so nothing extra reaches the model.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { AccountPool } from "../antigravity-account-pool/pool.js";
+import { fetchClaudeUsage, formatClaudeUsage } from "./claude.js";
 import { fetchQuota, formatQuota } from "./gemini.js";
 import { fetchFirstUsage, formatUsage } from "./gpt.js";
 
@@ -59,4 +62,14 @@ export default function registerPlanUsage(pi: ExtensionAPI): void {
 			return ["**📊 /gemini-usage**", ...sections];
 		}),
 	});
+
+	for (const name of ["claude-usage", "usage-claude"]) {
+		pi.registerCommand(name, {
+			description: "Show Claude plan usage: 5-hour and weekly allowance",
+			handler: report("**📊 /claude-usage**", async () => {
+				const { report, plan } = await fetchClaudeUsage();
+				return formatClaudeUsage(report, plan);
+			}),
+		});
+	}
 }
