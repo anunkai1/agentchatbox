@@ -30,6 +30,10 @@ export interface ExternalRunnerState {
 	defaultLabel: string;
 	/** Current effort/thinking label when active (null when inactive). */
 	effort: string | null;
+	/** Effort levels the runner accepts after `effortCommand`. */
+	effortLevels: string[];
+	/** Model id new chats should switch to (null = new chats stay on Pi). */
+	newChatDefault: string | null;
 	/** Live heartbeat text while a run is in flight (null when idle). */
 	progress: string | null;
 	/** Selectable models published by this runner. */
@@ -42,6 +46,8 @@ export interface ExternalRunnerState {
 	effortCommand: string;
 	/** Slash command to stop an active run (e.g. "/cc stop"). */
 	stopCommand: string;
+	/** Slash command prefix to set (`<id>`) or clear (`off`) the new-chat default. */
+	defaultCommand: string;
 }
 
 export type ExternalRunnerActivity =
@@ -66,7 +72,8 @@ export function parseExternalRunnerState(raw: unknown): ExternalRunnerState | nu
 			!isSlashCommand(parsed.selectCommand) ||
 			!isSlashCommand(parsed.exitCommand) ||
 			!isSlashCommand(parsed.effortCommand) ||
-			!isSlashCommand(parsed.stopCommand)
+			!isSlashCommand(parsed.stopCommand) ||
+			!isSlashCommand(parsed.defaultCommand)
 		) {
 			return null;
 		}
@@ -94,12 +101,23 @@ export function parseExternalRunnerState(raw: unknown): ExternalRunnerState | nu
 				typeof parsed.activeLabel === "string" && parsed.activeLabel ? parsed.activeLabel : null,
 			defaultLabel: parsed.defaultLabel,
 			effort: typeof parsed.effort === "string" && parsed.effort ? parsed.effort : null,
+			effortLevels: Array.isArray(parsed.effortLevels)
+				? parsed.effortLevels.filter(
+						(level): level is string => typeof level === "string" && /^[a-z0-9_-]+$/i.test(level),
+					)
+				: [],
+			newChatDefault:
+				typeof parsed.newChatDefault === "string" &&
+				models.some((model) => model.id === parsed.newChatDefault)
+					? parsed.newChatDefault
+					: null,
 			progress: typeof parsed.progress === "string" && parsed.progress ? parsed.progress : null,
 			models,
 			selectCommand: parsed.selectCommand,
 			exitCommand: parsed.exitCommand,
 			effortCommand: parsed.effortCommand,
 			stopCommand: parsed.stopCommand,
+			defaultCommand: parsed.defaultCommand,
 		};
 	} catch {
 		return null;

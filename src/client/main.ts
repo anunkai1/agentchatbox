@@ -304,6 +304,8 @@ let pendingSend: {
 	commit: (disposition?: "started" | "queued" | "handled") => void;
 } | null = null;
 let deferredSteering: unknown[] | null = null;
+/** A chat the owner just started; switch it to the runner's new-chat default once. */
+let applyRunnerDefault = false;
 let sessionMoving = false;
 const relaySessions = new Set<string>();
 
@@ -430,16 +432,28 @@ function sendAsUser(trimmed: string, requestId?: string): boolean {
 		if (trimmed && state.history[state.history.length - 1] !== trimmed) state.history.push(trimmed);
 		state.historyIdx = null;
 
-		// Add user message to in-memory transcript. ts is stamped locally
-		// at send time (ms-accurate enough for a relative "2m" label); the
-		// authoritative SDK timestamp lands on resume via projectTranscript.
-		const userMsg = { kind: "user" as const, text: messageText, ts: Date.now() };
-		state.messages.push(userMsg);
+		// An extension that handled the prompt may already have echoed it
+		// (claude-delegate's "→ Claude Code" bubble arrives before this
+		// confirmation); don't paint it a second time.
+		const last = state.messages[state.messages.length - 1];
+		const echoed =
+			disposition === "handled" &&
+			last?.kind === "user" &&
+			last.seq === undefined &&
+			last.via !== undefined &&
+			last.text === messageText;
+		if (!echoed) {
+			// Add user message to in-memory transcript. ts is stamped locally
+			// at send time (ms-accurate enough for a relative "2m" label); the
+			// authoritative SDK timestamp lands on resume via projectTranscript.
+			const userMsg = { kind: "user" as const, text: messageText, ts: Date.now() };
+			state.messages.push(userMsg);
+			appendNode(renderMessageNode(userMsg));
+		}
 		// New message resets the jump walk: the next Alt+↑ / button press
 		// should start fresh from this newest position, not resume a stale
 		// index from before the send.
 		resetJumpNav();
-		appendNode(renderMessageNode(userMsg));
 
 		// Auto-title from the first user message.
 		if (state.title === "New chat" || !state.title) {
@@ -1391,7 +1405,16 @@ function onEvent(event: Record<string, unknown>): void {
 					delete state.extensionStatusLabels[e.statusKey];
 				}
 				refreshStatus();
-				if (e.statusKey === EXTERNAL_RUNNER_STATE_KEY) syncStopButton();
+				if (e.statusKey === EXTERNAL_RUNNER_STATE_KEY) {
+					syncStopButton();
+					if (applyRunnerDefault && !sessionSwitch) {
+						applyRunnerDefault = false;
+						const runner = externalRunner();
+						if (runner?.newChatDefault && !runner.active && state.messages.length === 0) {
+							sendPromptHook(`${runner.selectCommand} ${runner.newChatDefault}`);
+						}
+					}
+				}
 			} else if (e.method === "notify" && typeof e.message === "string") {
 				const notifyType =
 					e.notifyType === "error" ? "error" : e.notifyType === "warning" ? "warning" : "info";
@@ -1610,6 +1633,7 @@ async function boot(): Promise<void> {
 	const requestNewSession = (projectId?: string, preservePrevious = false) => {
 		const relay = viewingRelay();
 		if (relay) endRelayVoice();
+		else applyRunnerDefault = true;
 		chatClient.newSession(projectId, preservePrevious || relay);
 	};
 	const newChatView = (projectId?: string) => {
@@ -2158,6 +2182,7 @@ async function boot(): Promise<void> {
 	// hits "prompt sent before init".
 	const onWsOpen = (s: "connecting" | "open" | "closed" | "stalled") => {
 		if (s !== "open") return;
+		if (!state.sessionId) applyRunnerDefault = true;
 		const modelId = state.currentModelId ?? defaultModel.id;
 		const provider = state.currentProvider ?? defaultModel.provider;
 		const thinkingLevel = state.currentThinking;

@@ -715,6 +715,26 @@ function externalRunnerPickerOptions(): {
 	};
 }
 
+/** Picker rows for the external runner's models (e.g. Claude Code). */
+function runnerModelOptions(): (ModelOption & { note?: string })[] {
+	return externalRunnerPickerOptions().models;
+}
+
+function isRunnerModel(m: ModelOption): boolean {
+	const runner = externalRunner();
+	return !!runner && m.provider === runner.runner;
+}
+
+/**
+ * The default the picker stars: the runner's new-chat model when one is set
+ * (new chats switch to it after starting), otherwise the Pi default.
+ */
+function pickerDefault(): { id: string; provider: string } | null {
+	const runner = externalRunner();
+	if (runner?.newChatDefault) return { id: runner.newChatDefault, provider: runner.runner };
+	return defaultModelForNewChats();
+}
+
 export function openModelPicker(): void {
 	const runner = externalRunnerPickerOptions();
 	if (state.availableModels.length === 0 && runner.models.length === 0) {
@@ -724,7 +744,7 @@ export function openModelPicker(): void {
 	// Pinned models are shortcuts at the top, not replacements for their
 	// entries in the complete, alphabetically sorted provider lists.
 	const groups = new Map<string, (ModelOption & { note?: string })[]>();
-	const pinned = state.availableModels.filter(isPinnedModel);
+	const pinned = [...runner.models, ...state.availableModels].filter(isPinnedModel);
 	if (pinned.length) groups.set("__pinned__", pinned);
 	if (runner.group && runner.models.length) groups.set(runner.group, runner.models);
 	const isActive = (m: ModelOption) =>
@@ -776,7 +796,6 @@ export function openModelPicker(): void {
 
 	for (const [provider, models] of groups) {
 		const isPinnedGroup = provider === "__pinned__";
-		const isClaudeGroup = runner.group !== null && provider === runner.group;
 		const active = models.find(isActive);
 
 		const headerLabel = el(
@@ -804,8 +823,9 @@ export function openModelPicker(): void {
 		// button + a "default" badge; every other row gets an ☆ that,
 		// when clicked, makes THAT model the default (persisted server-side
 		// via updateProject, so every new tab picks it up).
-		const currentDefault = defaultModelForNewChats();
+		const currentDefault = pickerDefault();
 		for (const m of models) {
+			const runnerRow = isRunnerModel(m);
 			const row = el("div", { class: "model-row" });
 			row.dataset.modelId = m.id;
 			row.dataset.modelProvider = m.provider;
@@ -815,11 +835,7 @@ export function openModelPicker(): void {
 				info.setAttribute("aria-current", "true");
 			}
 			const choose = () => {
-				const selected =
-					isClaudeGroup && runner.selectCommand
-						? chatControls?.switchClaudeRoute(`${runner.selectCommand} ${m.id}`)
-						: selectModel(m);
-				if (selected) overlay.remove();
+				if (selectModel(m)) overlay.remove();
 			};
 			info.addEventListener("click", choose);
 			// Preserve clicks in the row's padding without nesting interactive controls.
@@ -844,12 +860,17 @@ export function openModelPicker(): void {
 				);
 			}
 			info.append(main);
-			const subtitle = isClaudeGroup ? m.note : m.id === m.name ? "" : m.id;
+			const subtitle = runnerRow
+				? isPinnedGroup
+					? m.provider
+					: m.note
+				: m.id === m.name
+					? ""
+					: m.id;
 			if (subtitle) info.append(el("span", { class: "model-provider" }, subtitle));
 			row.append(info);
 			rows.append(row);
 			raw.push(row);
-			if (isClaudeGroup) continue;
 
 			// Star button: set / clear the Global default for new chats.
 			// stopPropagation so the row click (which switches the live
@@ -969,6 +990,9 @@ export function openModelPicker(): void {
 export function selectModel(m: ModelOption): boolean {
 	if (!chatControls) return false;
 	const runner = externalRunner();
+	if (runner && m.provider === runner.runner) {
+		return chatControls.switchClaudeRoute(`${runner.selectCommand} ${m.id}`);
+	}
 	if (runner?.active) {
 		return chatControls.switchClaudeRoute(`${runner.exitCommand} ${m.provider}/${m.id}`);
 	}
@@ -991,7 +1015,7 @@ export function openPinnedModelPicker(): void {
 		openModelPicker();
 		return;
 	}
-	const pinned = state.availableModels
+	const pinned = [...runnerModelOptions(), ...state.availableModels]
 		.filter(isPinnedModel)
 		.sort((a, b) => (a.name ?? a.id).localeCompare(b.name ?? b.id));
 	if (pinned.length === 0) {
@@ -1005,7 +1029,7 @@ export function openPinnedModelPicker(): void {
 			text: "Quick-pick models you hearted (♥) in All models.",
 		}),
 	);
-	const currentDefault = defaultModelForNewChats();
+	const currentDefault = pickerDefault();
 	for (const m of pinned) {
 		const row = el("div", { class: "model-row" });
 		row.dataset.modelId = m.id;
@@ -1077,8 +1101,19 @@ export function openPinnedModelPicker(): void {
  * server's authoritative projects rebroadcast lands later and matches.
  */
 function toggleDefaultModel(box: HTMLElement, m: ModelOption): void {
-	const cur = defaultModelForNewChats();
+	const cur = pickerDefault();
 	const clearing = !!cur && cur.id === m.id && cur.provider === m.provider;
+	const runner = externalRunner();
+	if (runner && (isRunnerModel(m) || runner.newChatDefault)) {
+		// The runner extension owns its new-chat default and confirms the change
+		// with a toast and a fresh status; reopen the picker to see it.
+		const pick = isRunnerModel(m) && !clearing ? m.id : "off";
+		services.sendSlashCommand?.(`${runner.defaultCommand} ${pick}`);
+		if (isRunnerModel(m)) {
+			box.closest(".modal-overlay")?.remove();
+			return;
+		}
+	}
 	const global = state.projects.find((p) => p.id === GLOBAL_PROJECT_ID);
 	if (global) {
 		global.defaultModelId = clearing ? null : m.id;
@@ -1094,7 +1129,8 @@ function toggleDefaultModel(box: HTMLElement, m: ModelOption): void {
 	refreshDefaultStars(box);
 	// The footer names the current default — rebuild it too.
 	const footer = box.querySelector(".model-default-footer");
-	if (footer) footer.replaceWith(renderDefaultFooter());
+	// Any runner default was just cleared, so the Pi default is the one to show.
+	if (footer) footer.replaceWith(renderDefaultFooter(defaultModelForNewChats()));
 }
 
 // Keep browser-local pins even if a model is temporarily unavailable.
@@ -1170,10 +1206,11 @@ function refreshDefaultStars(box: HTMLElement): void {
  * "none" if unset). Pure render — rebuilt by toggleDefaultModel so the
  * name tracks the latest pick without a full picker rebuild.
  */
-function renderDefaultFooter(): HTMLElement {
-	const d = defaultModelForNewChats();
+function renderDefaultFooter(d = pickerDefault()): HTMLElement {
 	const label = d
-		? (state.availableModels.find((m) => m.id === d.id && m.provider === d.provider)?.name ?? d.id)
+		? ([...runnerModelOptions(), ...state.availableModels].find(
+				(m) => m.id === d.id && m.provider === d.provider,
+			)?.name ?? d.id)
 		: "none";
 	const footer = el("div", { class: "model-default-footer" });
 	footer.append(
@@ -1200,21 +1237,27 @@ function currentModelThinkingLevels(): ThinkingLevel[] {
 }
 
 export function openThinkPicker(): void {
-	const runner = externalRunner();
-	if (runner?.active) {
+	const runner = externalRunner()?.active ? externalRunner() : null;
+	if (runner && runner.effortLevels.length === 0) {
 		services.sendSlashCommand?.(runner.effortCommand);
 		return;
 	}
-	const levels = currentModelThinkingLevels();
+	// Claude Code (an external runner) gets the same picker; its extension
+	// owns and applies the level.
+	const levels: string[] = runner ? runner.effortLevels : currentModelThinkingLevels();
+	const current = runner ? runner.effort : state.currentThinking;
 	const { overlay, box } = openModal("Thinking level");
 	for (const lvl of levels) {
 		const row = el("div", { class: "model-row" });
 		row.append(el("div", { class: "model-name" }, lvl));
-		if (lvl === state.currentThinking) row.classList.add("active");
+		if (lvl === current) row.classList.add("active");
 		makeKeyboardClickable(row, () => {
-			chatControls?.setThinking(lvl);
-			state.currentThinking = lvl;
-			refreshStatus();
+			if (runner) services.sendSlashCommand?.(`${runner.effortCommand} ${lvl}`);
+			else {
+				chatControls?.setThinking(lvl as ThinkingLevel);
+				state.currentThinking = lvl as ThinkingLevel;
+				refreshStatus();
+			}
 			overlay.remove();
 		});
 		box.append(row);

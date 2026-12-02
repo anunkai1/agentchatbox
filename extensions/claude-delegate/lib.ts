@@ -96,6 +96,9 @@ export interface DelegationStore {
 	/** Last model id seen for a mode, so labels keep the version between runs. */
 	readModel(mode: DelegationMode): string | undefined;
 	writeModel(mode: DelegationMode, modelId: string): void;
+	/** The model new ACB chats start in Claude Code mode with; none until chosen. */
+	readNewChatDefault(): DelegationMode | undefined;
+	writeNewChatDefault(mode: DelegationMode | undefined): void;
 }
 
 export const DEFAULT_MODE_FILE = join(homedir(), ".config", "acb", "claude-delegate");
@@ -111,6 +114,7 @@ export const LEGACY_SESSIONS_FILE = join(
 /** One file per mode, for the same reason. */
 export const DEFAULT_MODELS_DIR = join(homedir(), ".config", "acb", "claude-delegate-models");
 export const DEFAULT_EFFORTS_DIR = join(homedir(), ".config", "acb", "claude-delegate-efforts");
+export const DEFAULT_NEW_CHAT_FILE = join(homedir(), ".config", "acb", "claude-delegate-new-chat");
 
 interface SessionRecord {
 	claudeSessionId: string;
@@ -144,7 +148,21 @@ export class FileDelegationStore implements DelegationStore {
 		private readonly modelsDir = DEFAULT_MODELS_DIR,
 		private readonly legacySessionsPath: string | undefined = LEGACY_SESSIONS_FILE,
 		private readonly effortsDir = DEFAULT_EFFORTS_DIR,
+		private readonly newChatPath = DEFAULT_NEW_CHAT_FILE,
 	) {}
+
+	readNewChatDefault(): DelegationMode | undefined {
+		try {
+			return parseDelegationMode(readFileSync(this.newChatPath, "utf8"));
+		} catch {
+			return undefined;
+		}
+	}
+
+	writeNewChatDefault(mode: DelegationMode | undefined): void {
+		if (mode) writeAtomic(this.newChatPath, `${mode}\n`, 0o644);
+		else rmSync(this.newChatPath, { force: true });
+	}
 
 	readMode(): DelegationMode {
 		try {

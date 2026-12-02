@@ -78,12 +78,13 @@ export type CcControl =
 	| { kind: "status" }
 	| { kind: "ps" }
 	| { kind: "new" }
+	| { kind: "default"; mode: DelegationMode | undefined }
 	| { kind: "stop"; all: boolean };
 
 /**
  * Recognise the controls: `/cc on [model]`, `/cc off`, `/cc status`,
- * `/cc ps`, `/cc new` and `/cc stop [all]`. Anything longer is an ordinary
- * task ("on Monday, book…").
+ * `/cc ps`, `/cc new`, `/cc default <model|off>` and `/cc stop [all]`.
+ * Anything longer is an ordinary task ("on Monday, book…").
  */
 export function parseCcControl(raw: string): CcControl | undefined {
 	const words = raw.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -94,6 +95,11 @@ export function parseCcControl(raw: string): CcControl | undefined {
 	if (words[0] === "stop" && words.length === 1) return { kind: "stop", all: false };
 	if (words[0] === "stop" && words.length === 2 && words[1] === "all") {
 		return { kind: "stop", all: true };
+	}
+	if (words[0] === "default" && words.length === 2) {
+		if (words[1] === "off") return { kind: "default", mode: undefined };
+		const mode = parseDelegationMode(words[1]);
+		return mode ? { kind: "default", mode } : undefined;
 	}
 	if (words[0] !== "on" || words.length > 2) return undefined;
 	if (words.length === 1) return { kind: "on" };
@@ -738,6 +744,8 @@ export function registerClaudeDelegate(
 			activeLabel: sticky ? statusText(sticky) : null,
 			defaultLabel: statusText(store.readMode()),
 			effort: sticky ? store.readEffort(sticky) : null,
+			effortLevels: [...EFFORT_LEVELS],
+			newChatDefault: store.readNewChatDefault() ?? null,
 			progress: currentProgress,
 			models: DELEGATION_MODES.map((id) => ({
 				id,
@@ -748,6 +756,7 @@ export function registerClaudeDelegate(
 			exitCommand: "/cc off",
 			effortCommand: "/claude effort",
 			stopCommand: "/cc stop",
+			defaultCommand: "/cc default",
 		};
 		ctx.ui.setStatus(EXTERNAL_RUNNER_STATE_KEY, JSON.stringify(payload));
 	};
@@ -1013,7 +1022,7 @@ export function registerClaudeDelegate(
 	};
 
 	pi.registerCommand("cc", {
-		description: `send a task straight to headless Claude Code: /cc [${modelModes}] <task>; /cc on|off keeps this chat on Claude Code; /cc stop [all] cancels; /cc ps lists runs; /cc new starts a fresh conversation`,
+		description: `send a task straight to headless Claude Code: /cc [${modelModes}] <task>; /cc on|off keeps this chat on Claude Code; /cc stop [all] cancels; /cc ps lists runs; /cc new starts a fresh conversation; /cc default <model|off> sets the model new chats start on`,
 		handler: async (rawArgs, ctx) => {
 			// A picker selection can return to Pi and change models in one command.
 			// Keep Claude Code selected if Pi rejects the requested model, including
@@ -1069,6 +1078,17 @@ export function registerClaudeDelegate(
 				sticky = undefined;
 				restoreStatus(ctx);
 				ctx.ui.notify("Claude Code mode off — this chat is back on pi.", "info");
+				return;
+			}
+			if (control?.kind === "default") {
+				store.writeNewChatDefault(control.mode);
+				restoreStatus(ctx);
+				ctx.ui.notify(
+					control.mode
+						? `New chats now start in Claude Code (${statusText(control.mode)}).`
+						: "New chats start on their Pi model again.",
+					"info",
+				);
 				return;
 			}
 			if (control?.kind === "on") {
@@ -1149,9 +1169,14 @@ export function registerClaudeDelegate(
 		description: `configure Claude Code defaults (${modelModes}) or set thinking with /claude effort`,
 		handler: async (rawArgs, ctx) => {
 			const command = rawArgs.trim().toLowerCase();
-			if (command === "effort") {
+			if (command === "effort" || command.startsWith("effort ")) {
 				const mode = sticky ?? store.readMode();
-				const effort = await chooseEffort(mode, ctx);
+				const named = command.slice("effort".length).trim();
+				const effort = named ? parseEffort(named) : await chooseEffort(mode, ctx);
+				if (named && !effort) {
+					ctx.ui.notify(`Usage: /claude effort [${EFFORT_LEVELS.join("|")}]`, "warning");
+					return;
+				}
 				if (effort) {
 					store.writeEffort(mode, effort);
 					restoreStatus(ctx);

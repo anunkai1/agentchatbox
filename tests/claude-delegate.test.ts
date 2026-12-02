@@ -359,6 +359,7 @@ function harness(
 	const sessions: Record<string, string> = {};
 	const pins: Record<string, string> = {};
 	const efforts: Record<string, string> = {};
+	let newChatDefault: string | undefined;
 	const store = {
 		readMode: () => current as never,
 		writeMode: (next: string) => {
@@ -380,6 +381,10 @@ function harness(
 		readEffort: (forMode: string) => efforts[forMode] ?? "high",
 		writeEffort: (forMode: string, level: string) => {
 			efforts[forMode] = level;
+		},
+		readNewChatDefault: () => newChatDefault as never,
+		writeNewChatDefault: (next: string | undefined) => {
+			newChatDefault = next;
 		},
 	};
 	const handlers: Record<string, CommandHandler> = {};
@@ -616,6 +621,9 @@ describe("claude-delegate sticky mode", () => {
 		expect(parseCcControl("off the top of your head")).toBeUndefined();
 		expect(parseCcControl("on off")).toBeUndefined();
 		expect(parseCcControl("on 1")).toBeUndefined();
+		expect(parseCcControl("default opus")).toEqual({ kind: "default", mode: "opus" });
+		expect(parseCcControl("default off")).toEqual({ kind: "default", mode: undefined });
+		expect(parseCcControl("default to the safest option")).toBeUndefined();
 	});
 
 	it("restores the last sticky entry", () => {
@@ -678,6 +686,7 @@ describe("claude-delegate sticky mode", () => {
 			activeLabel: null,
 			defaultLabel: "Sonnet · high",
 			effort: null,
+			newChatDefault: null,
 			progress: null,
 			models: [
 				{ id: "fable", label: "Fable · high", note: "May use paid usage credits on some plans" },
@@ -688,6 +697,8 @@ describe("claude-delegate sticky mode", () => {
 			selectCommand: "/cc on",
 			exitCommand: "/cc off",
 			effortCommand: "/claude effort",
+			effortLevels: ["low", "medium", "high", "xhigh", "max"],
+			defaultCommand: "/cc default",
 			stopCommand: "/cc stop",
 		});
 		await h.cc("on haiku", h.uiCtx);
@@ -705,6 +716,26 @@ describe("claude-delegate sticky mode", () => {
 		expect(h.appendEntry).toHaveBeenLastCalledWith(STICKY_ENTRY_TYPE, { mode: "off" });
 		expect(latestRunnerState(h.ui.setStatus)?.active).toBeNull();
 		expect(h.input("back on Pi")).toEqual({ action: "continue" });
+	});
+
+	it("sets the effort named after /claude effort without a dialog", async () => {
+		const h = harness("sonnet", {}, ok);
+		h.sessionStart();
+		await h.cc("on opus", h.uiCtx);
+		await h.command("effort max", h.uiCtx);
+		expect(latestRunnerState(h.ui.setStatus)?.effort).toBe("max");
+		await h.command("effort loud", h.uiCtx);
+		expect(h.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("Usage"), "warning");
+	});
+
+	it("remembers which Claude Code model new chats start on", async () => {
+		const h = harness("sonnet", {}, ok);
+		h.sessionStart();
+		await h.cc("default opus", h.uiCtx);
+		expect(latestRunnerState(h.ui.setStatus)?.newChatDefault).toBe("opus");
+		expect(latestRunnerState(h.ui.setStatus)?.active).toBeNull(); // This chat is unchanged.
+		await h.cc("default off", h.uiCtx);
+		expect(latestRunnerState(h.ui.setStatus)?.newChatDefault).toBeNull();
 	});
 
 	it("uses the current Fable alias and edits its effort without changing the /cc default", async () => {

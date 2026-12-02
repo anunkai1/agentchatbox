@@ -3496,6 +3496,8 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 							selectCommand: "/cc on",
 							exitCommand: "/cc off",
 							effortCommand: "/claude effort",
+							effortLevels: ["low", "medium", "high", "xhigh", "max"],
+							defaultCommand: "/cc default",
 							stopCommand: "/cc stop",
 						}),
 					);
@@ -3513,7 +3515,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 						publishChoices();
 					} else if (message.type === "prompt") {
 						requests.push(message.text);
-						if (message.text === "/claude effort") return;
+						if (message.text.startsWith("/claude effort")) return;
 						completeSwitch = (ok) => {
 							if (ok) {
 								active = message.text.startsWith("/cc on ") ? message.text.slice(7) : null;
@@ -3552,7 +3554,11 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			const settings = page.getByRole("dialog", { name: "Settings" });
 			expect(await settings.getByText("Claude Code defaults", { exact: true }).count()).toBe(0);
 			await settings.getByRole("button", { name: /^Thinking high/ }).click();
-			await expect.poll(() => requests.at(-1)).toBe("/claude effort");
+			// Claude Code uses the same Thinking picker; its extension applies the level.
+			const thinking = page.getByRole("dialog", { name: "Thinking level" });
+			expect(await thinking.locator(".model-row.active").innerText()).toBe("high");
+			await thinking.getByText("max", { exact: true }).click();
+			await expect.poll(() => requests.at(-1)).toBe("/claude effort max");
 			requests.pop();
 			await input.fill("Keep this draft");
 			await page.locator("#status-bar [data-status-model]").click();
@@ -3575,6 +3581,114 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await expect.poll(() => header.innerText()).toBe("Model 1");
 			await expect.poll(() => input.isEnabled()).toBe(true);
 			expect(await input.inputValue()).toBe("Keep this draft");
+		} finally {
+			await page.close();
+		}
+	});
+
+	it("pins and defaults Claude Code models, and shows a Claude Code prompt once", async () => {
+		const { page } = await openPage("/");
+		try {
+			const requests: string[] = [];
+			let active: string | null = null;
+			await page.routeWebSocket(/\/api\/chat$/, (ws) => {
+				const send = (frame: object) => ws.send(JSON.stringify(frame));
+				const publish = () =>
+					send({
+						type: "event",
+						event: {
+							type: "extension_ui_request",
+							method: "setStatus",
+							statusKey: "external-runner",
+							statusText: JSON.stringify({
+								runner: "Claude Code",
+								active,
+								activeLabel: active ? "Opus 5.5 · high" : null,
+								defaultLabel: "Sonnet · high",
+								effort: active ? "high" : null,
+								newChatDefault: "opus",
+								progress: null,
+								models: [
+									{ id: "opus", label: "Opus 5.5 · high" },
+									{ id: "sonnet", label: "Sonnet · high" },
+								],
+								selectCommand: "/cc on",
+								exitCommand: "/cc off",
+								effortCommand: "/claude effort",
+								effortLevels: ["low", "medium", "high", "xhigh", "max"],
+								defaultCommand: "/cc default",
+								stopCommand: "/cc stop",
+							}),
+						},
+					});
+				ws.onMessage((raw) => {
+					const message = JSON.parse(String(raw));
+					if (message.type === "init") {
+						send({
+							type: "ready",
+							sessionId: "runner-default-001",
+							provider: "zai",
+							modelId: "glm-5.2",
+							thinkingLevel: "off",
+						});
+						publish();
+					} else if (message.type === "prompt") {
+						requests.push(message.text);
+						if (message.text.startsWith("/cc on ")) {
+							active = message.text.slice(7);
+							publish();
+						} else if (!message.text.startsWith("/")) {
+							// claude-delegate echoes the prompt before pi confirms it.
+							send({
+								type: "event",
+								event: {
+									type: "message_start",
+									message: {
+										role: "custom",
+										customType: "claude-prompt",
+										content: message.text,
+										details: { target: "Claude Code" },
+									},
+								},
+							});
+						}
+						if (message.requestId) {
+							send({
+								type: "sendResult",
+								requestId: message.requestId,
+								accepted: true,
+								disposition: "handled",
+							});
+						}
+					}
+				});
+			});
+			await page.reload();
+			const header = page.locator("#model-picker");
+			// A brand-new chat switches to the Claude Code new-chat default once.
+			await expect.poll(() => requests).toEqual(["/cc on opus"]);
+			await expect.poll(() => header.innerText()).toBe("Claude Code · Opus 5.5 · high");
+			await page.locator("#input").fill("hello claude");
+			await page.locator("#input").press("Enter");
+			await expect.poll(() => requests.at(-1)).toBe("hello claude");
+			await expect.poll(() => page.locator(".row-user").count()).toBe(1);
+			expect(await page.locator(".row-user").innerText()).toContain("Claude Code");
+			await header.click();
+			const picker = page.getByRole("dialog", { name: "Choose model" });
+			const opusRow = picker.locator('.model-row[data-model-id="opus"]').first();
+			expect(await opusRow.locator(".model-default-btn").innerText()).toBe("★");
+			await picker.locator('.model-row[data-model-id="sonnet"] .model-default-btn').first().click();
+			await expect.poll(() => requests.at(-1)).toBe("/cc default sonnet");
+			await header.click();
+			await page
+				.getByRole("dialog", { name: "Choose model" })
+				.locator('.model-row[data-model-id="sonnet"] .model-pin-btn')
+				.first()
+				.click();
+			const pinned = page
+				.getByRole("dialog", { name: "Choose model" })
+				.getByRole("button", { name: "Pinned models", exact: true });
+			expect(await pinned.count()).toBe(1);
 		} finally {
 			await page.close();
 		}

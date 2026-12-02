@@ -21,6 +21,8 @@ describe("Shed lifecycle projection", () => {
 			selectCommand: "/cc on",
 			exitCommand: "/cc off",
 			effortCommand: "/claude effort",
+			effortLevels: ["low", "medium", "high", "xhigh", "max"],
+			defaultCommand: "/cc default",
 			stopCommand: "/cc stop",
 		});
 		const entries = new Map([
