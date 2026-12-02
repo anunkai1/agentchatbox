@@ -152,7 +152,7 @@ describe("formatQuota", () => {
 		]);
 
 		expect(lines).toEqual([
-			"**📊 /gemini-usage** — Antigravity (Google AI Pro)",
+			"**📊 /usage-gemini** — Antigravity (Google AI Pro)",
 			"_Gemini Models_",
 			"Weekly Limit Remaining: 90% left · resets 21/11 10:14 AEST (in 5d 20h)",
 			"Five Hour Limit Remaining: 91% left · resets 15/11 16:18 AEST (in 2h 59m)",
@@ -171,7 +171,7 @@ describe("formatQuota", () => {
 		]);
 
 		expect(lines).toEqual([
-			"**📊 /gemini-usage** — Antigravity (Google AI Pro)",
+			"**📊 /usage-gemini** — Antigravity (Google AI Pro)",
 			"_Gemini Models_",
 			"Weekly Limit Remaining: 90% left · resets 21/11 10:14 AEST (in 5d 20h)",
 			"Five Hour Limit Remaining: 91% left · resets 15/11 16:18 AEST (in 2h 59m)",

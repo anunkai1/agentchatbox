@@ -14,17 +14,13 @@
  *    identical request with the next key. Pi only ever sees the successful
  *    response, so a drained key costs nothing visible and no lost turn.
  *
- * `/venice-balance` (alias `/venice-usage`) reports live balances of every key;
  * `/venice-keys` reports the pool's own state (who is active, who is refused,
- * until when).
+ * until when). The live balances are `/usage-venice`, registered with the other
+ * allowance commands by plan-usage (see usage.ts here).
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { fetchBalance, formatBalance, markActive, readVeniceKeys } from "./keys.js";
 import { formatPoolStatus, installVeniceFetch, KeyPool } from "./pool.js";
-
-const NO_KEYS =
-	"no Venice keys found: pi's `venice` credential is missing from " +
-	"`~/.secrets/llm/pi-auth.json` and `~/.secrets/llm/venice-keys/` is empty.";
+import { NO_KEYS } from "./usage.js";
 
 export default function registerVeniceKeyPool(pi: ExtensionAPI): void {
 	const pool = new KeyPool();
@@ -37,42 +33,6 @@ export default function registerVeniceKeyPool(pi: ExtensionAPI): void {
 
 	const note = (content: string) =>
 		pi.sendMessage({ customType: "note", content, display: true }, { triggerTurn: false });
-
-	/** `/venice-balance` and its `/venice-usage` alias share one handler. */
-	const showBalances = (command: string) => async () => {
-		const keys = readVeniceKeys();
-		if (keys.length === 0) {
-			note(`**💰 /${command}** — ${NO_KEYS}`);
-			return;
-		}
-		const active = pool.candidates()[0]?.label;
-		const lines = await Promise.all(
-			keys.map(async (key) => {
-				const label = markActive(key.label, key.label === active);
-				try {
-					return formatBalance(label, await fetchBalance(key.key));
-				} catch (error) {
-					return { text: `${label}: ${(error as Error).message}`, ok: false };
-				}
-			}),
-		);
-		const tail = lines.every((line) => line.ok)
-			? ""
-			: "\n\n_At least one key cannot serve requests._";
-		note(`**💰 /${command}**\n\n${lines.map((line) => `- ${line.text}`).join("\n")}${tail}`);
-	};
-
-	pi.registerCommand("venice-balance", {
-		description: "Show live Venice balance for every pooled key",
-		handler: showBalances("venice-balance"),
-	});
-
-	// Same report under the allowance-command naming used by /gpt-usage and
-	// /gemini-usage, so the three providers are found the same way.
-	pi.registerCommand("venice-usage", {
-		description: "Alias of /venice-balance: Venice allowance for every pooled key",
-		handler: showBalances("venice-usage"),
-	});
 
 	pi.registerCommand("venice-keys", {
 		description: "Show which Venice key the pool is using and why",

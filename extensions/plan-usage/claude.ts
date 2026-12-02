@@ -86,7 +86,7 @@ export function formatClaudeUsage(
 	now = Date.now() / 1000,
 ): string[] {
 	const label = plan ? plan.replace(/^./, (c) => c.toUpperCase()) : "unknown plan";
-	const lines = [`**📊 /claude-usage** — Claude ${label}`];
+	const lines = [`**📊 /usage-claude** — Claude ${label}`];
 	const windows: [string, ClaudeWindow | null | undefined][] = [
 		["5-hour window", report.five_hour],
 		["Weekly window", report.seven_day],

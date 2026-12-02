@@ -327,8 +327,8 @@ export function formatQuota(
 	blocks = activeBlocks(now),
 ): string[] {
 	const header = summary.tierName
-		? `**📊 /gemini-usage** — Antigravity (${summary.tierName})`
-		: "**📊 /gemini-usage** — Antigravity (Gemini)";
+		? `**📊 /usage-gemini** — Antigravity (${summary.tierName})`
+		: "**📊 /usage-gemini** — Antigravity (Gemini)";
 	const lines = [header];
 	const active = blocks.filter((b) => b.resetsAt > now);
 	const matched = new Set<QuotaBlock>();

@@ -107,7 +107,7 @@ describe("cleanAntigravityArtifacts", () => {
 		};
 		setAgeDays(activeInfo, 12); // old mtime, but active symlink target -> keep!
 		setAgeDays(oldInfo, 3);
-		setAgeDays(recentWarn, 7); // inside 8d /gemini-usage window -> keep!
+		setAgeDays(recentWarn, 7); // inside 8d /usage-gemini window -> keep!
 		setAgeDays(oldWarn, 10);
 		setAgeDays(oldError, 3);
 

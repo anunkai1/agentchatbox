@@ -16,7 +16,7 @@ describe("formatClaudeUsage", () => {
 			"pro",
 			now,
 		);
-		expect(lines[0]).toBe("**📊 /claude-usage** — Claude Pro");
+		expect(lines[0]).toBe("**📊 /usage-claude** — Claude Pro");
 		expect(lines[1]).toBe("5-hour window: 85% used ⚠️ · resets 02/12 12:00 AEST (in 2h 0m)");
 		expect(lines[2]).toContain("Weekly window: 3% used · resets 07/12 14:00 AEST");
 		expect(lines).toHaveLength(3);

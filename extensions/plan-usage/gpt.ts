@@ -162,7 +162,7 @@ export function formatUsage(report: UsageReport, now = Date.now() / 1000): strin
 	const plan = report.plan_type
 		? report.plan_type.replace(/^./, (c) => c.toUpperCase())
 		: "unknown plan";
-	const lines = [`**📊 /gpt-usage** — ChatGPT ${plan}`];
+	const lines = [`**📊 /usage-gpt** — ChatGPT ${plan}`];
 	const limits = report.rate_limit;
 	const primary = limits?.primary_window;
 	const secondary = limits?.secondary_window;
