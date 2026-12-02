@@ -8,6 +8,7 @@
  */
 import { readFileSync } from "node:fs";
 import { readModelThinking } from "../../src/server/model-thinking.ts";
+import { THINKING_LEVELS, type ThinkingLevel } from "../../src/shared/thinking.ts";
 import { DELEGATION_MODES, parseDelegationMode } from "../claude-delegate/lib.ts";
 import {
 	AcbSessions,
@@ -26,14 +27,15 @@ import {
 
 const CLI = `node ${DELEGATE_CLI_PATH}`;
 const CLAUDE_MODES = DELEGATION_MODES.join("|");
+const THINKING_LIST = THINKING_LEVELS.join("|");
 
 const HELP = `Delegate work to worker chats (ordinary ACB chats that report back here).
 
-  ${CLI} start --title "<short title>" --cwd <folder> [--model ${CLAUDE_MODES}|<provider/model>] < brief
+  ${CLI} start --title "<short title>" --cwd <folder> [--model ${CLAUDE_MODES}|<provider/model>] [--thinking ${THINKING_LIST}] < brief
   ${CLI} message <worker id> < message
   ${CLI} status [words]
 
-start: workers run in Claude Code in /cc chats, or use ACB's default model unless --model names another.
+start: workers run in Claude Code in /cc chats, or use ACB's default model unless --model names another. --thinking sets a Pi worker's thinking level (Claude Code workers use their saved per-model effort).
 --${cwdGuidance()}
 After starting, give the owner the link and end your turn: a one-line summary with a link back to the worker arrives here when it finishes.
 
@@ -61,6 +63,11 @@ function option(args: string[], name: string): string | undefined {
 	return at >= 0 ? args[at + 1] : undefined;
 }
 
+function parseThinking(raw: string): ThinkingLevel | undefined {
+	const value = raw.trim().toLowerCase();
+	return THINKING_LEVELS.find((level) => level === value);
+}
+
 async function main(args: string[]): Promise<string> {
 	const acb = new AcbSessions();
 	switch (args[0]) {
@@ -77,20 +84,34 @@ async function main(args: string[]): Promise<string> {
 			) {
 				throw new Error(`--model must be ${CLAUDE_MODES} or provider/model (no default fallback)`);
 			}
+			const thinkingArg = option(args, "--thinking");
+			const thinking = thinkingArg ? parseThinking(thinkingArg) : undefined;
+			if (args.includes("--thinking") && !thinking) {
+				throw new Error(`--thinking must be one of: ${THINKING_LIST}`);
+			}
 			const parentModel = chatModel();
 			const claude = model ? requestedClaude : process.env.ACB_CLAUDE_MODE || undefined;
+			if (claude && thinking) {
+				throw new Error(
+					"--thinking only applies to Pi models (provider/model); Claude Code workers use their saved per-model effort",
+				);
+			}
 			const [provider, ...rest] = (model && !claude ? model : "").split("/");
 			const modelId = rest.join("/");
-			const workerModel =
-				provider && modelId
-					? {
-							provider,
-							modelId,
-							thinkingLevel: readModelThinking(provider, modelId) ?? parentModel.thinkingLevel,
-						}
-					: claude
-						? parentModel
-						: ((await acb.defaultModel()) ?? parentModel);
+			let workerModel: ModelChoice;
+			if (provider && modelId) {
+				workerModel = {
+					provider,
+					modelId,
+					thinkingLevel:
+						thinking ?? readModelThinking(provider, modelId) ?? parentModel.thinkingLevel,
+				};
+			} else if (claude) {
+				workerModel = parentModel;
+			} else {
+				const base = (await acb.defaultModel()) ?? parentModel;
+				workerModel = thinking ? { ...base, thinkingLevel: thinking } : base;
+			}
 			const record = await startWorker(acb, {
 				title,
 				task,

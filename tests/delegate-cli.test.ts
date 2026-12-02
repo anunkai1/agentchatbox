@@ -112,6 +112,7 @@ describe("delegate CLI (Claude Code's way to delegate)", () => {
 		const help = await run(["help"], "");
 		expect(help.code, help.stderr).toBe(0);
 		expect(help.stdout).toContain(`node ${CLI} start --title`);
+		expect(help.stdout).toContain("--thinking");
 		const out = await run(["message", "nope"], "x");
 		expect(out.code).not.toBe(0);
 		expect(out.stderr).toContain("no worker with id nope");
@@ -143,5 +144,86 @@ describe("delegate CLI (Claude Code's way to delegate)", () => {
 			modelId: "gemini-4-hydrogen",
 			thinkingLevel: "high",
 		});
+	});
+
+	it("sets thinkingLevel on Pi workers with --thinking", async () => {
+		requests.length = 0;
+		const explicit = await run(
+			[
+				"start",
+				"--title",
+				"Pi worker with thinking",
+				"--cwd",
+				tmpdir(),
+				"--model",
+				"openai/gpt-6.2-sol",
+				"--thinking",
+				"XHIGH",
+			],
+			"The brief",
+			{ ACB_CHAT_THINKING: "low" },
+		);
+		expect(explicit.code, explicit.stderr).toBe(0);
+		expect(requests[0].body).toMatchObject({
+			provider: "openai",
+			modelId: "gpt-6.2-sol",
+			thinkingLevel: "xhigh",
+		});
+
+		requests.length = 0;
+		const fallback = await run(
+			["start", "--title", "Default Pi with thinking", "--cwd", tmpdir(), "--thinking", "low"],
+			"The brief",
+			{ ACB_CLAUDE_MODE: "" },
+		);
+		expect(fallback.code, fallback.stderr).toBe(0);
+		expect(requests[0].body).toMatchObject({
+			provider: "antigravity-acp",
+			modelId: "gemini-4-hydrogen",
+			thinkingLevel: "low",
+		});
+	});
+
+	it("rejects invalid --thinking values and --thinking on Claude Code workers", async () => {
+		for (const suffix of [[], ["ultra"], ["--other"]]) {
+			requests.length = 0;
+			const out = await run(
+				[
+					"start",
+					"--title",
+					"Bad thinking",
+					"--cwd",
+					tmpdir(),
+					"--model",
+					"openai/gpt-6.2-sol",
+					"--thinking",
+					...suffix,
+				],
+				"The brief",
+			);
+			expect(out.code).not.toBe(0);
+			expect(out.stderr).toContain("--thinking must be one of:");
+			expect(requests).toHaveLength(0);
+		}
+
+		for (const modelArgs of [[], ["--model", "sonnet"]]) {
+			requests.length = 0;
+			const out = await run(
+				[
+					"start",
+					"--title",
+					"Claude thinking",
+					"--cwd",
+					tmpdir(),
+					...modelArgs,
+					"--thinking",
+					"low",
+				],
+				"The brief",
+			);
+			expect(out.code).not.toBe(0);
+			expect(out.stderr).toContain("--thinking only applies to Pi models");
+			expect(requests).toHaveLength(0);
+		}
 	});
 });
