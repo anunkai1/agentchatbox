@@ -6,10 +6,10 @@
  * request with the next key keeps the chat moving; a refused request never
  * produced tokens, so the replay costs nothing.
  *
- * A refused key is held until the next 10:00 Brisbane reset (Venice's daily
- * DIEM allowance), so the primary is preferred by default and returns on its
- * own each morning. 429 keeps only the provider's Retry-After.
+ * Only 402 is held until the next 10:00 Brisbane reset (daily DIEM allowance).
+ * Auth refusals cool down briefly; 429 honours the provider's Retry-After.
  */
+import { createHash } from "node:crypto";
 import {
 	closeSync,
 	mkdirSync,
@@ -23,10 +23,8 @@ import {
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
-	AUTH_FILE,
 	defaultAuthFile,
 	defaultKeyDir,
-	KEY_DIR,
 	PRIMARY_LABEL,
 	readVeniceKeys,
 	type VeniceKey,
@@ -42,7 +40,18 @@ export const VENICE_HOST = "api.venice.ai";
 export const SOLO_HEADER = "x-acb-venice-solo";
 /** Statuses that mean "this key cannot serve this request" rather than "bad request". */
 export const FAILOVER_STATUS = new Set([401, 402, 403, 429]);
-const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 60_000;
+const DEFAULT_COOLDOWN_MS = 60_000;
+
+// In-process fetch contract with pi-venice-video. An empty marker on /queue is
+// filled with the successful key's SHA-256. /retrieve and /complete pass that
+// fingerprint back, selecting that exact key (not its mutable filename).
+// The wrapper advertises support with the same symbol; no marker is sent to Venice.
+const AFFINITY = Symbol.for("acb.veniceKeyPool.affinity.v1");
+type AffinityInit = RequestInit & { [AFFINITY]?: { keyId?: string } };
+
+function keyId(key: string): string {
+	return createHash("sha256").update(key).digest("hex");
+}
 
 export interface KeyFailure {
 	/** ISO time after which the key may be tried again. */
@@ -66,22 +75,21 @@ export function nextEpochStart(now: Date): Date {
 	return new Date(start);
 }
 
-/** How long a refusal lasts: until the allowance resets, or the rate-limit window. */
+/** Only a balance refusal lasts until the allowance resets. */
 export function failureUntil(
 	status: number,
 	retryAfterSeconds: number | undefined,
 	now: Date,
 ): Date {
-	if (status === 429) {
-		const seconds =
-			retryAfterSeconds !== undefined &&
-			Number.isFinite(retryAfterSeconds) &&
-			retryAfterSeconds >= 0
-				? retryAfterSeconds
-				: DEFAULT_RATE_LIMIT_COOLDOWN_MS / 1000;
-		return new Date(now.getTime() + seconds * 1000);
-	}
-	return nextEpochStart(now);
+	if (status === 402) return nextEpochStart(now);
+	const delay =
+		status === 429 &&
+		retryAfterSeconds !== undefined &&
+		Number.isFinite(retryAfterSeconds) &&
+		retryAfterSeconds >= 0
+			? retryAfterSeconds * 1000
+			: DEFAULT_COOLDOWN_MS;
+	return new Date(now.getTime() + delay);
 }
 
 export function isRefused(state: PoolState, label: string, now: Date): boolean {
@@ -191,52 +199,6 @@ export class KeyPool {
 	}
 }
 
-interface Normalised {
-	url: string;
-	method: string;
-	headers: Headers;
-	/** Only text bodies are replayed; anything else stays a single attempt. */
-	body?: string;
-	replayable: boolean;
-	signal?: AbortSignal;
-}
-
-async function normalise(input: RequestInfo | URL, init?: RequestInit): Promise<Normalised> {
-	if (input instanceof Request) {
-		const headers = new Headers(input.headers);
-		if (init?.headers) {
-			for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
-		}
-		const method = (init?.method ?? input.method).toUpperCase();
-		let body: string | undefined;
-		let replayable = true;
-		if (init?.body !== undefined) {
-			replayable = typeof init.body === "string";
-			body = replayable ? (init.body as string) : undefined;
-		} else if (input.body && !input.bodyUsed) {
-			body = await input.text();
-		}
-		return {
-			url: input.url,
-			method,
-			headers,
-			body,
-			replayable,
-			signal: init?.signal ?? input.signal ?? undefined,
-		};
-	}
-	const body = init?.body;
-	const replayable = body === undefined || typeof body === "string";
-	return {
-		url: typeof input === "string" ? input : input.toString(),
-		method: (init?.method ?? "GET").toUpperCase(),
-		headers: new Headers(init?.headers),
-		body: replayable && typeof body === "string" ? body : undefined,
-		replayable,
-		signal: init?.signal ?? undefined,
-	};
-}
-
 function isVenice(url: string): boolean {
 	try {
 		return new URL(url).hostname === VENICE_HOST;
@@ -261,46 +223,81 @@ export function createVeniceFetch(
 	inner: typeof fetch,
 	now: () => Date = () => new Date(),
 ): typeof fetch {
-	return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-		if (!isVenice(input instanceof Request ? input.url : String(input))) return inner(input, init);
-		const request = await normalise(input, init);
-		// Balance probes name their own key and must not be rewritten.
-		const solo = request.headers.has(SOLO_HEADER);
-		if (solo) request.headers.delete(SOLO_HEADER);
-		// Non-replayable bodies get one original attempt, not a reconstruction
-		// that would discard the body and the remaining RequestInit options.
-		if (!request.replayable) return inner(input, init);
-		const candidates = solo ? [] : pool.candidates(now());
-
-		const send = (headers: Headers) =>
-			inner(request.url, {
-				method: request.method,
-				headers,
-				body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
-				signal: request.signal,
-			});
-		if (candidates.length === 0) return send(request.headers);
-
-		let response: Response | undefined;
-		for (const candidate of candidates) {
-			const headers = new Headers(request.headers);
-			headers.set("authorization", `Bearer ${candidate.key}`);
-			response = await send(headers);
-			if (!FAILOVER_STATUS.has(response.status)) {
-				if (response.ok) pool.markSuccess(candidate.label);
-				return response;
-			}
-			pool.markFailure(candidate.label, response.status, retryAfterSeconds(response.headers));
-			// Drain the refused body so the socket is freed before the replay.
+	const wrapped: typeof fetch = async (input, init?: AffinityInit) => {
+		const request = input instanceof Request ? input : undefined;
+		const url = request?.url ?? String(input);
+		if (!isVenice(url)) return inner(input, init);
+		const { [AFFINITY]: affinity, ...options } = init ?? {};
+		const original = affinity ? options : init;
+		const headers = new Headers(init?.headers ?? request?.headers);
+		if (affinity?.keyId) {
+			// Honour the pin regardless of cooldown. If the caller already holds
+			// that key, it still works even when the pool directory is unreadable.
+			const bearer = headers.get("authorization")?.match(/^Bearer (.+)$/i)?.[1];
+			if (bearer && keyId(bearer) === affinity.keyId) return inner(input, original);
+			let pinned: VeniceKey | undefined;
 			try {
-				await response.body?.cancel();
+				pinned = pool.keys().find((candidate) => keyId(candidate.key) === affinity.keyId);
 			} catch {
-				// Already closed.
+				// Unlike stateless requests, a pin must never fall back to another key.
 			}
+			if (!pinned) {
+				return Response.json(
+					{
+						error:
+							"The Venice key that queued this video is unavailable. Restore that credential to collect the job.",
+					},
+					{ status: 409 },
+				);
+			}
+			headers.set("authorization", `Bearer ${pinned.key}`);
+			return inner(input, { ...original, headers });
 		}
-		// Every key refused: hand pi the last refusal so the error names a real key.
-		return response as Response;
+		// Balance and signed-URL requests must retain their own authorisation.
+		if (headers.has(SOLO_HEADER)) {
+			headers.delete(SOLO_HEADER);
+			return inner(input, { ...original, headers });
+		}
+		// Non-text bodies supplied in RequestInit stay a single original attempt.
+		if ((init?.body !== undefined && typeof init.body !== "string") || request?.bodyUsed) {
+			return inner(input, original);
+		}
+
+		let candidates: VeniceKey[];
+		try {
+			candidates = pool.candidates(now());
+		} catch {
+			return inner(input, original);
+		}
+		if (candidates.length === 0) return inner(input, original);
+		const method = (init?.method ?? request?.method ?? "GET").toUpperCase();
+		const body =
+			typeof init?.body === "string" ? init.body : request?.body ? await request.text() : undefined;
+		for (const [index, candidate] of candidates.entries()) {
+			headers.set("authorization", `Bearer ${candidate.key}`);
+			const response = await inner(url, {
+				...original,
+				method,
+				headers: new Headers(headers),
+				body: method === "GET" || method === "HEAD" ? undefined : body,
+				signal: init?.signal ?? request?.signal,
+			});
+			const refused = FAILOVER_STATUS.has(response.status);
+			if (response.ok && affinity) affinity.keyId = keyId(candidate.key);
+			try {
+				if (refused)
+					pool.markFailure(candidate.label, response.status, retryAfterSeconds(response.headers));
+				else if (response.ok) pool.markSuccess(candidate.label);
+			} catch {
+				// Pool bookkeeping must not hide a usable response (or a paid queue ID).
+			}
+			if (!refused || index === candidates.length - 1) return response;
+			// Release the refused response before replay; preserve the final body.
+			await response.body?.cancel().catch(() => {});
+		}
+		throw new Error("Venice key pool had no candidate to try");
 	};
+	return Object.assign(wrapped, { [AFFINITY]: true });
 }
 
 const PATCHED = Symbol.for("acb.veniceKeyPool.fetch");

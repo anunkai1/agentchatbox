@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+	chmodSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -21,6 +29,21 @@ function sandbox() {
 }
 
 describe("key discovery", () => {
+	it("skips directories and unreadable slots without losing working keys", () => {
+		const box = sandbox();
+		mkdirSync(join(box.keyDir, "bad-directory"));
+		symlinkSync(join(box.dir, "no-such-key"), join(box.keyDir, "bad-link"));
+		if (process.getuid && process.getuid() !== 0) {
+			const file = join(box.keyDir, "denied");
+			writeFileSync(file, "unreadable-fake-key");
+			chmodSync(file, 0);
+		}
+		expect(readVeniceKeys(box.authFile, box.keyDir).map((key) => key.label)).toEqual([
+			"venice",
+			"key2",
+		]);
+	});
+
 	it("puts pi's credential first and extra slots after it", () => {
 		const box = sandbox();
 		writeFileSync(join(box.keyDir, "key3"), "third-key");
@@ -83,6 +106,11 @@ describe("refusal window", () => {
 		expect(nextEpochStart(new Date("2026-11-08T23:59:00Z")).toISOString()).toBe(
 			"2026-11-09T00:00:00.000Z",
 		);
+	});
+
+	it.each([401, 403])("holds a %i only for a short cooldown", (status) => {
+		const now = new Date("2026-11-09T04:30:00Z");
+		expect(failureUntil(status, undefined, now).toISOString()).toBe("2026-11-09T04:31:00.000Z");
 	});
 
 	it("honours Retry-After on a 429", () => {
@@ -233,6 +261,77 @@ describe("request failover", () => {
 		},
 	);
 
+	it("passes the original Request and options through when enumeration fails", async () => {
+		const box = sandbox();
+		const pool = new KeyPool({ ...box, keyDir: box.authFile });
+		const request = new Request(url, {
+			method: "POST",
+			body: "original",
+			headers: { authorization: "Bearer caller-key" },
+		});
+		const init = { cache: "no-store" } as const;
+		const inner = vi.fn(async (input: Request, options?: RequestInit) => {
+			expect(input).toBe(request);
+			expect(options).toBe(init);
+			expect(input.headers.get("authorization")).toBe("Bearer caller-key");
+			expect(await input.text()).toBe("original");
+			return ok();
+		});
+		await expect(
+			createVeniceFetch(pool, inner as unknown as typeof fetch)(request, init),
+		).resolves.toMatchObject({ status: 200 });
+		expect(inner).toHaveBeenCalledTimes(1);
+	});
+
+	it("pins a paid job to the exact key after failover, including across new wrappers", async () => {
+		const affinity = Symbol.for("acb.veniceKeyPool.affinity.v1");
+		const box = sandbox();
+		const pool = new KeyPool(box);
+		const seen: Array<string | null> = [];
+		const inner: typeof fetch = async (_input, init) => {
+			expect(Object.getOwnPropertySymbols(init ?? {})).not.toContain(affinity);
+			const auth = new Headers(init?.headers).get("authorization");
+			seen.push(auth);
+			return new Response("{}", { status: seen.length === 1 ? 429 : 200 });
+		};
+		const request: RequestInit = {
+			method: "POST",
+			body: "{}",
+			headers: { authorization: "Bearer primary-key" },
+		};
+		const queued: { keyId?: string } = {};
+		const api = "https://api.venice.ai/api/v1/video";
+		const enqueue = { ...request, [affinity]: queued };
+		expect((await createVeniceFetch(pool, inner)(`${api}/queue`, enqueue)).ok).toBe(true);
+		expect(queued.keyId).toBe(createHash("sha256").update("backup-key").digest("hex"));
+
+		// The primary is eligible again and the original backup filename now has a different key.
+		pool.markSuccess("venice");
+		writeFileSync(join(box.keyDir, "key2"), "replacement-key");
+		writeFileSync(join(box.keyDir, "renamed"), "backup-key");
+		const restartedFetch = createVeniceFetch(new KeyPool(box), inner);
+		const pinned = { ...request, [affinity]: { keyId: queued.keyId } };
+		await restartedFetch(`${api}/retrieve`, pinned);
+		await restartedFetch(`${api}/complete`, pinned);
+		expect(seen).toEqual([
+			"Bearer primary-key",
+			"Bearer backup-key",
+			"Bearer backup-key",
+			"Bearer backup-key",
+		]);
+
+		const denied = vi.fn(async () => new Response("denied", { status: 403 }));
+		const deniedRes = await createVeniceFetch(new KeyPool(box), denied)(`${api}/retrieve`, pinned);
+		expect(deniedRes.status).toBe(403);
+		expect(denied).toHaveBeenCalledTimes(1);
+
+		writeFileSync(join(box.keyDir, "renamed"), "replaced-again");
+		const missing = await restartedFetch(`${api}/retrieve`, pinned);
+		expect(missing.ok).toBe(false);
+		expect(await missing.text()).toContain("key that queued this video");
+		expect(seen).toHaveLength(4);
+	});
+
 	it("returns the refusal when every key is out", async () => {
 		const box = sandbox();
 		const pool = new KeyPool(box);
@@ -242,6 +341,7 @@ describe("request failover", () => {
 			body: "{}",
 		});
 		expect(response.status).toBe(402);
+		expect(await response.text()).toBe("{}");
 		expect(inner).toHaveBeenCalledTimes(2);
 	});
 });

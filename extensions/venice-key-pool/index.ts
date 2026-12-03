@@ -5,14 +5,11 @@
  * key swap. Two parts:
  *
  *  - `KeyPool` (pool.ts) remembers, in one small file shared by every pi
- *    process, which key Venice refused and until when. A refusal is held until
- *    the next 10:00 Brisbane reset, because that is when Venice's daily DIEM
- *    allowance is topped up again — the primary key is therefore preferred by
- *    default and returns by itself each morning.
- *  - a fetch wrapper (installed below) swaps the Authorization header on
- *    `api.venice.ai` requests and, when Venice answers 401/402/429, replays the
- *    identical request with the next key. Pi only ever sees the successful
- *    response, so a drained key costs nothing visible and no lost turn.
+ *    process, which key Venice refused and until when. Only 402 waits for the
+ *    next 10:00 Brisbane DIEM reset; 401/403 and 429 cool down briefly.
+ *  - a fetch wrapper swaps the Authorization header on `api.venice.ai` and
+ *    tries the next key on 401/402/403/429. Pinned video requests instead use
+ *    the exact key that queued the job and never fail over.
  *
  * `/venice-keys` reports the pool's own state (who is active, who is refused,
  * until when). The live balances are `/usage-venice`, registered with the other

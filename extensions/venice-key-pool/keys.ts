@@ -7,7 +7,7 @@
  * per-currency balances and the next epoch reset. Keys are only ever sent as an
  * Authorization header — never printed, never passed as argv.
  */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { type Dirent, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -55,11 +55,23 @@ export function readVeniceKeys(
 	} catch {
 		// Missing or unreadable auth.json: just report the extra slots.
 	}
-	if (existsSync(keyDir)) {
-		for (const name of readdirSync(keyDir).sort()) {
-			if (name.startsWith(".")) continue;
+	let entries: Dirent[];
+	try {
+		entries = readdirSync(keyDir, { withFileTypes: true });
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === "ENOENT") return keys;
+		throw err;
+	}
+	for (const name of entries
+		.filter((entry) => entry.isFile())
+		.map((entry) => entry.name)
+		.sort()) {
+		if (name.startsWith(".")) continue;
+		try {
 			const key = readFileSync(join(keyDir, name), "utf8").trim();
 			if (key.length > 0) keys.push({ label: name, key });
+		} catch {
+			// An unreadable or concurrently removed slot must not disable the rest.
 		}
 	}
 	return keys;
