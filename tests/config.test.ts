@@ -113,3 +113,42 @@ describe("getServerApiKey — auth.json is the single source of truth", () => {
 		expect(getServerApiKey("deepseek")).toBeUndefined();
 	});
 });
+
+describe("proxyToken configuration", () => {
+	const originalNodeEnv = process.env.NODE_ENV;
+	const originalVitest = process.env.VITEST;
+	afterEach(() => {
+		delete process.env.AGENTCHATBOX_PROXY_TOKEN_FILE;
+		delete process.env.AGENTCHATBOX_PROXY_TOKEN;
+		delete process.env.AGENTCHATBOX_REQUIRE_PROXY_AUTH;
+		if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+		else process.env.NODE_ENV = originalNodeEnv;
+		if (originalVitest === undefined) delete process.env.VITEST;
+		else process.env.VITEST = originalVitest;
+	});
+
+	it("loads a valid token from AGENTCHATBOX_PROXY_TOKEN_FILE", async () => {
+		const tokenFile = join(authDir, "proxy-token");
+		const token = "f".repeat(64);
+		writeFileSync(tokenFile, `${token}\n`);
+		process.env.AGENTCHATBOX_PROXY_TOKEN_FILE = tokenFile;
+		vi.resetModules();
+		const { config } = await import("../src/server/config.js");
+		expect(config.proxyToken).toBe(token);
+	});
+
+	it("fails closed in production when no proxy token is configured", async () => {
+		process.env.NODE_ENV = "production";
+		delete process.env.VITEST;
+		vi.resetModules();
+		await expect(import("../src/server/config.js")).rejects.toThrow(
+			/AGENTCHATBOX_PROXY_TOKEN_FILE or AGENTCHATBOX_PROXY_TOKEN is required in production/,
+		);
+	});
+
+	it("rejects short proxy tokens", async () => {
+		process.env.AGENTCHATBOX_PROXY_TOKEN = "too-short";
+		vi.resetModules();
+		await expect(import("../src/server/config.js")).rejects.toThrow(/at least 32/);
+	});
+});

@@ -57,7 +57,7 @@ import {
 } from "./projects.js";
 import { resolvePromptImages } from "./prompt-images.js";
 import { ProtocolError, parseClientMessage } from "./protocol-validation.js";
-import { isAllowedWsOrigin } from "./security.js";
+import { isAllowedWsOrigin, isAuthenticatedRequest } from "./security.js";
 import {
 	deletePiSession,
 	findSessionCwd,
@@ -119,7 +119,16 @@ export function mountChatWs(server: HttpServer): void {
 		path: "/api/chat",
 		maxPayload: config.wsMaxPayloadBytes,
 		perMessageDeflate: false,
-		verifyClient: (info: { origin: string }) => isAllowedWsOrigin(info.origin),
+		verifyClient: (
+			info: { origin: string; req: IncomingMessage },
+			done: (result: boolean, code?: number, message?: string) => void,
+		) => {
+			if (!isAllowedWsOrigin(info.origin) || !isAuthenticatedRequest(info.req)) {
+				done(false, 403, "Forbidden");
+				return;
+			}
+			done(true);
+		},
 	});
 	chatWss = wss;
 	// pi owns session naming. Whenever it reports a normal

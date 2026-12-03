@@ -32,7 +32,7 @@ import { log } from "./logger.js";
 import { modelsCache } from "./models-cache.js";
 import { projectRoot } from "./paths.js";
 import { listProjects, readProjectInstructions } from "./projects.js";
-import { securityHeaders } from "./security.js";
+import { requireLocalAccess, securityHeaders } from "./security.js";
 import {
 	findPiSessionFile,
 	findSessionCwd,
@@ -58,6 +58,7 @@ uploadStore.recoverAbandonedUploads();
 const app = express();
 app.disable("x-powered-by");
 app.use(securityHeaders);
+app.use(requireLocalAccess);
 // Deliberately no CORS middleware: every browser API is same-origin. Omitting
 // ACAO is the fail-closed policy for credentialed cross-origin requests.
 app.use(express.json({ limit: "2mb", strict: true }));

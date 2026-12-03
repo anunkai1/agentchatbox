@@ -4,16 +4,27 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import express from "express";
 import { afterEach, describe, expect, it } from "vitest";
+import { WebSocket } from "ws";
+import { mountChatWs, shutdownChatWs } from "../src/server/chat.js";
 import { config } from "../src/server/config.js";
-import { isAllowedWsOrigin, securityHeaders } from "../src/server/security.js";
+import { createInternalSessionsRouter } from "../src/server/internal-sessions.js";
+import {
+	isAllowedWsOrigin,
+	PROXY_TOKEN_HEADER,
+	requireLocalAccess,
+	securityHeaders,
+} from "../src/server/security.js";
 import { createUploadsServingRouter, safeInlineMime } from "../src/server/uploads-serving.js";
 
 const originalUploadsDir = config.uploadsDir;
+const originalProxyToken = config.proxyToken;
 let server: Server | null = null;
 const tempDirs: string[] = [];
 
 afterEach(async () => {
 	config.uploadsDir = originalUploadsDir;
+	config.proxyToken = originalProxyToken;
+	shutdownChatWs();
 	if (server) {
 		await new Promise<void>((resolve) => server!.close(() => resolve()));
 		server = null;
@@ -45,6 +56,90 @@ describe("HTTP and upload security", () => {
 		expect(allowed).toBeTruthy();
 		expect(isAllowedWsOrigin(allowed)).toBe(true);
 		expect(isAllowedWsOrigin("https://example.com")).toBe(false);
+	});
+
+	it("blocks unauthenticated loopback HTTP and WebSocket requests when proxyToken is set", async () => {
+		const testToken = "a".repeat(64);
+		config.proxyToken = testToken;
+
+		const app = express();
+		app.use(requireLocalAccess);
+		app.use("/api/internal", createInternalSessionsRouter());
+		app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
+		app.post("/api/health", (_req, res) => res.json({ status: "should-not-run" }));
+		app.get("/api/agent-status", (_req, res) => res.json({ sessions: [] }));
+		app.get("/api/file", (_req, res) => res.json({ secret: "nope" }));
+		app.get("/api/projects", (_req, res) => res.json({ projects: [] }));
+		app.get("/", (_req, res) => res.send("index"));
+
+		server = createServer(app);
+		mountChatWs(server);
+		await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+		const address = server.address();
+		if (!address || typeof address === "string") throw new Error("missing test address");
+		const base = `http://127.0.0.1:${address.port}`;
+
+		// Read-only health and status stay reachable without credentials.
+		expect((await fetch(`${base}/api/health`)).status).toBe(200);
+		expect((await fetch(`${base}/api/health`, { method: "HEAD" })).status).toBe(200);
+		expect((await fetch(`${base}/api/agent-status`)).status).toBe(200);
+
+		// Sensitive and non-GET loopback requests fail closed without credentials.
+		expect((await fetch(`${base}/api/health`, { method: "POST" })).status).toBe(403);
+		expect((await fetch(`${base}/api/file`)).status).toBe(403);
+		expect((await fetch(`${base}/api/projects`)).status).toBe(403);
+		expect((await fetch(`${base}/`)).status).toBe(403);
+		expect(
+			(await fetch(`${base}/api/file`, { headers: { [PROXY_TOKEN_HEADER]: "wrong" } })).status,
+		).toBe(403);
+
+		// Proxy token unlocks browser routes, but never /api/internal/*.
+		expect(
+			(await fetch(`${base}/api/file`, { headers: { [PROXY_TOKEN_HEADER]: testToken } })).status,
+		).toBe(200);
+		expect(
+			(await fetch(`${base}/`, { headers: { [PROXY_TOKEN_HEADER]: testToken } })).status,
+		).toBe(200);
+		expect(
+			(
+				await fetch(`${base}/api/internal/sessions`, {
+					headers: { [PROXY_TOKEN_HEADER]: testToken },
+				})
+			).status,
+		).toBe(404);
+
+		// Internal per-boot bearer unlocks same-user tooling and /api/internal/*.
+		const internalAuth = { authorization: `Bearer ${config.internalToken}` };
+		expect((await fetch(`${base}/api/projects`, { headers: internalAuth })).status).toBe(200);
+		expect((await fetch(`${base}/api/internal/sessions`, { headers: internalAuth })).status).toBe(
+			200,
+		);
+
+		// WebSocket upgrade with forged allowed Origin but no proxy token is rejected with 403.
+		const allowedOrigin = [...config.allowedOrigins][0];
+		const rejectedStatus = await new Promise<number>((resolve, reject) => {
+			const ws = new WebSocket(`ws://127.0.0.1:${address.port}/api/chat`, {
+				headers: { origin: allowedOrigin },
+			});
+			ws.once("unexpected-response", (_req, res) => resolve(res.statusCode ?? 0));
+			ws.once("open", () => {
+				ws.close();
+				reject(new Error("unauthenticated WebSocket upgrade unexpectedly succeeded"));
+			});
+		});
+		expect(rejectedStatus).toBe(403);
+
+		// WebSocket upgrade with both allowed Origin and valid proxy token succeeds.
+		await new Promise<void>((resolve, reject) => {
+			const ws = new WebSocket(`ws://127.0.0.1:${address.port}/api/chat`, {
+				headers: { origin: allowedOrigin, [PROXY_TOKEN_HEADER]: testToken },
+			});
+			ws.once("open", () => {
+				ws.close();
+				resolve();
+			});
+			ws.once("error", reject);
+		});
 	});
 
 	it("inlines only magic-matching raster images and (sandboxed) SVG", () => {

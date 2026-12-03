@@ -15,7 +15,6 @@
  * (pi-process.ts). Requests without it get a 404, whichever way they arrive.
  */
 
-import { timingSafeEqual } from "node:crypto";
 import { statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { type NextFunction, type Request, type Response, Router } from "express";
@@ -27,6 +26,7 @@ import { config } from "./config.js";
 import { readModelThinking } from "./model-thinking.js";
 import { GLOBAL_PROJECT_ID, getProject, listProjects } from "./projects.js";
 import { PromptReceipts } from "./prompt-receipts.js";
+import { hasValidInternalBearer } from "./security.js";
 import { findSessionCwd } from "./session-list.js";
 import { deliverError, isWorking, registry } from "./session-registry.js";
 
@@ -37,10 +37,7 @@ class BadRequest extends Error {}
 class SessionNotFound extends Error {}
 
 function requireToken(req: Request, res: Response, next: NextFunction): void {
-	const header = req.get("authorization") ?? "";
-	const given = Buffer.from(header.startsWith("Bearer ") ? header.slice(7) : "");
-	const expected = Buffer.from(config.internalToken);
-	if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+	if (!hasValidInternalBearer(req.get("authorization"))) {
 		res.status(404).end();
 		return;
 	}

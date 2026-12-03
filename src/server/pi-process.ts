@@ -181,12 +181,15 @@ export class PiProcess extends EventEmitter {
 		// the venice-image extension has no other way to learn it.
 		// The selected auth.json value is intentionally not added here. The
 		// inherited environment remains necessary for tool extensions.
+		const inheritedEnv = { ...process.env };
+		delete inheritedEnv.AGENTCHATBOX_PROXY_TOKEN;
+		delete inheritedEnv.AGENTCHATBOX_PROXY_TOKEN_FILE;
 		const child = spawn(opts.bin, args, {
 			cwd: opts.cwd,
 			stdio: ["pipe", "pipe", "pipe"],
 			detached: process.platform !== "win32",
 			env: {
-				...process.env,
+				...inheritedEnv,
 				// Close idle agy_acp_server.par children promptly (~300 MB RSS each)
 				// while preserving session bindings in sessions.json for transparent
 				// loadSession resume on the next prompt.

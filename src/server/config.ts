@@ -26,6 +26,8 @@ export interface ServerConfig {
 	host: string;
 	/** Per-boot secret for /api/internal, handed only to this server's pi children. */
 	internalToken: string;
+	/** Shared secret authenticating the reverse-proxy loopback hop (required in production). */
+	proxyToken: string | undefined;
 	/** Non-secret process incarnation used by external lifecycle clients. */
 	bootId: string;
 	/** Folder for uploaded files. Created on boot. */
@@ -166,10 +168,36 @@ if (maxUploadStorageBytes < maxUploadBytes) {
 	throw new Error("AGENTCHATBOX_MAX_UPLOAD_STORAGE_BYTES must be at least MAX_UPLOAD_BYTES");
 }
 
+function loadProxyToken(): string | undefined {
+	const filePath = process.env.AGENTCHATBOX_PROXY_TOKEN_FILE?.trim();
+	const inline = process.env.AGENTCHATBOX_PROXY_TOKEN?.trim();
+	const requireAuth = booleanEnv(
+		"AGENTCHATBOX_REQUIRE_PROXY_AUTH",
+		process.env.NODE_ENV === "production" && !process.env.VITEST,
+	);
+	let token: string | undefined;
+	if (filePath) {
+		token = readFileSync(filePath, "utf8").trim();
+	} else if (inline) {
+		token = inline;
+	} else if (requireAuth) {
+		throw new Error(
+			"AGENTCHATBOX_PROXY_TOKEN_FILE or AGENTCHATBOX_PROXY_TOKEN is required in production",
+		);
+	} else {
+		return undefined;
+	}
+	if (token.length < 32 || /\s/.test(token)) {
+		throw new Error("proxy token must be at least 32 non-whitespace characters");
+	}
+	return token;
+}
+
 export const config: ServerConfig = {
 	port: positiveInt("PORT", 3000, 65_535),
 	host: process.env.HOST ?? "127.0.0.1",
 	internalToken: randomBytes(32).toString("hex"),
+	proxyToken: loadProxyToken(),
 	bootId: randomUUID(),
 	uploadsDir: process.env.UPLOADS_DIR
 		? resolve(process.env.UPLOADS_DIR)
