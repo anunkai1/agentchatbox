@@ -742,7 +742,8 @@ export function registerClaudeDelegate(
 		const payload: ExternalRunnerState = {
 			runner: "Claude Code",
 			active: sticky ?? null,
-			activeLabel: sticky ? statusText(sticky) : null,
+			// Effort has its own "think" chip, so the model chip omits it.
+			activeLabel: sticky ? delegationLabel(sticky, store.readModel(sticky)) : null,
 			defaultLabel: statusText(store.readMode()),
 			effort: sticky ? store.readEffort(sticky) : null,
 			effortLevels: [...EFFORT_LEVELS],

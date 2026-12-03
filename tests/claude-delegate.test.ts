@@ -676,7 +676,7 @@ describe("claude-delegate sticky mode", () => {
 		expect(latestRunnerState(h.ui.setStatus)).toMatchObject({
 			defaultLabel: "Sonnet · high",
 			active: "opus",
-			activeLabel: "Opus 5.5 · high",
+			activeLabel: "Opus 5.5",
 		});
 
 		expect(h.input("check my inbox")).toEqual({ action: "handled" });
@@ -932,7 +932,7 @@ describe("claude-delegate sticky mode", () => {
 		await h.cc("on", h.uiCtx);
 		await h.command("opus", h.uiCtx);
 		expect(h.appendEntry).toHaveBeenLastCalledWith(STICKY_ENTRY_TYPE, { mode: "opus" });
-		expect(latestRunnerState(h.ui.setStatus)?.activeLabel).toBe("Opus · high");
+		expect(latestRunnerState(h.ui.setStatus)?.activeLabel).toBe("Opus");
 		h.input("hello");
 		await h.whenIdle();
 		expect(seen[0][seen[0].indexOf("--model") + 1]).toBe("opus");
@@ -1275,7 +1275,7 @@ describe("stopping runs", () => {
 		expect(note.content).toBe("⏹ Stopped.");
 		// The progress label is cleared once the run is gone.
 		expect(latestRunnerState(h.ui.setStatus)).toMatchObject({
-			activeLabel: "Opus 5.5 · high",
+			activeLabel: "Opus 5.5",
 			progress: null,
 		});
 	});
