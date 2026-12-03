@@ -1,4 +1,9 @@
-import { MIRROR_PROVIDER, NOTE_SOURCE, PROMPT_MESSAGE_TYPE } from "./lib.js";
+import {
+	type ClaudeHistoryCursor,
+	MIRROR_PROVIDER,
+	NOTE_SOURCE,
+	PROMPT_MESSAGE_TYPE,
+} from "./lib.js";
 
 /**
  * Moving a chat between pi and Claude Code. The two are separate
@@ -23,6 +28,7 @@ interface Block {
 
 /** The parts of a pi session entry this module reads. */
 export interface EntryLike {
+	id?: string;
 	type?: string;
 	message?: {
 		role?: string;
@@ -123,13 +129,23 @@ function assistantLines(label: string, content: unknown): string[] {
 /**
  * What Claude Code has not seen of this chat, as text for the front of its
  * next prompt. A resumed Claude conversation already holds everything up to
- * its last turn, so only pi's messages since then are sent; a fresh one gets
- * the whole chat, its own earlier turns included. Returns undefined when
- * there is nothing to add.
+ * its last acknowledged turn, so only pi's messages since then are sent; a
+ * fresh one gets the whole chat, its own earlier turns included. Returns
+ * undefined when there is nothing to add.
  */
 export function buildCatchUp(
 	entries: readonly EntryLike[],
-	options: { fresh: boolean; sessionFile?: string; limit?: number },
+	options: {
+		fresh: boolean;
+		sessionFile?: string;
+		limit?: number;
+		/**
+		 * Explicit acknowledged history position for this Claude session.
+		 * `undefined` preserves legacy last-Claude-entry scanning for pre-cursor
+		 * records; `null` means the Claude session has no acknowledged turn yet.
+		 */
+		cursor?: ClaudeHistoryCursor | null;
+	},
 ): string | undefined {
 	const all = entries.map((entry) => entry.message ?? {});
 	const claudeIds = claudeToolIds(all);
@@ -147,13 +163,23 @@ export function buildCatchUp(
 		return message.role === "toolResult" && claudeIds.has(message.toolCallId ?? "");
 	};
 
+	const explicitCursor = !options.fresh && options.cursor !== undefined;
 	let start = 0;
 	if (!options.fresh) {
-		for (let i = entries.length - 1; i >= 0; i -= 1) {
-			if (isClaude(entries[i], i)) {
-				start = i + 1;
-				break;
+		if (options.cursor === undefined) {
+			for (let i = entries.length - 1; i >= 0; i -= 1) {
+				if (isClaude(entries[i], i)) {
+					start = i + 1;
+					break;
+				}
 			}
+		} else if (options.cursor === null) {
+			start = 0;
+		} else if (options.cursor.entryId) {
+			const idx = entries.findIndex((entry) => entry.id === options.cursor!.entryId);
+			start = idx >= 0 ? idx + 1 : 0;
+		} else {
+			start = Math.min(Math.max(0, options.cursor.entryCount), entries.length);
 		}
 	}
 
@@ -162,6 +188,10 @@ export function buildCatchUp(
 		const entry = entries[i];
 		const message = entry.message;
 		const claude = isClaude(entry, i);
+		// On a resumed run with an explicit cursor, any Claude entries after the
+		// cursor are unacknowledged failed/stopped attempts. Never replay them as
+		// background instructions.
+		if (explicitCursor && claude) continue;
 		const lines: string[] = [];
 		if (entry.type === "compaction" || entry.type === "branch_summary") {
 			if (entry.summary)

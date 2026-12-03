@@ -253,6 +253,23 @@ describe("claude-delegate store", () => {
 		expect(store.readClaudeSession("chat-1")).toBeUndefined();
 	});
 
+	it("persists acknowledged cursor per Claude session and resets it on new or cleared sessions", () => {
+		const { store } = tmpStore();
+		store.writeClaudeSession("chat-1", "s-1");
+		expect(store.readClaudeCursor("chat-1")).toBeNull();
+		store.writeClaudeCursor("chat-1", "s-1", { entryId: "e-5", entryCount: 5 });
+		expect(store.readClaudeCursor("chat-1")).toEqual({ entryId: "e-5", entryCount: 5 });
+		// Re-writing the same session id (e.g. model pin update) keeps the cursor.
+		store.writeClaudeSession("chat-1", "s-1", { mode: "sonnet", model: "claude-sonnet-4-6" });
+		expect(store.readClaudeCursor("chat-1")).toEqual({ entryId: "e-5", entryCount: 5 });
+		// Switching to a new Claude session id resets the cursor to unacknowledged (null).
+		store.writeClaudeSession("chat-1", "s-2");
+		expect(store.readClaudeCursor("chat-1")).toBeNull();
+		// Clearing the session removes the cursor completely.
+		store.clearClaudeSession("chat-1");
+		expect(store.readClaudeCursor("chat-1")).toBeUndefined();
+	});
+
 	it("remembers the resolved model per mode", () => {
 		const { store } = tmpStore();
 		expect(store.readModel("opus")).toBeUndefined();
@@ -1612,6 +1629,150 @@ describe("chat history across pi and Claude Code", () => {
 		await h.cc("go", h.uiCtx);
 		const note = h.sendMessage.mock.calls.map((c) => c[0]).find((m) => m.customType === "note");
 		expect(note.details).toEqual({ source: "claude-delegate" });
+	});
+
+	it("preserves prior pi context across an undelivered Claude failure and never replays the failed task", async () => {
+		const { store } = tmpStore();
+		const sessionDir = mkdtempSync(join(tmpdir(), "acb-a1-"));
+		const manager = SessionManager.create(sessionDir, sessionDir);
+		const prompts: string[] = [];
+		let call = 0;
+		const handlers: Record<string, CommandHandler> = {};
+		const pi = {
+			events: new EventEmitter(),
+			registerCommand(name: string, options: { handler: CommandHandler }) {
+				handlers[name] = options.handler;
+			},
+			on() {},
+			sendMessage(msg: { customType: string; content: string; display: boolean; details?: unknown }) {
+				manager.appendCustomMessageEntry(msg.customType, msg.content, msg.display, msg.details);
+			},
+			appendEntry(customType: string, data: unknown) {
+				manager.appendCustomEntry(customType, data);
+			},
+		};
+		const runsDir = mkdtempSync(join(tmpdir(), "acb-a1-runs-"));
+		const delegate = registerClaudeDelegate(
+			pi as never,
+			store,
+			"/tmp/claude-delegate-workspace",
+			(async (_args, options) => {
+				call += 1;
+				prompts.push((options as { prompt?: string }).prompt ?? "");
+				if (call === 1) {
+					return { resultText: "Initial setup done", isError: false, claudeSessionId: "cc-sess-1" };
+				}
+				if (call === 2) {
+					// Undelivered spawn failure before Claude reads stdin.
+					throw new Error("Failed to start claude: spawn ENOENT");
+				}
+				if (call === 3) {
+					// Stopped / cancelled before completing a turn.
+					return { isError: false, cancelled: true, claudeSessionId: "cc-sess-1" };
+				}
+				return { resultText: "Deployed on 4000", isError: false, claudeSessionId: "cc-sess-1" };
+			}) as typeof runClaudeTask,
+			new RunRegistry(runsDir, () => true),
+		);
+		const ctx = {
+			ui: { notify: vi.fn(), select: vi.fn(), setStatus: vi.fn() },
+			sessionManager: manager,
+		};
+
+		// Turn 1: acknowledged Claude turn.
+		await handlers.cc("set up server", ctx);
+		await delegate.whenIdle();
+
+		// Owner talks to pi and changes a critical requirement.
+		manager.appendMessage({
+			role: "user",
+			content: [{ type: "text", text: "Actually use port 4000, not 3000" }],
+			timestamp: 1,
+		} as never);
+		manager.appendMessage({
+			role: "assistant",
+			content: [{ type: "text", text: "Understood, port 4000." }],
+			api: "venice",
+			provider: "venice",
+			model: "m",
+			usage: {},
+			stopReason: "stop",
+			timestamp: 2,
+		} as never);
+
+		// Turn 2: fails before stdin delivery (writes claude-prompt + error mirror to transcript).
+		await handlers.cc("deploy broken attempt", ctx);
+		await delegate.whenIdle();
+
+		// Turn 3: cancelled before acknowledgement.
+		await handlers.cc("deploy cancelled attempt", ctx);
+		await delegate.whenIdle();
+
+		// Turn 4: resumes cc-sess-1; MUST still receive the unseen pi correction
+		// and MUST NOT auto-replay the failed or cancelled tasks.
+		await handlers.cc("try deploying now", ctx);
+		await delegate.whenIdle();
+
+		expect(prompts[3]).toContain("Actually use port 4000, not 3000");
+		expect(prompts[3]).toContain("Understood, port 4000.");
+		expect(prompts[3]).not.toContain("deploy broken attempt");
+		expect(prompts[3]).not.toContain("deploy cancelled attempt");
+		expect(prompts[3]).toContain("Task: try deploying now");
+	});
+
+	it("keeps initial pi context when the first Claude session emits init then fails before replying", async () => {
+		const { store } = tmpStore();
+		const sessionDir = mkdtempSync(join(tmpdir(), "acb-a1-first-"));
+		const manager = SessionManager.create(sessionDir, sessionDir);
+		manager.appendMessage({
+			role: "user",
+			content: [{ type: "text", text: "Use Melbourne timezone" }],
+			timestamp: 1,
+		} as never);
+		const prompts: string[] = [];
+		let call = 0;
+		const handlers: Record<string, CommandHandler> = {};
+		const pi = {
+			events: new EventEmitter(),
+			registerCommand(name: string, options: { handler: CommandHandler }) {
+				handlers[name] = options.handler;
+			},
+			on() {},
+			sendMessage(msg: { customType: string; content: string; display: boolean; details?: unknown }) {
+				manager.appendCustomMessageEntry(msg.customType, msg.content, msg.display, msg.details);
+			},
+			appendEntry(customType: string, data: unknown) {
+				manager.appendCustomEntry(customType, data);
+			},
+		};
+		const runsDir = mkdtempSync(join(tmpdir(), "acb-a1-first-runs-"));
+		const delegate = registerClaudeDelegate(
+			pi as never,
+			store,
+			"/tmp/claude-delegate-workspace",
+			(async (_args, options) => {
+				call += 1;
+				prompts.push((options as { prompt?: string }).prompt ?? "");
+				if (call === 1) {
+					return { resultText: "rate limited", isError: true, claudeSessionId: "cc-first-1" };
+				}
+				return { resultText: "Done", isError: false, claudeSessionId: "cc-first-1" };
+			}) as typeof runClaudeTask,
+			new RunRegistry(runsDir, () => true),
+		);
+		const ctx = {
+			ui: { notify: vi.fn(), select: vi.fn(), setStatus: vi.fn() },
+			sessionManager: manager,
+		};
+
+		await handlers.cc("first failed task", ctx);
+		await delegate.whenIdle();
+		await handlers.cc("second task", ctx);
+		await delegate.whenIdle();
+
+		expect(prompts[1]).toContain("Use Melbourne timezone");
+		expect(prompts[1]).not.toContain("first failed task");
+		expect(prompts[1]).toContain("Task: second task");
 	});
 
 	describe("what pi's model reads after a switch back from /cc", () => {

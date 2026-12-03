@@ -12,6 +12,7 @@ import { recordTransportStop } from "../../src/shared/transport-state.js";
 
 import {
 	buildClaudeSpawn,
+	type ClaudeHistoryCursor,
 	capToolResult,
 	DEFAULT_WORKSPACE,
 	DELEGATION_MODES,
@@ -793,9 +794,10 @@ export function registerClaudeDelegate(
 		// count as Claude Code's latest turn. Both forms are built because
 		// whether the run resumes is only known when it starts.
 		const history = chatHistory(ctx);
-		const catchUp = (fresh: boolean) =>
-			buildCatchUp(history.entries, { fresh, sessionFile: history.file });
-		const catchUps = { resumed: catchUp(false), fresh: catchUp(true) };
+		const historyCursor = (entries: readonly EntryLike[]): ClaudeHistoryCursor => {
+			const lastId = entries.length > 0 ? entries[entries.length - 1]?.id : undefined;
+			return { ...(lastId ? { entryId: lastId } : {}), entryCount: entries.length };
+		};
 		pi.sendMessage({
 			customType: PROMPT_MESSAGE_TYPE,
 			content: task,
@@ -823,6 +825,8 @@ export function registerClaudeDelegate(
 			let replies = 0;
 			let pid: number | undefined;
 			let timedOut = false;
+			let observedSessionId: string | undefined = store.readClaudeSession(key);
+			let acknowledgedCursor: ClaudeHistoryCursor | undefined;
 			// What the delegate extension is told when the run ends.
 			const ended: { text?: string; error?: string; cancelled?: boolean } = {};
 			// A hung run must not live forever: past the limit it is stopped.
@@ -866,7 +870,12 @@ export function registerClaudeDelegate(
 				});
 				mirrorReplyToSession(ctx, why, model, trace.takeTrailingThinking());
 			};
-			const reply = (text: string | undefined, model: string | undefined, usage?: RunUsage) => {
+			const reply = (
+				text: string | undefined,
+				model: string | undefined,
+				usage?: RunUsage,
+				sessionId?: string,
+			) => {
 				const resolved = delegationLabel(
 					mode,
 					model ?? store.readModel(mode),
@@ -887,6 +896,11 @@ export function registerClaudeDelegate(
 					details: { source: NOTE_SOURCE },
 				});
 				mirrorReplyToSession(ctx, content, model ?? mode, trace.takeTrailingThinking());
+				acknowledgedCursor = historyCursor(chatHistory(ctx).entries);
+				const sid = sessionId ?? observedSessionId ?? store.readClaudeSession(key);
+				if (sid && store.readClaudeSession(key) === sid) {
+					store.writeClaudeCursor?.(key, sid, acknowledgedCursor);
+				}
 			};
 			live = { key, mode, channel, beat, abort };
 			// The delegate extension turns these into a worker's status and report.
@@ -899,7 +913,12 @@ export function registerClaudeDelegate(
 					mode,
 					sessionKey: key,
 					channel,
-					catchUp: (fresh) => (fresh ? catchUps.fresh : catchUps.resumed),
+					catchUp: (fresh) =>
+						buildCatchUp(history.entries, {
+							fresh,
+							sessionFile: history.file,
+							cursor: fresh ? undefined : store.readClaudeCursor?.(key),
+						}),
 					signal: abort.signal,
 					env: chatEnv(ctx, key, mode, pi.getThinkingLevel?.()),
 					onSpawn: (spawned) => {
@@ -920,6 +939,9 @@ export function registerClaudeDelegate(
 						});
 					},
 					onEvent: (event) => {
+						if (event.kind === "init" && event.claudeSessionId) {
+							observedSessionId = event.claudeSessionId;
+						}
 						trace.handle(event);
 						// A follow-up taken in after a turn ended starts another
 						// turn, so every turn's result gets its own reply.
@@ -939,11 +961,15 @@ export function registerClaudeDelegate(
 							replies += 1;
 							if (event.isError)
 								fail(event.text ?? "Delegated task failed.", trace.reportedModel ?? mode);
-							else reply(event.text, trace.reportedModel, event.usage);
+							else reply(event.text, trace.reportedModel, event.usage, observedSessionId);
 						}
 						beat();
 					},
 				});
+				if (acknowledgedCursor) {
+					const sid = outcome.claudeSessionId ?? observedSessionId ?? store.readClaudeSession(key);
+					if (sid) store.writeClaudeCursor?.(key, sid, acknowledgedCursor);
+				}
 				if (restarted) {
 					ctx.ui.notify(
 						"Claude Code no longer had this chat's earlier conversation, so it started a fresh one.",
@@ -959,7 +985,7 @@ export function registerClaudeDelegate(
 					fail(outcome.resultText ?? "Delegated task failed.", outcome.model ?? mode);
 					return;
 				}
-				reply(outcome.resultText, outcome.model, outcome.usage);
+				reply(outcome.resultText, outcome.model, outcome.usage, outcome.claudeSessionId);
 			} catch (error) {
 				fail(error instanceof Error ? error.message : String(error), mode);
 			} finally {

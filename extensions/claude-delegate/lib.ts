@@ -72,6 +72,13 @@ export function parseDelegationMode(raw: string): DelegationMode | undefined {
 	return DELEGATION_MODES.find((mode) => mode === value);
 }
 
+export interface ClaudeHistoryCursor {
+	/** Pi session branch entry id of the last entry acknowledged by this Claude session. */
+	entryId?: string;
+	/** Fallback entry count when branch entries do not carry ids. */
+	entryCount: number;
+}
+
 export interface DelegationStore {
 	/** The model `/cc` uses when none is named; Sonnet until chosen. */
 	readMode(): DelegationMode;
@@ -85,6 +92,13 @@ export interface DelegationStore {
 	): void;
 	/** Forget a chat's Claude session so its next run starts a fresh conversation. */
 	clearClaudeSession(key: string): void;
+	/**
+	 * Last chat history position acknowledged by this chat's current Claude session.
+	 * `undefined` means a pre-cursor legacy record; `null` means a session exists
+	 * with no acknowledged turn yet.
+	 */
+	readClaudeCursor?(key: string): ClaudeHistoryCursor | null | undefined;
+	writeClaudeCursor?(key: string, claudeSessionId: string, cursor: ClaudeHistoryCursor): void;
 	/**
 	 * The model id a chat's Claude conversation started on, per mode. Resuming
 	 * with it keeps a conversation on one model when an alias moves on.
@@ -120,6 +134,7 @@ interface SessionRecord {
 	claudeSessionId: string;
 	updatedAt: string;
 	models?: Record<string, string>;
+	cursor?: ClaudeHistoryCursor | null;
 }
 
 /**
@@ -210,10 +225,36 @@ export class FileDelegationStore implements DelegationStore {
 		pin?: { mode: DelegationMode; model: string },
 	): void {
 		const previous = this.readRecord(key);
-		// Pins belong to one conversation; a new Claude session starts with none.
-		const models = previous?.claudeSessionId === claudeSessionId ? { ...previous.models } : {};
+		const same = previous?.claudeSessionId === claudeSessionId;
+		// Pins and acknowledged cursor belong to one conversation; a new Claude session starts unacknowledged.
+		const models = same ? { ...previous.models } : {};
 		if (pin?.model) models[pin.mode] = pin.model;
-		const record: SessionRecord = { claudeSessionId, updatedAt: new Date().toISOString(), models };
+		const cursor = same ? previous.cursor : null;
+		const record: SessionRecord = {
+			claudeSessionId,
+			updatedAt: new Date().toISOString(),
+			models,
+			...(cursor !== undefined ? { cursor } : {}),
+		};
+		writeAtomic(this.sessionPath(key), `${JSON.stringify(record, null, "\t")}\n`, 0o600);
+	}
+
+	readClaudeCursor(key: string): ClaudeHistoryCursor | null | undefined {
+		const record = this.readRecord(key);
+		if (!record?.claudeSessionId) return undefined;
+		return record.cursor;
+	}
+
+	writeClaudeCursor(key: string, claudeSessionId: string, cursor: ClaudeHistoryCursor): void {
+		if (!claudeSessionId) return;
+		const previous = this.readRecord(key);
+		const models = previous?.claudeSessionId === claudeSessionId ? { ...previous.models } : {};
+		const record: SessionRecord = {
+			claudeSessionId,
+			updatedAt: new Date().toISOString(),
+			models,
+			cursor,
+		};
 		writeAtomic(this.sessionPath(key), `${JSON.stringify(record, null, "\t")}\n`, 0o600);
 	}
 
