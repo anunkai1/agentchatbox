@@ -185,13 +185,17 @@ export interface SessionSummary {
 	projectId?: string;
 }
 
-/** A replayed prior transcript: the session id plus its `Message` entries,
- *  read back from `pi`'s session JSONL. Typed as the SDK's `Message` union
- *  (user / assistant / toolResult) because that's exactly what `pi` writes
- *  to disk on every `type: "message"` line. */
+/** One-shot RPC UI pulses carrying persisted Pi entry IDs, not status labels. */
+export const ASSISTANT_ENTRY_STATUS_KEY = "assistant-entry";
+export const WORKER_REPORT_ENTRY_STATUS_KEY = "worker-report-entry";
+
+/** Pi's ID on a replayed session entry, added by the transport, not the model. */
+export type TranscriptMessage = Message & { _acbEntryId?: string; _acbInactiveBranch?: boolean };
+
+/** A replayed prior transcript, read back from Pi's session JSONL. */
 export interface TranscriptPayload {
 	sessionId: string;
-	messages: Message[];
+	messages: TranscriptMessage[];
 }
 
 /**

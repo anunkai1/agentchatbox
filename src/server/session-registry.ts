@@ -38,18 +38,21 @@ import { refreshSearchIndex } from "./search/index.js";
 import { randomUUID } from "node:crypto";
 import type { Message } from "@earendil-works/pi-ai";
 import type { WebSocket } from "ws";
+import { extractText } from "../shared/content.js";
 import {
 	EXTERNAL_RUNNER_ACTIVITY_KEY,
 	EXTERNAL_RUNNER_STATE_KEY,
 	MODEL_SYNC_STATUS_KEY,
 	parseExternalRunnerState,
 } from "../shared/external-runner.js";
-import type {
-	ContextUsage,
-	PiCommand,
-	ServerMessage,
-	ThinkingLevel,
-	TranscriptPayload,
+import {
+	ASSISTANT_ENTRY_STATUS_KEY,
+	type ContextUsage,
+	type PiCommand,
+	type ServerMessage,
+	type ThinkingLevel,
+	type TranscriptPayload,
+	WORKER_REPORT_ENTRY_STATUS_KEY,
 } from "../shared/protocol.js";
 import { recordTransportStop } from "../shared/transport-state.js";
 import { config, getServerApiKey } from "./config.js";
@@ -173,7 +176,7 @@ export interface LiveSession {
 		completedAt: number;
 	} | null;
 	idleTimer: ReturnType<typeof setTimeout> | null;
-	currentTurn: unknown[];
+	currentTurn: Record<string, unknown>[];
 	currentTurnBytes: number;
 	/** Browser-safe on-disk replay cached for this live child. Reconnects are
 	 * common on mobile and the JSONL may contain hundreds of megabytes of image
@@ -923,7 +926,9 @@ class SessionRegistry {
 			line.method === "setStatus" &&
 			typeof line.statusKey === "string" &&
 			line.statusKey !== EXTERNAL_RUNNER_ACTIVITY_KEY &&
-			line.statusKey !== MODEL_SYNC_STATUS_KEY
+			line.statusKey !== MODEL_SYNC_STATUS_KEY &&
+			line.statusKey !== ASSISTANT_ENTRY_STATUS_KEY &&
+			line.statusKey !== WORKER_REPORT_ENTRY_STATUS_KEY
 		) {
 			if (typeof line.statusText === "string") session.statusFrames.set(line.statusKey, line);
 			else session.statusFrames.delete(line.statusKey);
@@ -1260,8 +1265,40 @@ class SessionRegistry {
 		// above already delivered it. Replaying a finished turn would
 		// double-render it.
 		if (session.busy) {
-			for (const ev of session.currentTurn) {
-				deliver(ws, { type: "event", event: browserEvent(ev as Record<string, unknown>) });
+			// The busy turn can already have written its user prompts to disk.
+			// RPC user events carry no entry ID; use the exact timestamp and text
+			// Pi also persisted, consuming occurrences rather than deduplicating
+			// legitimate repeats. Live prompts never go through this filter.
+			const saved = new Map<string, number>();
+			const key = (message: { timestamp: number; content: unknown }) =>
+				JSON.stringify([message.timestamp, extractText(message.content)]);
+			const bufferedUsers = new Set<number>();
+			for (const event of session.currentTurn) {
+				const message = event.message as Message | undefined;
+				if (event.type === "message_start" && message?.role === "user")
+					bufferedUsers.add(message.timestamp);
+			}
+			for (const message of messages) {
+				if (
+					message.role !== "user" ||
+					message._acbInactiveBranch ||
+					!bufferedUsers.has(message.timestamp)
+				)
+					continue;
+				const k = key(message);
+				saved.set(k, (saved.get(k) ?? 0) + 1);
+			}
+			for (const event of session.currentTurn) {
+				const message = event.message as Message | undefined;
+				if (event.type === "message_start" && message?.role === "user") {
+					const k = key(message);
+					const copies = saved.get(k) ?? 0;
+					if (copies > 0) {
+						saved.set(k, copies - 1);
+						continue;
+					}
+				}
+				deliver(ws, { type: "event", event: browserEvent(event) });
 			}
 		}
 		if (session.queueFrame) {

@@ -26,7 +26,13 @@ import {
 	MODEL_SYNC_STATUS_KEY,
 	parseExternalRunnerActivity,
 } from "../shared/external-runner.js";
-import type { ProjectSummary, PromptImage, SessionSummary } from "../shared/protocol.js";
+import {
+	ASSISTANT_ENTRY_STATUS_KEY,
+	type ProjectSummary,
+	type PromptImage,
+	type SessionSummary,
+	WORKER_REPORT_ENTRY_STATUS_KEY,
+} from "../shared/protocol.js";
 import { THINKING_LEVELS } from "../shared/thinking.js";
 import { getHealth, getModels, type ModelInfo, sessionExists } from "./api.js";
 import { closeChatFind, openChatFind } from "./chat-find.js";
@@ -65,8 +71,6 @@ import {
 	finalizeToolCall,
 	isAtBottom,
 	jumpToPrevUserMessage,
-	lastAssistantVoiceBox,
-	matchesVoiceHint,
 	modelErrorNotice,
 	refreshChatSurface,
 	refreshSidebarSearchVisibility,
@@ -89,7 +93,6 @@ import {
 	syncStopButton,
 	toggleSidebar,
 	updateVoiceTextBox,
-	voiceBoxForHint,
 	voiceBoxForMessage,
 } from "./render.js";
 import { services, setServices } from "./services.js";
@@ -143,7 +146,12 @@ import {
 	toggleVoiceAutoStop,
 } from "./voice.js";
 import { nextVoiceMode, VOICE_MODE_DESCRIPTIONS } from "./voice-mode.js";
-import { pendingReplyText, voiceableReplyStamp } from "./voice-pending.js";
+import {
+	mergeVoiceReply,
+	pendingReplyText,
+	type VoiceReplyDetails,
+	voiceableReplyStamp,
+} from "./voice-pending.js";
 import {
 	endRelayVoice,
 	isVoiceTestActive,
@@ -304,6 +312,7 @@ let pendingSend: {
 	commit: (disposition?: "started" | "queued" | "handled") => void;
 } | null = null;
 let deferredSteering: unknown[] | null = null;
+let dequeuedSteers: string[] = [];
 /** A chat the owner just started; switch it to the runner's new-chat default once. */
 let applyRunnerDefault = false;
 let sessionMoving = false;
@@ -475,23 +484,18 @@ function sendAsUser(trimmed: string, requestId?: string): boolean {
 	return true;
 }
 
-/** The reply voice mode last asked for, so a repeat agent_end cannot voice it twice. */
-let lastAutoVoicedStamp: number | null = null;
+/** The last automatic request, to avoid voicing duplicate run-end events. */
+let lastAutoVoiced: { sessionId: string | null; entryId: string } | undefined;
 
-/**
- * Voice mode: ask for the Long spoken variant of the reply identified by
- * `stamp` (null = nothing to speak). The voice-reply handler plays it on arrival.
- * Only the visible tab speaks, so background chats never talk over the one being
- * listened to (their Long button still works).
- */
-function autoVoiceReply(stamp: number | null): void {
+function autoVoiceReply(entryId: string | undefined): void {
 	if (state.voiceMode !== "reply" || sessionSwitch || state.compaction || isVoiceTestActive())
 		return;
-	if (document.visibilityState !== "visible") return;
-	if (stamp === null || stamp === lastAutoVoicedStamp) return;
-	lastAutoVoicedStamp = stamp;
-	beginPendingVoice("long", null, "");
-	sendPromptHook("/voice-last long");
+	if (document.visibilityState !== "visible" || !entryId || !/^[\w-]+$/.test(entryId)) return;
+	if (lastAutoVoiced?.entryId === entryId && lastAutoVoiced.sessionId === state.sessionId) return;
+	if (sendPromptHook(`/voice-last long --entry ${entryId}`)) {
+		lastAutoVoiced = { sessionId: state.sessionId, entryId };
+		beginPendingVoice("long", null, entryId);
+	}
 }
 
 /**
@@ -602,8 +606,8 @@ function withAttachmentMarkdown(text: string): string {
 	return [...images, ...files, text].filter(Boolean).join("\n");
 }
 
-/** Reconcile display-only voice evidence with the ordinary timeline. */
-function paintRelayDisplay(change: DisplayChange | null): void {
+/** Apply authoritative additions or updates to the rendered timeline. */
+function paintDisplayChange(change: DisplayChange | null): void {
 	if (!change) return;
 	if (change.added) {
 		appendNode(renderMessageNode(change.message), { pin: change.message.kind === "note" });
@@ -628,18 +632,7 @@ function showRelayContext(message: {
 		{ ...context, id: context.id },
 		message.timestamp,
 	))
-		paintRelayDisplay(change);
-}
-
-/** Fallback ordinal for a pending user bubble when Pi's echo contains no text. */
-function stampLastUserBlock(seq: number): void {
-	for (let i = state.messages.length - 1; i >= 0; i--) {
-		const m = state.messages[i];
-		if (m.kind === "user") {
-			if (m.seq === undefined) m.seq = seq;
-			return;
-		}
-	}
+		paintDisplayChange(change);
 }
 
 /**
@@ -651,11 +644,18 @@ function stampLastUserBlock(seq: number): void {
 function reconcileSteerQueue(serverSteering: unknown[]): void {
 	const pending = serverSteering.filter((text): text is string => typeof text === "string");
 	state.pendingSteerCount = pending.length;
-	for (const m of state.messages) {
+	dequeuedSteers = [];
+	// Pi removes equal instructions from the front of its queue. Match the
+	// remaining occurrences from the end so the first equal row is delivered first.
+	for (let i = state.messages.length - 1; i >= 0; i--) {
+		const m = state.messages[i];
 		if (m.kind !== "steer" || m.delivered) continue;
-		const index = pending.indexOf(m.text);
+		const index = pending.lastIndexOf(m.text);
 		if (index >= 0) pending.splice(index, 1);
-		else m.delivered = true;
+		else {
+			m.delivered = true;
+			dequeuedSteers.unshift(m.text);
+		}
 	}
 	for (const text of pending) {
 		const msg: PersistedMessage = { kind: "steer", text, delivered: false };
@@ -670,7 +670,8 @@ function reconcileSteerQueue(serverSteering: unknown[]): void {
 // Event handling — bridge server events to DOM
 // ---------------------------------------------------------------------------
 
-let lastAssistant: PersistedMessage | null = null;
+let lastAssistant: Extract<PersistedMessage, { kind: "assistant" }> | null = null;
+let liveWorkerReport: Extract<PersistedMessage, { kind: "assistant" }> | undefined;
 /** pi 0.84+ sends `message_update` as deltas only — the cumulative
  *  `message.content` stays empty mid-stream. We accumulate the streamed
  *  deltas here so live rendering keeps working; the cumulative content
@@ -686,7 +687,7 @@ let lastAssistantDom: LiveAssistantDom | null = null;
  * blank bubble or push an entry that has to be popped back out.
  */
 function ensureLiveAssistantMounted(): LiveAssistantDom | null {
-	if (!lastAssistant || lastAssistant.kind !== "assistant") return null;
+	if (!lastAssistant) return null;
 	if (!lastAssistantDom) {
 		state.messages.push(lastAssistant);
 		state.lastAssistantSeq = lastAssistant.seq ?? null;
@@ -867,7 +868,8 @@ function onEvent(event: Record<string, unknown>): void {
 			setStreaming(true);
 			break;
 
-		case "agent_end":
+		case "agent_end": {
+			dequeuedSteers = [];
 			// Flush any final pending repaint before tearing down streaming UI.
 			flushStreamDom();
 			// Pi may move straight from this low-level run into compaction. Keep
@@ -888,10 +890,15 @@ function onEvent(event: Record<string, unknown>): void {
 			getSessionStatsHook();
 			// Voice mode: ask pi-voice-reply for the Long spoken variant of the
 			// reply that just finished; the voice-reply handler plays it on arrival.
-			if (!state.isStreaming) autoVoiceReply(voiceableReplyStamp(e.messages));
+			const stamp = voiceableReplyStamp(e.messages);
+			if (!state.isStreaming && stamp !== null && lastAssistant?.ts === stamp) {
+				autoVoiceReply(lastAssistant.entryId);
+			}
 			break;
+		}
 
 		case "turn_start":
+			dequeuedSteers = [];
 			// Flush any repaint still pending from the prior turn before we
 			// drop the live-assistant references — otherwise the pending
 			// rAF would later paint into a detached/old node.
@@ -938,86 +945,28 @@ function onEvent(event: Record<string, unknown>): void {
 				};
 				lastAssistantDom = null;
 			} else if (e.message.role === "custom") {
-				// Custom message from an extension. The pi-voice-reply
-				// extension emits customType:"voice-reply" carrying ONE
-				// spoken variant (long|medium|short) — generated on demand
-				// by the matching LongTTS/MedTTS/ShortTTS button. The buttons
-				// are always present on every assistant row, so here we only
-				// need to: (1) MERGE the arriving variant onto the last
-				// assistant message (without clearing the others), (2) refresh
-				// its read-along box, and (3) auto-play the requested variant.
-				// Its content grows the context, so count it (pi's estimator does too).
 				noteContextMessage(e.message);
 				refreshStatus();
 				if (e.message.customType === "acb-relay") {
 					showRelayContext(e.message);
 				} else if (e.message.customType === "voice-reply") {
-					const details =
-						(
-							e.message as {
-								details?: { long?: string; medium?: string; short?: string; match?: string };
-							}
-						).details ?? {};
-					// Which reply is this variant about? The extension voices the
-					// message a --match hint names (the row whose button was pressed)
-					// and echoes the hint back; without one (Voice mode, or an
-					// older extension) it is the newest reply, as before.
-					const hint = typeof details.match === "string" ? details.match : "";
-					// Merge only the variant(s) this message carries, so
-					// per-button /voice-last calls accumulate onto one
-					// assistant message without wiping a previously-generated
-					// variant. The already-rendered buttons read these lazily.
-					let updated = false;
-					let target: (typeof state.messages)[number] | null = null;
-					for (let j = state.messages.length - 1; j >= 0; j--) {
-						const prev = state.messages[j];
-						if (prev.kind !== "assistant") continue;
-						// Skip newer replies when a hint points at an older one; the
-						// first match (or the first assistant without a hint) wins.
-						if (hint && !matchesVoiceHint(prev.text, hint)) continue;
-						if (details.long !== undefined) prev.voiceLong = details.long;
-						if (details.medium !== undefined) prev.voiceMedium = details.medium;
-						if (details.short !== undefined) prev.voiceShort = details.short;
-						target = prev;
-						updated = true;
-						break;
-					}
-					if (target && updated) {
-						// Refresh THAT message's read-along box. The registered box
-						// wins: `lastAssistantDom` is only cleared by turn_start, and a
-						// voice-reply arrives without one, so it can still point at a
-						// NEWER row than the variant belongs to — preferring it would
-						// put the text under the wrong reply (which is how this bug
-						// looked). The hint lookup then covers a box rendered from a
-						// different message object, and the last row is the last resort.
-						const box =
-							voiceBoxForMessage(target) ??
-							(hint ? voiceBoxForHint(hint) : null) ??
-							lastAssistantVoiceBox();
+					const details = (e.message as { details?: VoiceReplyDetails }).details ?? {};
+					const target = mergeVoiceReply(state.messages, details);
+					if (target) {
+						const box = voiceBoxForMessage(target);
 						if (box) updateVoiceTextBox(box, target);
 					}
-					// Auto-play only the reply that answers the outstanding request (a
-					// pressed button, or voice mode's automatic Long): one press, one
-					// play. A request the user cancelled, a stale reply, or voice mode
-					// turned off meanwhile finds nothing pending, so it is kept above
-					// but stays silent.
 					const text = pendingReplyText(
-						{ variant: state.pendingVoiceVariant, hint: state.pendingVoiceHint },
+						{ variant: state.pendingVoiceVariant, entryId: state.pendingVoiceEntryId },
 						details,
 					);
-					if (text && updated) {
+					if (text) {
 						const btn = state.pendingVoiceBtn;
-						state.pendingVoiceVariant = null;
-						state.pendingVoiceHint = null;
-						state.pendingVoiceBtn = null;
-						// toggleSpeak drives the pressing button's label (spin → ⏹) so it
-						// stays stoppable; voice mode has no button.
-						if (!isVoiceTestOpen()) {
-							if (btn) toggleSpeak(text, btn);
+						resetPendingVoice();
+						if (target && !isVoiceTestOpen()) {
+							if (btn?.isConnected) toggleSpeak(text, btn);
 							else speakText(text);
 						}
-					} else if (text) {
-						resetPendingVoice();
 					}
 				} else if (e.message.customType === "claude-prompt") {
 					// A prompt the claude-delegate extension routed to Claude Code.
@@ -1064,7 +1013,7 @@ function onEvent(event: Record<string, unknown>): void {
 							: "";
 					const noteMsg = e.message as {
 						timestamp?: number;
-						details?: { source?: string; silent?: boolean };
+						details?: { source?: string; silent?: boolean; entryId?: string };
 					};
 					if (noteMsg.details?.source === "claude-delegate") {
 						// A /cc reply. The extension saves it to the session as an
@@ -1078,33 +1027,37 @@ function onEvent(event: Record<string, unknown>): void {
 							thinking: "",
 							seq: liveMessageSeq,
 							ts: noteMsg.timestamp,
+							entryId: noteMsg.details.entryId,
 						};
 						state.messages.push(reply);
 						state.lastAssistantSeq = liveMessageSeq;
 						appendNode(renderMessageNode(reply), { pin: true });
 						// A /cc run bypasses pi, so no agent_end follows: voice real
 						// replies here, skipping notes marked silent (e.g. stopped notices).
-						if (noteMsg.details.silent !== true)
-							autoVoiceReply(noteMsg.timestamp ?? liveMessageSeq);
+						if (noteMsg.details.silent !== true) autoVoiceReply(reply.entryId);
 					} else {
 						const note = projectDisplayNote({ ...noteMsg, content }, liveMessageSeq);
 						state.messages.push(note);
 						if (note.kind === "assistant") {
+							liveWorkerReport = note;
 							state.lastAssistantSeq = note.seq ?? null;
 						}
 						appendNode(renderMessageNode(note));
 					}
 				}
 			} else if (e.message.role === "user") {
-				// User message echoed by the server (we already showed it
-				// optimistically at send time). Stamp the matching block now
-				// that we know its JSONL ordinal.
+				// A Pi prompt can originate in the composer, Relay, a steering
+				// queue, or an extension. Acknowledge a pending row or insert it.
 				const userText = extractText(e.message.content);
-				if (state.sessionId && relaySessions.has(state.sessionId))
-					paintRelayDisplay(
-						userMessageDisplay(state.messages, userText, liveMessageSeq, e.message.timestamp),
-					);
-				else stampLastUserBlock(liveMessageSeq);
+				paintDisplayChange(
+					userMessageDisplay(
+						state.messages,
+						userText,
+						liveMessageSeq,
+						e.message.timestamp,
+						dequeuedSteers,
+					),
+				);
 				if (state.title === "New chat" || !state.title) {
 					const fallback = userText
 						.trim()
@@ -1161,7 +1114,7 @@ function onEvent(event: Record<string, unknown>): void {
 			else text = streamText;
 			if (thinking) streamThinking = thinking;
 			else thinking = streamThinking;
-			if (lastAssistant && lastAssistant.kind === "assistant") {
+			if (lastAssistant) {
 				lastAssistant.text = text;
 				lastAssistant.thinking = thinking;
 			}
@@ -1227,13 +1180,9 @@ function onEvent(event: Record<string, unknown>): void {
 			}
 			const isModelError =
 				m.role === "assistant" && (m as { stopReason?: string }).stopReason === "error";
-			const hasRawText =
-				(lastAssistant?.kind === "assistant" && lastAssistant.text.trim().length > 0) ||
-				finalText.trim().length > 0;
-			const hasRawThinking =
-				(lastAssistant?.kind === "assistant" && lastAssistant.thinking.trim().length > 0) ||
-				finalThinking.trim().length > 0;
-			if (m.role === "assistant" && lastAssistant?.kind === "assistant") {
+			const hasRawText = lastAssistant?.text.trim() || finalText.trim();
+			const hasRawThinking = lastAssistant?.thinking.trim() || finalThinking.trim();
+			if (m.role === "assistant" && lastAssistant) {
 				if (!hasRawText && !hasRawThinking && !hasToolCall) {
 					// Nothing was mounted for this empty turn (e.g. immediate provider error).
 					if (isModelError) appendModelError((m as { errorMessage?: string }).errorMessage);
@@ -1392,6 +1341,30 @@ function onEvent(event: Record<string, unknown>): void {
 				// it never joins the status labels; the extension also saves each
 				// step to the session for reloads.
 				if (typeof e.statusText === "string") handleExternalRunnerActivity(e.statusText);
+			} else if (e.method === "setStatus" && e.statusKey === ASSISTANT_ENTRY_STATUS_KEY) {
+				if (lastAssistant && typeof e.statusText === "string") {
+					const id = e.statusText;
+					// Reattach can already have this entry on disk while replaying its
+					// current turn. Keep the authoritative transcript row in that case.
+					const saved = state.messages.find(
+						(row) => row.kind === "assistant" && row.entryId === id,
+					);
+					if (saved?.kind === "assistant" && saved !== lastAssistant) {
+						const index = state.messages.indexOf(lastAssistant);
+						if (index >= 0) {
+							state.messages.splice(index, 1);
+							lastAssistantDom?.textPre.closest(".row-assistant")?.remove();
+						}
+						lastAssistant = saved;
+						lastAssistantDom = null;
+					} else {
+						lastAssistant.entryId = id;
+					}
+				}
+			} else if (e.method === "setStatus" && e.statusKey === WORKER_REPORT_ENTRY_STATUS_KEY) {
+				if (liveWorkerReport && typeof e.statusText === "string")
+					liveWorkerReport.entryId = e.statusText;
+				liveWorkerReport = undefined;
 			} else if (e.method === "setStatus" && e.statusKey === MODEL_SYNC_STATUS_KEY) {
 				// Transport-only signal for session-registry get_state refresh.
 				break;
@@ -1875,6 +1848,9 @@ async function boot(): Promise<void> {
 	reconnectHook = () => chatClient.reconnect();
 	chatClient.onReady((info) => {
 		mainReady = true;
+		flushStreamDom();
+		lastAssistant = null;
+		lastAssistantDom = null;
 		if (sessionMoving && info.sessionId === state.sessionId) {
 			sessionMoving = false;
 			updateComposerLock();
@@ -1892,9 +1868,6 @@ async function boot(): Promise<void> {
 			setSessionSwitch(null);
 			clearNotice("relay-opening");
 			if (switched) {
-				flushStreamDom();
-				lastAssistant = null;
-				lastAssistantDom = null;
 				state.isStreaming = false;
 				state.compaction = null;
 				pendingTools.clear();
@@ -1917,6 +1890,8 @@ async function boot(): Promise<void> {
 		// Reset the live message ordinal — it gets re-seeded to the
 		// transcript length below if this is a resume with history.
 		liveMessageSeq = 0;
+		liveWorkerReport = undefined;
+		dequeuedSteers = [];
 		// Extension status labels belong to the bound session; the server
 		// replays the current ones right after `ready`, so drop any left
 		// over from a previously open chat (e.g. its /cc toggle).
@@ -2177,14 +2152,13 @@ async function boot(): Promise<void> {
 		if (messages.some((message) => (message as { customType?: string }).customType === "acb-relay"))
 			relaySessions.add(sessionId);
 		const projected = projectTranscript(messages);
-		const sameLength = state.messages.length === projected.length;
-		const lastMatches =
-			sameLength &&
-			(state.messages.length === 0 ||
-				JSON.stringify(state.messages[state.messages.length - 1]) ===
-					JSON.stringify(projected[projected.length - 1]));
+		// An addressed rewrite may change an older row while leaving the newest
+		// entry untouched. If every row is unchanged, keep the message objects
+		// too: rendered controls and read-along boxes are bound to those objects.
+		const unchanged =
+			state.messages.length === projected.length &&
+			projected.every((row, i) => JSON.stringify(row) === JSON.stringify(state.messages[i]));
 		pendingTools.clear();
-		state.messages = projected;
 		// Seed the live message ordinal from the replayed transcript so
 		// subsequently streamed messages continue with correct JSONL
 		// ordinals (used by the per-message fork button).
@@ -2195,7 +2169,8 @@ async function boot(): Promise<void> {
 		// Only nuke + rebuild the DOM if something actually changed.
 		// On a background reconnect for the same session this is a no-op,
 		// preserving scroll position and avoiding a flicker.
-		if (lastMatches) return;
+		if (unchanged) return;
+		state.messages = projected;
 		// Update the chat surface in place so #sidebar (including its scroll
 		// position and active search results), #header, and #composer focus
 		// stay mounted across chat switches and transcript replays.

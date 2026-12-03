@@ -72,21 +72,31 @@ export function userMessageDisplay(
 	text: string,
 	seq: number,
 	ts?: number,
+	dequeuedSteers: string[] = [],
 ): DisplayChange | null {
 	const cleanText = stripPiImageMeta(text);
 	const normalized = normalizeUserMessageText(cleanText);
+	// Pi drains its steering queue immediately before the corresponding user
+	// event. Only match that delivery, not arbitrary older steer bubbles.
+	const steering = dequeuedSteers.findIndex(
+		(queued) => normalizeUserMessageText(queued) === normalized,
+	);
+	if (steering >= 0) {
+		dequeuedSteers.splice(steering, 1);
+		return null;
+	}
 	const pending = messages.find(
 		(m): m is User =>
-			m.kind === "user" && m.seq === undefined && normalizeUserMessageText(m.text) === normalized,
+			m.kind === "user" &&
+			(!m.via || Boolean(m.relayVoiceId)) &&
+			m.seq === undefined &&
+			normalizeUserMessageText(m.text) === normalized,
 	);
 	if (pending) {
 		pending.seq = seq;
 		pending.ts = ts;
 		return { message: pending, added: false };
 	}
-	// Steering already has its own normal-chat bubble and delivery indicator.
-	if (messages.some((m) => m.kind === "steer" && normalizeUserMessageText(m.text) === normalized))
-		return null;
 	const message: User = { kind: "user", text: cleanText, seq, ts };
 	messages.push(message);
 	return { message, added: true };

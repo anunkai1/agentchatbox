@@ -474,7 +474,7 @@ let warnedMirrorGone = false;
  * extensions, which pi does not promise. If an upgrade removes it, say so once
  * instead of silently losing the chat.
  */
-function appendToSession(ctx: StatusContext, message: unknown): void {
+function appendToSession(ctx: StatusContext, message: unknown): string | undefined {
 	const sink = ctx.sessionManager as Partial<MirrorSink> | undefined;
 	if (typeof sink?.appendMessage !== "function") {
 		if (!warnedMirrorGone) {
@@ -486,7 +486,8 @@ function appendToSession(ctx: StatusContext, message: unknown): void {
 		}
 		return;
 	}
-	sink.appendMessage(message);
+	const entryId = sink.appendMessage(message);
+	return typeof entryId === "string" ? entryId : undefined;
 }
 
 function assistantMessage(content: unknown[], model: string, stopReason: "stop" | "toolUse") {
@@ -515,8 +516,8 @@ export function mirrorReplyToSession(
 	text: string,
 	model: string,
 	thinking: string[] = [],
-): void {
-	appendToSession(
+): string | undefined {
+	return appendToSession(
 		ctx,
 		assistantMessage(
 			[...thinking.map((t) => ({ type: "thinking", thinking: t })), { type: "text", text }],
@@ -863,13 +864,13 @@ export function registerClaudeDelegate(
 				// An explicit stop already has an inline confirmation. Only an
 				// unexpected time-limit stop needs an additional warning.
 				if (timedOut) ctx.ui.notify(why, "warning");
+				const entryId = mirrorReplyToSession(ctx, why, model, trace.takeTrailingThinking());
 				pi.sendMessage({
 					customType: "note",
 					content: why,
 					display: true,
-					details: { source: NOTE_SOURCE, silent: true },
+					details: { source: NOTE_SOURCE, silent: true, entryId },
 				});
-				mirrorReplyToSession(ctx, why, model, trace.takeTrailingThinking());
 			};
 			const reply = (
 				text: string | undefined,
@@ -887,16 +888,20 @@ export function registerClaudeDelegate(
 				const used = usageSummary(usage);
 				const footer = model ? `\n\n— ${resolved} (\`${model}\`)${used ? ` · ${used}` : ""}` : "";
 				const content = `${text || "Task finished with no summary text."}${footer}`;
-				// ACB renders extension display notes for customType "note"
-				// (display:true, no triggerTurn). The assistant mirror right after
-				// it is what persists the chat; ACB's history drops the note then.
+				// The live display note and the persisted assistant mirror represent
+				// the same reply. Give the live row the mirror's entry ID.
+				const entryId = mirrorReplyToSession(
+					ctx,
+					content,
+					model ?? mode,
+					trace.takeTrailingThinking(),
+				);
 				pi.sendMessage({
 					customType: "note",
 					content,
 					display: true,
-					details: { source: NOTE_SOURCE },
+					details: { source: NOTE_SOURCE, entryId },
 				});
-				mirrorReplyToSession(ctx, content, model ?? mode, trace.takeTrailingThinking());
 				acknowledgedCursor = historyCursor(chatHistory(ctx).entries);
 				const sid = sessionId ?? observedSessionId ?? store.readClaudeSession(key);
 				if (sid && store.readClaudeSession(key) === sid) {

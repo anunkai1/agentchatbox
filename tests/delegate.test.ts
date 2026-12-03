@@ -287,7 +287,19 @@ describe("delegate extension", () => {
 				undefined,
 				h.ctx("parent-1"),
 			);
-		const worker = h.ctx("worker-1");
+		const ctx = h.ctx("worker-1");
+		const worker = {
+			...ctx,
+			mode: "rpc",
+			sessionManager: {
+				...ctx.sessionManager,
+				getLeafEntry: () => ({
+					type: "custom_message",
+					id: "report-entry",
+					details: h.pi.sendMessage.mock.lastCall?.[0]?.details,
+				}),
+			},
+		};
 		await h.events.get("before_agent_start")!({}, worker);
 		expect(h.pi.setActiveTools).toHaveBeenCalledWith(["read", "delegation_report"]);
 
@@ -315,6 +327,7 @@ describe("delegate extension", () => {
 			reportSeq: 1,
 		});
 		expect(h.telegram).toHaveBeenCalledWith(expect.stringContaining("Fixed; 12 tests pass."));
+		expect(worker.ui.setStatus).toHaveBeenCalledWith("worker-report-entry", "report-entry");
 		expect(h.acb.prompt).toHaveBeenCalledWith("parent-1", "/delegate report worker-1", {
 			provider: "openai",
 			modelId: "gpt-6.1-sol",

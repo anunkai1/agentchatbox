@@ -41,6 +41,46 @@ function toolResult(toolCallId: string, toolName: string, text: string, isError 
 }
 
 describe("projectTranscript", () => {
+	it("restores rewrites on the exact entry, even when two answers start identically", () => {
+		const answer = (id: string) => ({
+			...assistant([{ type: "text", text: '"Done" is what it printed.' }]),
+			_acbEntryId: id,
+		});
+		const reply = (details: unknown) =>
+			({ role: "custom", customType: "voice-reply", details }) as unknown as Message;
+		const out = projectTranscript([
+			answer("older"),
+			answer("newer"),
+			reply({ entryId: "older", short: "short first" }),
+			reply({ entryId: "older", medium: "medium first" }),
+			reply({ entryId: "lost", short: "must not appear" }),
+		]);
+		expect(out[0]).toMatchObject({
+			entryId: "older",
+			voiceShort: "short first",
+			voiceMedium: "medium first",
+		});
+		expect(out[1]).not.toHaveProperty("voiceShort");
+	});
+
+	it("restores legacy hinted rewrites only on an unambiguous match", () => {
+		const reply = (details: unknown) =>
+			({ role: "custom", customType: "voice-reply", details }) as unknown as Message;
+		const out = projectTranscript([
+			assistant([{ type: "text", text: "Earlier answer" }]),
+			assistant([{ type: "text", text: "Earlier alternative" }]),
+			assistant([{ type: "text", text: "Newest" }]),
+			reply({ match: "earlier answer", short: "correct earlier" }),
+			reply({ match: "Earlier", short: "ambiguous" }),
+			reply({ match: "Missing", short: "must not appear" }),
+			reply({ medium: "legacy latest" }),
+		]);
+		expect(out[0]).toHaveProperty("voiceShort", "correct earlier");
+		expect(out[1]).not.toHaveProperty("voiceShort");
+		expect(out[2]).toHaveProperty("voiceMedium", "legacy latest");
+		expect(out[2]).not.toHaveProperty("voiceShort");
+	});
+
 	it("projects user and assistant text/thinking", () => {
 		const out = projectTranscript([
 			user("hello"),

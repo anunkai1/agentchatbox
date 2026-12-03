@@ -7,10 +7,11 @@
  * is unit-testable without spinning up the client boot/DOM.
  */
 
-import type { Message } from "@earendil-works/pi-ai";
 import { extractText } from "../shared/content.js";
+import type { TranscriptMessage } from "../shared/protocol.js";
 import { relayVoiceDisplay, userMessageDisplay } from "./relay-display.js";
 import type { PersistedMessage } from "./state.js";
+import { mergeVoiceReply, type VoiceReplyDetails } from "./voice-pending.js";
 
 /**
  * Tool calls and their results are correlated by `toolCallId`: each
@@ -28,13 +29,13 @@ import type { PersistedMessage } from "./state.js";
  * dangling calls silently vanish — or, if pi re-emitted them live on
  * resume (it re-runs pending tool calls), spin forever.
  */
-export function projectTranscript(messages: Message[]): PersistedMessage[] {
+export function projectTranscript(messages: TranscriptMessage[]): PersistedMessage[] {
 	// Index toolResults by toolCallId so each toolCall block can look up
 	// its own result regardless of message ordering.
 	const resultsById = new Map<string, { text: string; isError: boolean }>();
 	for (const m of messages) {
 		if (m.role === "toolResult") {
-			const inactive = (m as { _acbInactiveBranch?: boolean })._acbInactiveBranch === true;
+			const inactive = m._acbInactiveBranch === true;
 			resultsById.set(`${inactive ? "inactive" : "active"}:${m.toolCallId}`, {
 				text: extractText(m.content),
 				isError: Boolean(m.isError),
@@ -43,14 +44,13 @@ export function projectTranscript(messages: Message[]): PersistedMessage[] {
 	}
 
 	const out: PersistedMessage[] = [];
-	const assistantBranches = new Map<PersistedMessage, boolean>();
 	let inInactiveBranch = false;
 	// Fork ordinal: position among the JSONL `type:"message"` entries. Custom
 	// messages (role "custom") are separate entries and are not counted.
 	let seq = 0;
 	for (let i = 0; i < messages.length; i++) {
 		const m = messages[i];
-		const inactive = (m as { _acbInactiveBranch?: boolean })._acbInactiveBranch === true;
+		const inactive = m._acbInactiveBranch === true;
 		if (inactive !== inInactiveBranch) {
 			out.push({
 				kind: "note",
@@ -72,9 +72,10 @@ export function projectTranscript(messages: Message[]): PersistedMessage[] {
 				thinking: extractThinking(content),
 				seq,
 				ts: m.timestamp,
+				...(m._acbEntryId ? { entryId: m._acbEntryId } : {}),
+				...(inactive ? { inactiveBranch: true } : {}),
 			};
 			out.push(assistant);
-			assistantBranches.set(assistant, inactive);
 			// Emit a tool row for each toolCall block on this assistant
 			// message, correlated with its toolResult if one exists.
 			for (const block of content) {
@@ -115,22 +116,7 @@ export function projectTranscript(messages: Message[]): PersistedMessage[] {
 		// unreachable and would silently drop voice replies on resume).
 		const cm = m as { customType?: string };
 		if (cm.customType === "voice-reply") {
-			// Merge the variant(s) this custom message carries onto the most
-			// recent assistant entry, without clearing previously-set ones.
-			// A session can carry SEVERAL voice-reply custom messages (one
-			// per /voice-last <variant> press), and each must accumulate onto
-			// the same assistant row so its buttons + read-along box all work.
-			const details =
-				(m as { details?: { long?: string; medium?: string; short?: string } }).details ?? {};
-			for (let j = out.length - 1; j >= 0; j--) {
-				const prev = out[j];
-				if (prev.kind === "assistant" && assistantBranches.get(prev) === inactive) {
-					if (details.long !== undefined) prev.voiceLong = details.long;
-					if (details.medium !== undefined) prev.voiceMedium = details.medium;
-					if (details.short !== undefined) prev.voiceShort = details.short;
-					break;
-				}
-			}
+			mergeVoiceReply(out, (m as { details?: VoiceReplyDetails }).details ?? {}, inactive);
 		} else if (cm.customType === "claude-prompt") {
 			// A prompt the claude-delegate extension sent to Claude Code (/cc
 			// or sticky mode). pi records it as a custom message rather than a
@@ -171,8 +157,11 @@ export function projectTranscript(messages: Message[]): PersistedMessage[] {
 			// Reconstruct as a renderable note row (mirrors the live
 			// message_start "note" branch in main.ts).
 			const note = projectDisplayNote(m, seq);
+			if (note.kind === "assistant") {
+				if (m._acbEntryId) note.entryId = m._acbEntryId;
+				if (inactive) note.inactiveBranch = true;
+			}
 			out.push(note);
-			if (note.kind === "assistant") assistantBranches.set(note, inactive);
 		}
 	}
 	return out;
@@ -194,7 +183,7 @@ export function projectDisplayNote(
 }
 
 /** True when a claude-code assistant mirror sits next to the note at `index`. */
-function isMirroredByAssistant(messages: Message[], index: number): boolean {
+function isMirroredByAssistant(messages: TranscriptMessage[], index: number): boolean {
 	const source = (messages[index] as { details?: { source?: unknown } }).details?.source;
 	if (source !== undefined && source !== "claude-delegate") return false;
 	const inactive =

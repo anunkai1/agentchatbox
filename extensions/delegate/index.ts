@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import Type from "typebox";
 import { readModelThinking } from "../../src/server/model-thinking.js";
+import { WORKER_REPORT_ENTRY_STATUS_KEY } from "../../src/shared/protocol.js";
 import { THINKING_LEVELS, type ThinkingLevel } from "../../src/shared/thinking.js";
 import { transportStoppedSince } from "../../src/shared/transport-state.js";
 import { parseDelegationMode } from "../claude-delegate/lib.js";
@@ -444,15 +445,19 @@ export default function registerDelegate(
 		const notify = (text: string) =>
 			notifyOwner ? notifyOwner(text) : sendTelegram(text, record.id, record.workerModel);
 		notify(telegramText(record, PUBLIC_URL));
+		const details = { source: "delegate-telegram", worker: record.id, seq: record.reportSeq };
 		pi.sendMessage(
-			{
-				customType: "note",
-				content: workerTelegramNote(record),
-				display: true,
-				details: { source: "delegate-telegram", worker: record.id, seq: record.reportSeq },
-			},
+			{ customType: "note", content: workerTelegramNote(record), display: true, details },
 			{ triggerTurn: false },
 		);
+		// Settled runs persist display messages synchronously before emitting the
+		// live note. Verify this exact report was appended, not an unrelated leaf.
+		if (ctx.mode === "rpc") {
+			const entry = ctx.sessionManager.getLeafEntry();
+			if (entry?.type === "custom_message" && entry.details === details) {
+				ctx.ui.setStatus(WORKER_REPORT_ENTRY_STATUS_KEY, entry.id);
+			}
+		}
 		try {
 			await acb.prompt(record.parentSessionId, `/delegate report ${record.id}`, record.parentModel);
 		} catch (error) {

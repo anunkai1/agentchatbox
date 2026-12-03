@@ -775,8 +775,9 @@ describe("claude-delegate sticky mode", () => {
 		]);
 	});
 
-	it("mirrors each reply as an assistant message so pi saves the chat", async () => {
+	it("mirrors each reply as an assistant message and gives the live note its entry ID", async () => {
 		const h = harness("opus", {}, ok);
+		h.appendMessage.mockReturnValue("claude-answer-entry");
 		await h.cc("on", h.uiCtx);
 		expect(h.input("check my inbox")).toEqual({ action: "handled" });
 		await h.whenIdle();
@@ -789,6 +790,12 @@ describe("claude-delegate sticky mode", () => {
 			stopReason: "stop",
 		});
 		expect(mirrored.content[0].text).toContain("done");
+		expect(h.sendMessage).toHaveBeenCalledWith(
+			expect.objectContaining({
+				customType: "note",
+				details: { source: "claude-delegate", entryId: "claude-answer-entry" },
+			}),
+		);
 	});
 
 	it("shows and saves Claude Code's thinking and tool calls like any model", async () => {

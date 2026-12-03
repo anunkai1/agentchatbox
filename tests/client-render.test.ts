@@ -1,11 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-	matchesVoiceHint,
-	modelErrorNotice,
-	refreshStatus,
-	setStatusMessage,
-	voiceHintFor,
-} from "../src/client/render.js";
+import { modelErrorNotice, refreshStatus, setStatusMessage } from "../src/client/render.js";
 import { state } from "../src/client/state.js";
 
 // Markdown rendering needs a browser; these tests only touch the pieces that do not.
@@ -14,20 +8,6 @@ vi.mock("../src/client/linkify.js", () => ({ setRichText: vi.fn(), setUserRichTe
 afterEach(() => {
 	vi.unstubAllGlobals();
 	state.audioPlaying = false;
-});
-
-describe("voice variant hint", () => {
-	it("names the reply by its opening words, so the right row is voiced", () => {
-		const first = "The invoice is due on Friday.\n\nIt is for $120.";
-		const second = "Your parcel arrives tomorrow.";
-		const hint = voiceHintFor(first);
-		expect(matchesVoiceHint(first, hint)).toBe(true);
-		expect(matchesVoiceHint(second, hint)).toBe(false);
-	});
-
-	it("ignores case and line breaks when matching", () => {
-		expect(matchesVoiceHint("Hello\n  there   friend", "hello there")).toBe(true);
-	});
 });
 
 describe("model error notice", () => {

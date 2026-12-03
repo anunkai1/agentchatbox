@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { MODEL_SYNC_STATUS_KEY } from "../../src/shared/external-runner.js";
+import { ASSISTANT_ENTRY_STATUS_KEY } from "../../src/shared/protocol.js";
 import { WORKFLOW_COMMANDS } from "./lib.js";
 
 /**
@@ -38,4 +39,11 @@ export default function registerAcbWorkflows(pi: ExtensionAPI): void {
 	};
 	pi.on("model_select", announceModelChange);
 	pi.on("thinking_level_select", announceModelChange);
+
+	// RPC message_end is sent before persistence and contains no entry ID.
+	// Pi's turn_end extension boundary provides the exact persisted ID, after
+	// message_end and before the RPC turn_end/agent_end events.
+	pi.on("turn_end", (event, ctx) => {
+		if (ctx.mode === "rpc") ctx.ui.setStatus(ASSISTANT_ENTRY_STATUS_KEY, event.messageEntryId);
+	});
 }

@@ -77,6 +77,9 @@ export type PersistedMessage =
 			text: string;
 			thinking: string;
 			seq?: number;
+			/** Persisted Pi entry ID; absent until the live turn is committed. */
+			entryId?: string;
+			inactiveBranch?: boolean;
 			/** Epoch-ms when this assistant message was created (SDK
 			 * `Message.timestamp`); always shown when present. See the
 			 * `user` variant's `ts` for the full rationale. */
@@ -84,8 +87,7 @@ export type PersistedMessage =
 			/**
 			 * Listenable spoken-rewrite variants produced by the
 			 * pi-voice-reply extension, attached to this assistant message
-			 * when a voice reply was requested (proactively via trigger
-			 * phrase or retroactively via a Long/Med/Short button). long is
+			 * via Voice mode or a Long/Med/Short button. Long is
 			 * TTS-only; medium and short are ALSO rendered as a readable
 			 * box below the reply. Rendered as inline LongTTS/MedTTS/ShortTTS
 			 * speak buttons on this message's button row. Each variant is
@@ -256,10 +258,8 @@ export interface AppState {
 	 * Set only by the explicit pause button — NOT by the <audio> 'pause'
 	 * event, which also fires between chunks and on stop. */
 	audioPaused: boolean;
-	/** Opening words of the reply a pending /voice-last press targets, sent as
-	 * --match so the extension voices THAT message; cleared when the variant
-	 * arrives. null when nothing is pending (or the press had no target). */
-	pendingVoiceHint: string | null;
+	/** Pi entry ID of the pending /voice-last request. */
+	pendingVoiceEntryId: string | null;
 	/**
 	 * When a 🗣️ Long / 💬 Short button is pressed BEFORE its spoken variant
 	 * has been generated, these record which variant to auto-play and the
@@ -385,7 +385,7 @@ export const state: AppState = {
 	audioPlaying: false,
 	audioPaused: false,
 	pendingVoiceVariant: null,
-	pendingVoiceHint: null,
+	pendingVoiceEntryId: null,
 	pendingVoiceBtn: null,
 	lastAssistantSeq: null,
 	pendingSteerCount: 0,

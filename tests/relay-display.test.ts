@@ -57,8 +57,15 @@ describe("Relay normal-chat display", () => {
 		const messages: PersistedMessage[] = [
 			{ kind: "steer", text: "Use the other file", delivered: true },
 		];
-		expect(userMessageDisplay(messages, "Use the other file", 9)).toBeNull();
+		const justDequeued = ["Use the other file"];
+		expect(userMessageDisplay(messages, "Use the other file", 9, 20, justDequeued)).toBeNull();
 		expect(messages).toHaveLength(1);
+		// A later workflow may emit the exact same prompt. Don't hide it just
+		// because a previously delivered steer is still visible above it.
+		expect(userMessageDisplay(messages, "Use the other file", 10, 20, justDequeued)).toMatchObject({
+			added: true,
+		});
+		expect(messages).toHaveLength(2);
 	});
 
 	it("stamps an optimistic image message when Pi echoes upload: and image dimensions", () => {
@@ -114,6 +121,8 @@ describe("Relay normal-chat display", () => {
 				messages,
 				"![image: clip.png](upload:clip-1.png)\nLook here instead\n\n[Image: original 800x600, displayed at 800x600.]",
 				15,
+				undefined,
+				["![image: clip.png](/uploads/clip-1.png)\nLook here instead"],
 			),
 		).toBeNull();
 		expect(messages).toHaveLength(1);

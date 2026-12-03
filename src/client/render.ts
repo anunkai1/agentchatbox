@@ -393,7 +393,7 @@ export function renderMessageNode(m: PersistedMessage): HTMLElement {
 					() => m.voiceLong ?? "",
 					() => m.voiceMedium ?? "",
 					() => m.voiceShort ?? "",
-					() => voiceHintFor(m.text),
+					() => m.entryId,
 				),
 			),
 		);
@@ -639,7 +639,7 @@ export function resetPendingVoice(): void {
 		btn.innerHTML = btn.dataset.idleLabel ?? VOICE_ICONS[state.pendingVoiceVariant];
 	}
 	state.pendingVoiceVariant = null;
-	state.pendingVoiceHint = null;
+	state.pendingVoiceEntryId = null;
 	state.pendingVoiceBtn = null;
 	clearVoiceStatus();
 	refreshStatus();
@@ -654,13 +654,13 @@ export function resetPendingVoice(): void {
 export function beginPendingVoice(
 	variant: "long" | "medium" | "short",
 	btn: HTMLElement | null,
-	hint: string,
+	entryId: string,
 ): void {
 	resetPendingVoice();
 	if (btn) setBtnLoading(btn);
 	state.pendingVoiceVariant = variant;
 	state.pendingVoiceBtn = btn;
-	state.pendingVoiceHint = hint || null;
+	state.pendingVoiceEntryId = entryId;
 	showVoiceStatus(`${VOICE_NAMES[variant]} · generating spoken text via ${voiceRewriteLabel()}…`);
 	refreshStatus();
 }
@@ -673,8 +673,7 @@ interface VoiceTextSource {
 
 /**
  * Read-along box per assistant message, so a voice-reply arriving for a
- * SPECIFIC message (the one a --match hint named) can update that message's box
- * rather than whichever row happens to be last. A WeakMap keyed by the message
+ * specific message can update that message's box. A WeakMap keyed by the message
  * object: rows are rebuilt on re-render, and stale entries are ignored by
  * voiceBoxForMessage() when their element is no longer in the document.
  */
@@ -684,21 +683,6 @@ const voiceBoxByMessage = new WeakMap<object, HTMLElement>();
 export function voiceBoxForMessage(message: object): HTMLElement | null {
 	const box = voiceBoxByMessage.get(message);
 	return box?.isConnected ? box : null;
-}
-
-/**
- * The read-along box of the assistant row whose text matches `hint` — a
- * DOM-based fallback for voiceBoxForMessage(), for when the message object the
- * variant was merged onto isn't the one its row was rendered from.
- */
-export function voiceBoxForHint(hint: string): HTMLElement | null {
-	for (const row of document.querySelectorAll<HTMLElement>("#messages .row-assistant")) {
-		const text = row.querySelector(".text")?.textContent ?? "";
-		if (matchesVoiceHint(text, hint)) {
-			return row.querySelector<HTMLElement>(".voice-text");
-		}
-	}
-	return null;
 }
 
 /**
@@ -739,7 +723,7 @@ function makeVoiceActions(
 	getLongText: () => string,
 	getMediumText: () => string,
 	getShortText: () => string,
-	getHint: () => string,
+	getEntryId: () => string | undefined,
 ): HTMLElement {
 	const actions = el("div", {
 		class: "voice-actions",
@@ -747,19 +731,16 @@ function makeVoiceActions(
 		"aria-label": "Voice actions",
 	});
 	actions.append(
-		makeVoiceVariantButton("long", getLongText, "Speak the detailed spoken version", getHint),
-		makeVoiceVariantButton("medium", getMediumText, "Speak a summary of the answer", getHint),
-		makeVoiceVariantButton("short", getShortText, "Speak a brief summary of the answer", getHint),
+		makeVoiceVariantButton("long", getLongText, "Speak the detailed spoken version", getEntryId),
+		makeVoiceVariantButton("medium", getMediumText, "Speak a summary of the answer", getEntryId),
+		makeVoiceVariantButton(
+			"short",
+			getShortText,
+			"Speak a brief summary of the answer",
+			getEntryId,
+		),
 	);
 	return actions;
-}
-
-/**
- * Collapse whitespace — the one normalisation both ends of the --match hint
- * agree on (rendered text and raw session text wrap differently).
- */
-export function normaliseVoiceText(text: string): string {
-	return text.replace(/\s+/g, " ").trim();
 }
 
 /**
@@ -778,23 +759,6 @@ export function modelErrorNotice(errorMessage: string | undefined): string {
 		.trim()
 		.slice(0, 300);
 	return detail ? `Model returned an error: ${detail}` : "Model returned an error.";
-}
-
-/**
- * The hint identifying which reply a variant press is about: the opening words
- * of that message, whitespace-collapsed, quotes stripped (it travels inside a
- * slash-command argument). /voice-last otherwise always voices the NEWEST
- * reply, so pressing Short on an older message used to summarise the newest one
- * and display it under the newest row — the text never appeared where the
- * button was pressed.
- */
-export function voiceHintFor(text: string): string {
-	return normaliseVoiceText(text).replace(/"/g, "").slice(0, 60).trimEnd();
-}
-
-/** Does `text` (a candidate reply) match a hint sent with a voice-reply? */
-export function matchesVoiceHint(text: string, hint: string): boolean {
-	return normaliseVoiceText(text).toLowerCase().startsWith(hint.toLowerCase());
 }
 
 function makeVoiceTextSection(icon: string, label: string, text: string): HTMLElement {
@@ -827,21 +791,6 @@ export function updateVoiceTextBox(box: HTMLElement, m: VoiceTextSource): void {
 }
 
 /**
- * Find the .voice-text read-along box belonging to the last rendered
- * assistant message in the transcript. Used by the voice-reply handler
- * to refresh that box live when a spoken variant arrives — WITHOUT
- * depending on lastAssistantDom, which is a streaming-scoped handle that
- * is null by the time a /voice-last turn delivers its custom message
- * (turn_start clears it before the custom message_start arrives).
- * Returns null if no assistant row exists yet.
- */
-export function lastAssistantVoiceBox(): HTMLElement | null {
-	const rows = document.querySelectorAll<HTMLElement>("#messages .row-assistant");
-	const last = rows[rows.length - 1];
-	return last?.querySelector<HTMLElement>(".voice-text") ?? null;
-}
-
-/**
  * A spoken-variant speak button (LongTTS / MedTTS / ShortTTS),
  * shown on every assistant row. Two behaviors depending on whether the
  * variant has been generated yet:
@@ -860,7 +809,7 @@ export function makeVoiceVariantButton(
 	variant: "long" | "medium" | "short",
 	getText: () => string,
 	title: string,
-	getHint: () => string,
+	getEntryId: () => string | undefined,
 ): HTMLElement {
 	const icon = VOICE_ICONS[variant];
 	const label = variant === "long" ? "Long" : variant === "medium" ? "Med" : "Short";
@@ -875,11 +824,8 @@ export function makeVoiceVariantButton(
 		// Second press while this variant is still being written: cancel it.
 		// The row can be re-rendered mid-generation, leaving the pending button
 		// detached; its replacement counts as the same press.
-		const pending = state.pendingVoiceBtn;
-		if (
-			pending &&
-			(pending === btn || (!pending.isConnected && state.pendingVoiceVariant === variant))
-		) {
+		const entryId = getEntryId();
+		if (entryId && state.pendingVoiceEntryId === entryId && state.pendingVoiceVariant === variant) {
 			resetPendingVoice();
 			return;
 		}
@@ -889,16 +835,15 @@ export function makeVoiceVariantButton(
 			services.toggleSpeak?.(existing, btn);
 			return;
 		}
-		// Not generated yet — request generation of THIS variant only and
-		// queue it for autoplay. beginPendingVoice spins the button and raises
-		// the blue TTS banner ("generating…"; speakText() flips it to
-		// "synthesizing via <engine>…" once the spoken text arrives).
-		// The hint tells the extension WHICH reply this press is about, so a press
-		// on an older row voices that row instead of the newest one; it comes
-		// back on the variant and the handler merges onto the same message.
-		const hint = getHint();
-		beginPendingVoice(variant, btn, hint);
-		services.sendSlashCommand?.(`/voice-last ${variant}${hint ? ` --match "${hint}"` : ""}`);
+		if (!entryId || !/^[\w-]+$/.test(entryId)) {
+			showToast(
+				"This answer isn't available for rewriting yet. Wait for it to finish or reopen the chat.",
+				"warning",
+			);
+			return;
+		}
+		beginPendingVoice(variant, btn, entryId);
+		services.sendSlashCommand?.(`/voice-last ${variant} --entry ${entryId}`);
 	});
 	return btn;
 }
@@ -1575,7 +1520,7 @@ export function appendAssistantPlaceholder(
 				() => message.voiceLong ?? "",
 				() => message.voiceMedium ?? "",
 				() => message.voiceShort ?? "",
-				() => voiceHintFor(message.text),
+				() => message.entryId,
 			),
 		),
 	);

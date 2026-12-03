@@ -46,6 +46,7 @@ import { basename, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { Message } from "@earendil-works/pi-ai";
 import { truncate } from "../shared/content.js";
+import type { TranscriptMessage } from "../shared/protocol.js";
 import { GLOBAL_PROJECT_ID, projectIdForCwd } from "./projects.js";
 import { sessionDelegation } from "./session-delegations.js";
 import { readPinnedSessions } from "./session-pins.js";
@@ -1090,7 +1091,7 @@ export function browserReplayMessage(message: Message): Message {
  * ToolResultMessage`). The renderer can hand these straight to its existing
  * message-node projection.
  */
-export function readPiSessionMessages(cwd: string, sessionId: string): Message[] {
+export function readPiSessionMessages(cwd: string, sessionId: string): TranscriptMessage[] {
 	// Locate the JSONL via the shared first-line header check, then read
 	// just that one file (previously this rescanned the dir itself).
 	const file = findPiSessionFile(cwd, sessionId);
@@ -1099,8 +1100,7 @@ export function readPiSessionMessages(cwd: string, sessionId: string): Message[]
 	// Retain physical order (and therefore fork ordinals and pre-compaction
 	// history), but identify entries outside Pi's current parent chain. Keep
 	// only the small id/parent graph plus browser-safe messages in memory.
-	const messages: Message[] = [];
-	const messageIds: Array<string | null> = [];
+	const messages: TranscriptMessage[] = [];
 	const parents = new Map<string, string | null>();
 	let lastId: string | null = null;
 	let invalidGraph = false;
@@ -1133,8 +1133,10 @@ export function readPiSessionMessages(cwd: string, sessionId: string): Message[]
 			lastId = id;
 		}
 		if (type === "message" && e.message) {
-			messages.push(browserReplayMessage(e.message as Message));
-			messageIds.push(id);
+			messages.push({
+				...browserReplayMessage(e.message as Message),
+				...(id ? { _acbEntryId: id } : {}),
+			});
 		} else if (type === "custom_message") {
 			// Pi stores the posting time on the entry; live events use epoch milliseconds.
 			const timestamp = typeof e.timestamp === "string" ? Date.parse(e.timestamp) : NaN;
@@ -1144,8 +1146,8 @@ export function readPiSessionMessages(cwd: string, sessionId: string): Message[]
 				content: e.content,
 				details: e.details,
 				timestamp: Number.isFinite(timestamp) ? timestamp : undefined,
-			} as unknown as Message);
-			messageIds.push(id);
+				...(id ? { _acbEntryId: id } : {}),
+			} as unknown as TranscriptMessage);
 		}
 	});
 	const active = new Set<string>();
@@ -1170,9 +1172,9 @@ export function readPiSessionMessages(cwd: string, sessionId: string): Message[]
 			...messages,
 		];
 	}
-	return messages.map((message, index) =>
-		messageIds[index] && !active.has(messageIds[index]!)
-			? ({ ...message, _acbInactiveBranch: true } as unknown as Message)
+	return messages.map((message) =>
+		message._acbEntryId && !active.has(message._acbEntryId)
+			? { ...message, _acbInactiveBranch: true }
 			: message,
 	);
 }

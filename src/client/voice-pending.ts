@@ -4,14 +4,59 @@
  * which finished reply voice mode should speak. DOM-free so it can be unit-tested.
  */
 
-export type VoiceVariant = "long" | "medium" | "short";
+import type { PersistedMessage } from "./state.js";
 
-/** The `details` of a voice-reply custom message (one variant plus the echoed --match hint). */
+export type VoiceVariant = "long" | "medium" | "short";
+type Answer = Extract<PersistedMessage, { kind: "assistant" }>;
+
+/** One or more spoken variants and the ID of their source Pi entry. */
 export interface VoiceReplyDetails {
 	long?: string;
 	medium?: string;
 	short?: string;
+	entryId?: string;
+	/** Read-only compatibility with older transcripts. */
 	match?: string;
+}
+
+/** Use exactly the same merge for live and replay; never fall back on an explicit miss. */
+export function mergeVoiceReply(
+	messages: readonly PersistedMessage[],
+	details: VoiceReplyDetails,
+	inactive = false,
+): Answer | undefined {
+	let target: Answer | undefined;
+	const legacyMatch = typeof details.match === "string" ? normalise(details.match) : "";
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const row = messages[i];
+		if (row.kind !== "assistant") continue;
+		if (details.entryId !== undefined) {
+			if (!details.entryId || row.entryId !== details.entryId) continue;
+		} else {
+			if (Boolean(row.inactiveBranch) !== inactive || !row.text.trim()) continue;
+			if (
+				details.match !== undefined &&
+				(!legacyMatch || !normalise(row.text).startsWith(legacyMatch))
+			)
+				continue;
+			if (details.match === undefined) {
+				target = row; // Old unaddressed records meant the latest reply.
+				break;
+			}
+		}
+		if (target) return undefined; // Ambiguous legacy hint or malformed duplicated entry ID.
+		target = row;
+	}
+	if (target) {
+		if (typeof details.long === "string") target.voiceLong = details.long;
+		if (typeof details.medium === "string") target.voiceMedium = details.medium;
+		if (typeof details.short === "string") target.voiceShort = details.short;
+	}
+	return target;
+}
+
+function normalise(text: string): string {
+	return text.replace(/\s+/g, " ").trim().toLowerCase();
 }
 
 /**
@@ -20,18 +65,17 @@ export interface VoiceReplyDetails {
  * the extension tied to another row than the one pressed.
  */
 export function pendingReplyText(
-	pending: { variant: VoiceVariant | null; hint: string | null },
+	pending: { variant: VoiceVariant | null; entryId: string | null },
 	details: VoiceReplyDetails,
 ): string | null {
-	if (!pending.variant) return null;
-	if (details.match !== undefined && details.match !== pending.hint) return null;
-	return details[pending.variant]?.trim() || null;
+	if (!pending.variant || !pending.entryId || details.entryId !== pending.entryId) return null;
+	const spoken = details[pending.variant];
+	return typeof spoken === "string" ? spoken.trim() || null : null;
 }
 
 /**
- * Timestamp of a finished run's last assistant reply, or null when there is
- * nothing to speak (aborted, errored, or no text). It identifies the reply so
- * voice mode voices each one only once.
+ * Timestamp of the run's final assistant event if it finished with speakable
+ * text; the live turn, not this timestamp, supplies the persisted entry ID.
  */
 export function voiceableReplyStamp(messages: unknown): number | null {
 	if (!Array.isArray(messages)) return null;

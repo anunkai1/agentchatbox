@@ -3,32 +3,30 @@ import { pendingReplyText, voiceableReplyStamp } from "../src/client/voice-pendi
 
 describe("pendingReplyText", () => {
 	it("plays the variant the pending request asked for", () => {
-		expect(pendingReplyText({ variant: "medium", hint: null }, { medium: " spoken " })).toBe(
-			"spoken",
-		);
+		expect(
+			pendingReplyText({ variant: "medium", entryId: "a" }, { medium: " spoken ", entryId: "a" }),
+		).toBe("spoken");
 	});
 
 	it("stays silent when nothing is pending (cancelled, or voice mode off)", () => {
-		expect(pendingReplyText({ variant: null, hint: null }, { long: "words" })).toBeNull();
+		expect(
+			pendingReplyText({ variant: null, entryId: null }, { long: "words", entryId: "a" }),
+		).toBeNull();
 	});
 
 	it("ignores a reply carrying a different variant", () => {
-		expect(pendingReplyText({ variant: "short", hint: null }, { long: "words" })).toBeNull();
-		expect(pendingReplyText({ variant: "short", hint: null }, { short: "  " })).toBeNull();
+		expect(
+			pendingReplyText({ variant: "short", entryId: "a" }, { long: "words", entryId: "a" }),
+		).toBeNull();
+		expect(
+			pendingReplyText({ variant: "short", entryId: "a" }, { short: "  ", entryId: "a" }),
+		).toBeNull();
 	});
 
-	it("ignores a reply the extension tied to another row", () => {
-		expect(
-			pendingReplyText({ variant: "long", hint: "row a" }, { long: "words", match: "row b" }),
-		).toBeNull();
-		expect(
-			pendingReplyText({ variant: "long", hint: null }, { long: "words", match: "row b" }),
-		).toBeNull();
-		expect(
-			pendingReplyText({ variant: "long", hint: "row a" }, { long: "words", match: "row a" }),
-		).toBe("words");
-		// No echoed hint (the extension could not match it): still this press's reply.
-		expect(pendingReplyText({ variant: "long", hint: "row a" }, { long: "words" })).toBe("words");
+	it("never autoplays a variant for a different entry or a legacy unaddressed result", () => {
+		const pending = { variant: "long", entryId: "a" } as const;
+		expect(pendingReplyText(pending, { long: "different answer", entryId: "b" })).toBeNull();
+		expect(pendingReplyText(pending, { long: "legacy" })).toBeNull();
 	});
 });
 

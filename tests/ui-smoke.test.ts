@@ -64,6 +64,10 @@ while IFS= read -r line; do
       ;;
     "prompt")
       raw_text="$(echo "$line" | jq -r '.message // ""')"
+      if [[ "$raw_text" == '/voice-last '* ]]; then
+        echo "$line" | jq -c '{type:"response",command:"prompt",success:true,id:.id,data:{disposition:"handled"}}'
+        continue
+      fi
       behavior="$(echo "$line" | jq -r '.streamingBehavior // ""')"
       if [ "$raw_text" = "__stream__" ]; then
         streaming=1
@@ -87,6 +91,7 @@ while IFS= read -r line; do
       echo "{\\"type\\":\\"message_start\\",\\"message\\":$reply}"
       echo "{\\"type\\":\\"message_update\\",\\"message\\":$reply}"
       echo "{\\"type\\":\\"message_end\\",\\"message\\":$reply}"
+      echo "{\\"type\\":\\"extension_ui_request\\",\\"method\\":\\"setStatus\\",\\"statusKey\\":\\"assistant-entry\\",\\"statusText\\":\\"reply-$n\\"}"
       echo "{\\"type\\":\\"turn_end\\",\\"message\\":$reply,\\"toolResults\\":[]}"
       echo "{\\"type\\":\\"agent_end\\",\\"messages\\":[$reply],\\"willRetry\\":false}"
       ;;
@@ -1486,10 +1491,8 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 				expect(await page.locator("#input").inputValue()).toBe("");
 				await expect
 					.poll(() => lastPrompt().message)
-					.toBe(mode === "V+" ? "/voice-last long" : "recorded in V");
-				// A second reply means the fake Pi received the automatic voice request.
-				if (mode === "V+") await expect.poll(() => messages(page).innerText()).toContain("reply 2");
-				else expect(await messages(page).innerText()).not.toContain("reply 2");
+					.toBe(mode === "V+" ? "/voice-last long --entry reply-1" : "recorded in V");
+				expect(await messages(page).innerText()).not.toContain("reply 2");
 			}
 		} finally {
 			await page.close();
@@ -4247,6 +4250,103 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 		await page.close();
 	});
 
+	it("shows unsolicited Pi prompts and binds a rewrite to the same live and replayed answer", async () => {
+		const { page } = await openPage("/");
+		const commands: string[] = [];
+		const said = '"Same" opening for both answers.';
+		const user = {
+			role: "user",
+			content: [{ type: "text", text: "Workflow prompt" }],
+			timestamp: 1000,
+		};
+		const answer = { role: "assistant", content: [{ type: "text", text: said }], timestamp: 1000 };
+		const voice = {
+			role: "custom",
+			customType: "voice-reply",
+			details: { entryId: "reply-a", short: "Only first answer" },
+		};
+		let reconnect = false;
+		let savedSpeech = voice.details.short;
+		let dropConnection: (() => Promise<void>) | undefined;
+		await page.route("**/api/tts/**", (route) => route.fulfill({ status: 503, body: "test" }));
+		await page.route("**/api/tts", (route) => route.fulfill({ status: 503, body: "test" }));
+		await page.routeWebSocket(/\/api\/chat$/, (ws) => {
+			dropConnection = () => ws.close({ code: 1001, reason: "test reconnect" });
+			const send = (frame: unknown) => ws.send(JSON.stringify(frame));
+			const event = (e: unknown) => send({ type: "event", event: e });
+			ws.onMessage((raw) => {
+				const message = JSON.parse(String(raw));
+				if (message.type === "prompt") commands.push(message.text);
+				if (message.type !== "init") return;
+				send({
+					type: "ready",
+					sessionId: "entry-fixture",
+					modelId: "fixture",
+					provider: "venice",
+					thinkingLevel: "off",
+				});
+				if (reconnect) {
+					send({
+						type: "transcript",
+						sessionId: "entry-fixture",
+						messages: [
+							user,
+							{ ...answer, _acbEntryId: "reply-a" },
+							user,
+							{ ...answer, _acbEntryId: "reply-b" },
+							{ ...voice, details: { ...voice.details, short: savedSpeech } },
+						],
+					});
+					return;
+				}
+				for (const id of ["reply-a", "reply-b"]) {
+					event({ type: "turn_start" });
+					event({ type: "message_start", message: user });
+					event({ type: "message_end", message: user });
+					event({ type: "message_start", message: answer });
+					event({ type: "message_end", message: answer });
+					event({
+						type: "extension_ui_request",
+						method: "setStatus",
+						statusKey: "assistant-entry",
+						statusText: id,
+					});
+					event({ type: "turn_end", message: answer });
+				}
+				event({ type: "message_start", message: voice });
+			});
+		});
+		try {
+			await page.reload();
+			const answers = page.locator(".row-assistant");
+			await expect.poll(() => answers.count()).toBe(2);
+			await expect.poll(() => page.locator(".row-user").count()).toBe(2);
+			await expect
+				.poll(() => answers.first().locator(".voice-text").innerText())
+				.toContain("Only first answer");
+			expect(await answers.last().locator(".voice-text").isHidden()).toBe(true);
+			await answers.last().locator('[data-voice-variant="medium"]').click();
+			await expect.poll(() => commands).toEqual(["/voice-last medium --entry reply-b"]);
+			reconnect = true;
+			await page.reload();
+			await expect.poll(() => answers.count()).toBe(2);
+			await expect
+				.poll(() => answers.first().locator(".voice-text").innerText())
+				.toContain("Only first answer");
+			expect(await answers.last().locator(".voice-text").isHidden()).toBe(true);
+			// The newest answer and message count are unchanged. A soft reconnect
+			// must still paint a rewrite that finished on the older answer.
+			savedSpeech = "First answer rewritten while detached";
+			await dropConnection!();
+			await expect
+				.poll(() => answers.first().locator(".voice-text").innerText())
+				.toContain(savedSpeech);
+			expect(await answers.last().locator(".voice-text").isHidden()).toBe(true);
+		} finally {
+			await page.close();
+		}
+	});
+
 	it("renders replayed and live worker reports with normal answer controls, leaving parent notes compact", async () => {
 		const { page } = await openPage("/");
 		const prompts: string[] = [];
@@ -4254,6 +4354,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 		const report = {
 			role: "custom",
 			customType: "note",
+			_acbEntryId: "older-report",
 			content: "✅ Worker done: Fix page\n\nFixed and checked.",
 			timestamp: 1000,
 			details: { source: "delegate-telegram", worker: "w-1", seq: 1 },
@@ -4288,16 +4389,24 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 						],
 					}),
 				);
-				emitReport = () =>
-					ws.send(
-						JSON.stringify({
-							type: "event",
-							event: {
-								type: "message_start",
-								message: { ...report, content: "Live worker report", timestamp: 2000 },
-							},
-						}),
-					);
+				emitReport = () => {
+					const sendEvent = (event: unknown) => ws.send(JSON.stringify({ type: "event", event }));
+					sendEvent({
+						type: "message_start",
+						message: {
+							...report,
+							_acbEntryId: undefined,
+							content: "Live worker report",
+							timestamp: 2000,
+						},
+					});
+					sendEvent({
+						type: "extension_ui_request",
+						method: "setStatus",
+						statusKey: "worker-report-entry",
+						statusText: "live-report",
+					});
+				};
 			});
 		});
 		try {
@@ -4334,7 +4443,9 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			expect(await posted.innerText()).toContain("29 November 2026, 12:12am · ");
 			await answers.nth(0).locator('[data-voice-variant="short"]').click();
 			await expect.poll(() => prompts.length).toBe(1);
-			expect(prompts[0]).toContain('/voice-last short --match "✅ Worker done: Fix page');
+			expect(prompts[0]).toBe("/voice-last short --entry older-report");
+			await answers.nth(1).locator('[data-voice-variant="short"]').click();
+			await expect.poll(() => prompts[1]).toBe("/voice-last short --entry live-report");
 		} finally {
 			await page.close();
 		}

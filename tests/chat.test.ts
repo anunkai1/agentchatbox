@@ -903,7 +903,10 @@ describe("mountChatWs — pi subprocess pipe", () => {
 		}
 	});
 
-	it("strips image payloads during live delivery, reattach replay and run completion", async () => {
+	it("strips image payloads and replays each in-flight user prompt only once", async () => {
+		const dir = join(sessionsRoot!, "--tmp--");
+		mkdirSync(dir, { recursive: true });
+		const file = join(dir, "image-projection-session.jsonl");
 		writeFileSync(
 			fakePiPath!,
 			`#!${process.execPath}
@@ -915,6 +918,7 @@ const user = { role: 'user', content: [text, image], timestamp: 1 };
 const result = { content: [text, image], details: { raw: 'PRIVATE_PROVIDER_DATA' } };
 const tool = { role: 'toolResult', toolCallId: 'call-1', ...result };
 const assistant = { role: 'assistant', content: [{ type: 'text', text: 'done' }] };
+const file = ${JSON.stringify(file)};
 createInterface({ input: process.stdin }).on('line', (line) => {
   const command = JSON.parse(line);
   if (command.type === 'get_state') {
@@ -923,6 +927,12 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     send({ type: 'agent_start' });
     send({ type: 'turn_start' });
     send({ type: 'message_start', message: user });
+    send({ type: 'message_end', message: user });
+    require('node:fs').writeFileSync(file, [
+      { type: 'session', version: 3, id: 'image-projection-session', cwd: '/tmp' },
+      { type: 'message', id: 'saved-user', parentId: null, message: user },
+    ].map((row) => JSON.stringify(row)).join('\\n') + '\\n');
+    send({ type: 'message_start', message: user }); // same timestamp and text, not yet saved
     send({ type: 'tool_execution_update', toolCallId: 'call-1', partialResult: result });
     send({ type: 'tool_execution_end', toolCallId: 'call-1', result });
   } else if (command.type === 'abort') {
@@ -948,6 +958,15 @@ createInterface({ input: process.stdin }).on('line', (line) => {
 			second = await connectClient();
 			second.ws.send(JSON.stringify({ ...init, sessionId: "image-projection-session" }));
 			expect(await waitForEventOfType(second.inbox, "tool_execution_end", 0, 3000)).toHaveLength(1);
+			const starts = (inbox: Inbox) =>
+				inbox
+					.all()
+					.filter((m) => m.type === "event" && (m.event as AnyMsg).type === "message_start");
+			expect(starts(first.inbox)).toHaveLength(2);
+			expect(starts(second.inbox)).toHaveLength(1);
+			expect(second.inbox.all().find((m) => m.type === "transcript")?.messages).toMatchObject([
+				{ _acbEntryId: "saved-user" },
+			]);
 			for (const inbox of [first.inbox, second.inbox]) {
 				const events = inbox.all().filter((m) => m.type === "event");
 				const encoded = JSON.stringify(events);
@@ -994,6 +1013,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     status('external-runner:activity', 'reading a file'); // a one-off live step, not state
     status('model-sync', '1'); // transient model-sync pulse, triggers one get_state and is not replayed
     status('model-sync', undefined);
+    status('assistant-entry', 'native-answer'); // live identity, never cached as status
+    status('worker-report-entry', 'worker-answer');
     status('codex-fast', 'Enabled');
     status('codex-fast', undefined); // cleared: must not come back
     send({ type: 'agent_start' });

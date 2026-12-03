@@ -4,22 +4,22 @@ import { describe, expect, it, vi } from "vitest";
 // Exercise the actual auto-read gate without booting main.ts's browser application.
 const main = readFileSync("src/client/main.ts", "utf8");
 const body = main.match(
-	/function autoVoiceReply\(stamp: number \| null\): void \{([\s\S]*?)\n\}/,
+	/function autoVoiceReply\(entryId: string \| undefined\): void \{([\s\S]*?)\n\}/,
 )?.[1];
 if (!body) throw new Error("autoVoiceReply not found");
 
 function harness() {
 	let active = false;
 	const state = { voiceMode: "reply", sessionId: "previous-relay", compaction: false };
-	const speak = vi.fn();
+	const speak = vi.fn(() => true);
 	const run = new Function(
 		"state",
 		"isVoiceTestActive",
 		"beginPendingVoice",
 		"sendPromptHook",
 		"document",
-		`let sessionSwitch = false; let lastAutoVoicedStamp = null;
-		return (stamp) => { ${body} };`,
+		`let sessionSwitch = false; let lastAutoVoiced;
+		return (entryId) => { ${body} };`,
 	)(state, () => active, vi.fn(), speak, { visibilityState: "visible" });
 	return {
 		run,
@@ -34,22 +34,22 @@ describe("Relay and V+ playback ownership", () => {
 	it("suppresses V+ while voice owns playback, preventing double speech", () => {
 		const h = harness();
 		h.setActive(true);
-		h.run(1);
+		h.run("first-entry");
 		expect(h.speak).not.toHaveBeenCalled();
 	});
-	it("restores V+ in the same session after voice ends, without consuming its stamp", () => {
+	it("restores V+ after voice ends, without consuming the suppressed entry ID", () => {
 		const h = harness();
 		h.setActive(true);
-		h.run(1);
+		h.run("first-entry");
 		h.setActive(false);
-		h.run(1);
-		h.run(1);
-		expect(h.speak).toHaveBeenCalledExactlyOnceWith("/voice-last long");
+		h.run("first-entry");
+		h.run("first-entry");
+		expect(h.speak).toHaveBeenCalledExactlyOnceWith("/voice-last long --entry first-entry");
 	});
 	it("does not suppress a reopened historical Relay session", () => {
 		const h = harness();
-		h.run(2);
-		expect(h.speak).toHaveBeenCalledExactlyOnceWith("/voice-last long");
+		h.run("second-entry");
+		expect(h.speak).toHaveBeenCalledExactlyOnceWith("/voice-last long --entry second-entry");
 	});
 	it("ties playback ownership to ending/disposal, not the persistent display set", () => {
 		const voice = readFileSync("src/client/voice-test.ts", "utf8");

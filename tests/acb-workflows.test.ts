@@ -44,6 +44,16 @@ describe("ACB pi workflows", () => {
 		}
 	});
 
+	it("publishes the persisted Pi assistant ID, not its timestamp, to RPC clients only", () => {
+		const turnEnded = harness().events.get("turn_end");
+		const setStatus = vi.fn();
+		const event = { messageEntryId: "c012abcd", message: { timestamp: 42 } };
+		turnEnded?.(event, { mode: "interactive", ui: { setStatus } });
+		expect(setStatus).not.toHaveBeenCalled();
+		turnEnded?.(event, { mode: "rpc", ui: { setStatus } });
+		expect(setStatus.mock.calls).toEqual([["assistant-entry", "c012abcd"]]);
+	});
+
 	it("registers every workflow as a pi command", () => {
 		const { handlers } = harness();
 		expect([...handlers.keys()]).toEqual(WORKFLOW_COMMANDS.map((command) => command.name));
