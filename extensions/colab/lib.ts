@@ -1,13 +1,18 @@
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, statSync } from "node:fs";
-import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createReadStream, createWriteStream, existsSync, readFileSync, statSync } from "node:fs";
+import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const DEFAULT_COLAB_BIN =
 	process.env.COLAB_BIN?.trim() || join(homedir(), ".local", "bin", "colab");
+
+export function resolveColabBin(): string {
+	return process.env.COLAB_BIN?.trim() || DEFAULT_COLAB_BIN;
+}
+
 export const DEFAULT_IDLE_MINUTES = 30;
 export const MAX_IDLE_MINUTES = 240;
 export const DEFAULT_TASK_TIMEOUT_MS = 20 * 60 * 1000;
@@ -194,7 +199,7 @@ export function formatStatusSnapshot(snap: ColabStatusSnapshot): string {
 export function runColabCli(
 	args: string[],
 	options: RunCommandOptions = {},
-	bin = DEFAULT_COLAB_BIN,
+	bin = resolveColabBin(),
 ): Promise<CommandOutput> {
 	return new Promise((resolvePromise, rejectPromise) => {
 		const child = execFile(
@@ -359,7 +364,7 @@ export async function uploadFileToColab(opts: {
 	const name = validateSessionName(opts.session);
 	const localPath = resolveLocalInputPath(opts.localPath, opts.uploadsDir);
 	const bytes = statSync(localPath).size;
-	const bin = opts.bin ?? DEFAULT_COLAB_BIN;
+	const bin = opts.bin ?? resolveColabBin();
 
 	await new Promise<void>((resolvePromise, rejectPromise) => {
 		const child = spawn(
@@ -432,7 +437,7 @@ export async function downloadFileFromColab(opts: {
 		uploadsDir,
 		`.tmp-${process.pid}-${randomBytes(4).toString("hex")}-${filename}`,
 	);
-	const bin = opts.bin ?? DEFAULT_COLAB_BIN;
+	const bin = opts.bin ?? resolveColabBin();
 
 	try {
 		await new Promise<void>((resolvePromise, rejectPromise) => {
@@ -517,42 +522,430 @@ export async function downloadFileFromColab(opts: {
 	}
 }
 
-export class IdleStopManager {
-	private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+export interface ColabActiveOp {
+	pid: number;
+	startedAt: number;
+}
 
-	schedule(
-		session: string,
-		minutes: number,
-		onExpire: (session: string) => Promise<void> | void,
-	): void {
-		this.clear(session);
-		if (!Number.isFinite(minutes) || minutes <= 0) return;
-		const clamped = Math.min(minutes, MAX_IDLE_MINUTES);
-		const timer = setTimeout(
-			() => {
-				this.timers.delete(session);
-				void Promise.resolve(onExpire(session)).catch(() => {});
-			},
-			clamped * 60 * 1000,
-		);
-		timer.unref();
-		this.timers.set(session, timer);
+export interface ColabRuntimeLease {
+	session: string;
+	generation: number;
+	idleMinutes: number;
+	expiresAt: number | null;
+	updatedAt: number;
+	activeOps: Record<string, ColabActiveOp>;
+}
+
+export interface ColabLeaseStoreOptions {
+	dir?: string;
+	now?: () => number;
+	isPidAlive?: (pid: number) => boolean;
+	onWatchdogNeeded?: (dir: string) => void;
+}
+
+export interface SweepColabLeasesResult {
+	stopped: string[];
+	remainingTimedLeases: number;
+	nextExpiryAt: number | null;
+}
+
+const LEASE_LOCK_STALE_MS = 60_000;
+const LEASE_LOCK_TIMEOUT_MS = 65_000;
+const ALREADY_STOPPED_RE = /\bnot found\b|no active session|does not exist/i;
+
+export function resolveColabLeasesDir(): string {
+	return (
+		process.env.ACB_COLAB_LEASES_DIR?.trim() || join(homedir(), ".config", "acb", "colab-leases")
+	);
+}
+
+export function isProcessAlive(pid: number): boolean {
+	if (!Number.isInteger(pid) || pid <= 0) return false;
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (err) {
+		return (err as NodeJS.ErrnoException).code === "EPERM";
 	}
+}
 
-	clear(session: string): void {
-		const timer = this.timers.get(session);
-		if (timer) {
-			clearTimeout(timer);
-			this.timers.delete(session);
+function normalizeIdleMinutes(minutes: number): number {
+	if (!Number.isFinite(minutes) || minutes <= 0) return 0;
+	return Math.min(minutes, MAX_IDLE_MINUTES);
+}
+
+function parseLeaseJson(raw: string, fallbackSession: string): ColabRuntimeLease | null {
+	try {
+		const parsed = JSON.parse(raw) as Partial<ColabRuntimeLease>;
+		if (!parsed || typeof parsed !== "object") return null;
+		const session =
+			typeof parsed.session === "string" && SESSION_NAME_RE.test(parsed.session)
+				? parsed.session
+				: fallbackSession;
+		const generation =
+			typeof parsed.generation === "number" && Number.isFinite(parsed.generation)
+				? parsed.generation
+				: 0;
+		const idleMinutes =
+			typeof parsed.idleMinutes === "number" && Number.isFinite(parsed.idleMinutes)
+				? normalizeIdleMinutes(parsed.idleMinutes)
+				: 0;
+		const expiresAt =
+			typeof parsed.expiresAt === "number" && Number.isFinite(parsed.expiresAt)
+				? parsed.expiresAt
+				: null;
+		const updatedAt =
+			typeof parsed.updatedAt === "number" && Number.isFinite(parsed.updatedAt)
+				? parsed.updatedAt
+				: 0;
+		const activeOps: Record<string, ColabActiveOp> = {};
+		if (parsed.activeOps && typeof parsed.activeOps === "object") {
+			for (const [opId, op] of Object.entries(parsed.activeOps)) {
+				if (
+					op &&
+					typeof op === "object" &&
+					typeof op.pid === "number" &&
+					Number.isInteger(op.pid) &&
+					op.pid > 0 &&
+					typeof op.startedAt === "number" &&
+					Number.isFinite(op.startedAt)
+				) {
+					activeOps[opId] = { pid: op.pid, startedAt: op.startedAt };
+				}
+			}
+		}
+		return { session, generation, idleMinutes, expiresAt, updatedAt, activeOps };
+	} catch {
+		return null;
+	}
+}
+
+async function readLockOwnerPid(lockPath: string): Promise<number | null> {
+	try {
+		const text = (await readFile(lockPath, "utf8")).trim();
+		const pid = Number(text);
+		return Number.isInteger(pid) && pid > 0 ? pid : null;
+	} catch {
+		return null;
+	}
+}
+
+async function withSessionLock<T>(dir: string, session: string, fn: () => Promise<T>): Promise<T> {
+	await mkdir(dir, { recursive: true, mode: 0o700 });
+	const lockPath = join(dir, `.${session}.lock`);
+	const deadline = Date.now() + LEASE_LOCK_TIMEOUT_MS;
+
+	while (true) {
+		try {
+			const handle = await open(lockPath, "wx", 0o600);
+			try {
+				await handle.writeFile(String(process.pid), "utf8");
+			} finally {
+				await handle.close();
+			}
+			break;
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+			// Break stale locks left behind by dead processes or ancient timestamps.
+			try {
+				const [ownerPid, st] = await Promise.all([readLockOwnerPid(lockPath), stat(lockPath)]);
+				const deadOwner = ownerPid !== null && !isProcessAlive(ownerPid);
+				const expiredLock = Date.now() - st.mtimeMs > LEASE_LOCK_STALE_MS;
+				if (deadOwner || expiredLock) {
+					await rm(lockPath, { force: true }).catch(() => {});
+					continue;
+				}
+			} catch (statErr) {
+				if ((statErr as NodeJS.ErrnoException).code === "ENOENT") continue;
+			}
+			if (Date.now() >= deadline) {
+				throw new Error(`Timed out acquiring Colab lease lock for '${session}'`);
+			}
+			await new Promise((r) => setTimeout(r, 25));
 		}
 	}
 
-	clearAll(): void {
-		for (const timer of this.timers.values()) clearTimeout(timer);
-		this.timers.clear();
+	try {
+		return await fn();
+	} finally {
+		await rm(lockPath, { force: true }).catch(() => {});
+	}
+}
+
+export class ColabLeaseStore {
+	private readonly explicitDir?: string;
+	private readonly now: () => number;
+	private readonly isPidAlive: (pid: number) => boolean;
+	private readonly onWatchdogNeeded?: (dir: string) => void;
+
+	constructor(options: ColabLeaseStoreOptions = {}) {
+		this.explicitDir = options.dir;
+		this.now = options.now ?? (() => Date.now());
+		this.isPidAlive = options.isPidAlive ?? isProcessAlive;
+		this.onWatchdogNeeded = options.onWatchdogNeeded;
 	}
 
-	has(session: string): boolean {
-		return this.timers.has(session);
+	get dir(): string {
+		return this.explicitDir ?? resolveColabLeasesDir();
 	}
+
+	private leasePath(session: string): string {
+		return join(this.dir, `${session}.json`);
+	}
+
+	private pruneActiveOps(activeOps: Record<string, ColabActiveOp>): {
+		pruned: Record<string, ColabActiveOp>;
+		changed: boolean;
+	} {
+		const pruned: Record<string, ColabActiveOp> = {};
+		let changed = false;
+		for (const [opId, op] of Object.entries(activeOps)) {
+			if (this.isPidAlive(op.pid)) {
+				pruned[opId] = op;
+			} else {
+				changed = true;
+			}
+		}
+		return { pruned, changed };
+	}
+
+	private async readRaw(session: string): Promise<ColabRuntimeLease | null> {
+		try {
+			const raw = await readFile(this.leasePath(session), "utf8");
+			return parseLeaseJson(raw, session);
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+			return null;
+		}
+	}
+
+	private async writeAtomic(lease: ColabRuntimeLease): Promise<void> {
+		const dir = this.dir;
+		await mkdir(dir, { recursive: true, mode: 0o700 });
+		const tempPath = join(
+			dir,
+			`.tmp-${process.pid}-${randomBytes(4).toString("hex")}-${lease.session}.json`,
+		);
+		try {
+			await writeFile(tempPath, JSON.stringify(lease), { encoding: "utf8", mode: 0o600 });
+			await rename(tempPath, this.leasePath(lease.session));
+		} catch (err) {
+			await rm(tempPath, { force: true }).catch(() => {});
+			throw err;
+		}
+	}
+
+	async get(session: string): Promise<ColabRuntimeLease | null> {
+		const name = validateSessionName(session);
+		return this.readRaw(name);
+	}
+
+	async list(): Promise<ColabRuntimeLease[]> {
+		let entries: string[];
+		try {
+			entries = await readdir(this.dir);
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+			throw err;
+		}
+		const leases: ColabRuntimeLease[] = [];
+		for (const entry of entries) {
+			if (entry.startsWith(".") || !entry.endsWith(".json")) continue;
+			const session = entry.slice(0, -".json".length);
+			if (!SESSION_NAME_RE.test(session)) continue;
+			const lease = await this.readRaw(session);
+			if (lease) leases.push(lease);
+		}
+		return leases;
+	}
+
+	async schedule(session: string, idleMinutes?: number): Promise<ColabRuntimeLease> {
+		const name = validateSessionName(session);
+		const dir = this.dir;
+		const lease = await withSessionLock(dir, name, async () => {
+			const existing = await this.readRaw(name);
+			const { pruned } = this.pruneActiveOps(existing?.activeOps ?? {});
+			const mins = normalizeIdleMinutes(
+				idleMinutes !== undefined ? idleMinutes : (existing?.idleMinutes ?? DEFAULT_IDLE_MINUTES),
+			);
+			const nowMs = this.now();
+			const updated: ColabRuntimeLease = {
+				session: name,
+				generation: (existing?.generation ?? 0) + 1,
+				idleMinutes: mins,
+				expiresAt: mins > 0 ? nowMs + mins * 60_000 : null,
+				updatedAt: nowMs,
+				activeOps: pruned,
+			};
+			await this.writeAtomic(updated);
+			return updated;
+		});
+		if (lease.idleMinutes > 0) {
+			this.onWatchdogNeeded?.(dir);
+		}
+		return lease;
+	}
+
+	async acquireOp(session: string, pid = process.pid): Promise<string> {
+		const name = validateSessionName(session);
+		const dir = this.dir;
+		const opId = `${pid}-${randomBytes(4).toString("hex")}`;
+		const lease = await withSessionLock(dir, name, async () => {
+			const existing = await this.readRaw(name);
+			const { pruned } = this.pruneActiveOps(existing?.activeOps ?? {});
+			const nowMs = this.now();
+			const mins = existing ? existing.idleMinutes : DEFAULT_IDLE_MINUTES;
+			pruned[opId] = { pid, startedAt: nowMs };
+			const updated: ColabRuntimeLease = {
+				session: name,
+				generation: (existing?.generation ?? 0) + 1,
+				idleMinutes: mins,
+				expiresAt: existing ? existing.expiresAt : mins > 0 ? nowMs + mins * 60_000 : null,
+				updatedAt: nowMs,
+				activeOps: pruned,
+			};
+			await this.writeAtomic(updated);
+			return updated;
+		});
+		if (lease.idleMinutes > 0) {
+			this.onWatchdogNeeded?.(dir);
+		}
+		return opId;
+	}
+
+	async releaseOp(
+		session: string,
+		opId: string,
+		idleMinutes?: number,
+	): Promise<ColabRuntimeLease | null> {
+		const name = validateSessionName(session);
+		const dir = this.dir;
+		const lease = await withSessionLock(dir, name, async () => {
+			const existing = await this.readRaw(name);
+			if (!existing) return null;
+			const nextOps = { ...existing.activeOps };
+			delete nextOps[opId];
+			const { pruned } = this.pruneActiveOps(nextOps);
+			const mins = normalizeIdleMinutes(
+				idleMinutes !== undefined ? idleMinutes : existing.idleMinutes,
+			);
+			const nowMs = this.now();
+			const updated: ColabRuntimeLease = {
+				session: name,
+				generation: existing.generation + 1,
+				idleMinutes: mins,
+				expiresAt: mins > 0 ? nowMs + mins * 60_000 : null,
+				updatedAt: nowMs,
+				activeOps: pruned,
+			};
+			await this.writeAtomic(updated);
+			return updated;
+		});
+		if (lease && lease.idleMinutes > 0) {
+			this.onWatchdogNeeded?.(dir);
+		}
+		return lease;
+	}
+
+	async clear(session: string): Promise<void> {
+		const name = validateSessionName(session);
+		await withSessionLock(this.dir, name, async () => {
+			await rm(this.leasePath(name), { force: true });
+		});
+	}
+
+	async clearAll(): Promise<void> {
+		const leases = await this.list();
+		for (const lease of leases) {
+			await this.clear(lease.session);
+		}
+	}
+
+	async sweepSession(
+		session: string,
+		stopSession: (session: string) => Promise<unknown>,
+		nowMs = this.now(),
+	): Promise<{ stopped: boolean; timed: boolean; nextExpiryAt: number | null }> {
+		const name = validateSessionName(session);
+		return withSessionLock(this.dir, name, async () => {
+			const lease = await this.readRaw(name);
+			if (!lease) return { stopped: false, timed: false, nextExpiryAt: null };
+			const { pruned, changed } = this.pruneActiveOps(lease.activeOps);
+			if (changed) {
+				await this.writeAtomic({ ...lease, activeOps: pruned });
+			}
+			if (lease.idleMinutes <= 0 || lease.expiresAt === null) {
+				return { stopped: false, timed: false, nextExpiryAt: null };
+			}
+			if (Object.keys(pruned).length > 0) {
+				return { stopped: false, timed: true, nextExpiryAt: null };
+			}
+			if (lease.expiresAt > nowMs) {
+				return { stopped: false, timed: true, nextExpiryAt: lease.expiresAt };
+			}
+
+			try {
+				await stopSession(name);
+				await rm(this.leasePath(name), { force: true });
+				return { stopped: true, timed: false, nextExpiryAt: null };
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				if (ALREADY_STOPPED_RE.test(msg)) {
+					await rm(this.leasePath(name), { force: true });
+					return { stopped: false, timed: false, nextExpiryAt: null };
+				}
+				return { stopped: false, timed: true, nextExpiryAt: null };
+			}
+		});
+	}
+}
+
+export async function sweepExpiredColabLeases(
+	store: ColabLeaseStore,
+	stopSession: (session: string) => Promise<unknown>,
+	nowMs?: number,
+): Promise<SweepColabLeasesResult> {
+	const leases = await store.list();
+	const stopped: string[] = [];
+	let remainingTimedLeases = 0;
+	let nextExpiryAt: number | null = null;
+
+	for (const lease of leases) {
+		const outcome = await store.sweepSession(lease.session, stopSession, nowMs);
+		if (outcome.stopped) stopped.push(lease.session);
+		if (outcome.timed) remainingTimedLeases++;
+		if (outcome.nextExpiryAt !== null) {
+			nextExpiryAt =
+				nextExpiryAt === null ? outcome.nextExpiryAt : Math.min(nextExpiryAt, outcome.nextExpiryAt);
+		}
+	}
+
+	return { stopped, remainingTimedLeases, nextExpiryAt };
+}
+
+export function ensureColabWatchdog(
+	dir = resolveColabLeasesDir(),
+	options: { env?: NodeJS.ProcessEnv } = {},
+): void {
+	const pidPath = join(dir, ".watchdog.pid");
+	if (existsSync(pidPath)) {
+		try {
+			const pid = Number(readFileSync(pidPath, "utf8").trim());
+			if (isProcessAlive(pid)) return;
+		} catch {
+			// Fall through and spawn a watchdog.
+		}
+	}
+
+	const watchdogScript = resolve(dirname(fileURLToPath(import.meta.url)), "watchdog.mjs");
+	const child = spawn(process.execPath, [watchdogScript], {
+		detached: true,
+		stdio: "ignore",
+		env: {
+			...process.env,
+			...options.env,
+			ACB_COLAB_LEASES_DIR: dir,
+		},
+	});
+	child.unref();
 }

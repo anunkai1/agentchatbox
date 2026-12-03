@@ -1,16 +1,17 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import Type from "typebox";
 import {
+	ColabLeaseStore,
 	DEFAULT_IDLE_MINUTES,
 	DEFAULT_TASK_TIMEOUT_MS,
 	downloadFileFromColab,
+	ensureColabWatchdog,
 	execBashOnColab,
 	execPythonOnColab,
 	formatStatusSnapshot,
 	GPU_TYPES,
 	type GpuType,
 	getColabStatus,
-	IdleStopManager,
 	MAX_TASK_TIMEOUT_MS,
 	makeEphemeralSessionName,
 	resolveLocalInputPath,
@@ -138,17 +139,12 @@ const COLAB_PARAMS = Type.Object({
 });
 
 export default function registerColab(pi: ExtensionAPI): void {
-	const idleStop = new IdleStopManager();
+	const leaseStore = new ColabLeaseStore({
+		onWatchdogNeeded: (dir) => ensureColabWatchdog(dir),
+	});
 
 	const note = (content: string) =>
 		pi.sendMessage({ customType: "note", content, display: true }, { triggerTurn: false });
-
-	const scheduleIdleWatchdog = (session: string, idleMinutes?: number) => {
-		const mins = idleMinutes ?? DEFAULT_IDLE_MINUTES;
-		idleStop.schedule(session, mins, async (name) => {
-			await stopColabSession(name).catch(() => {});
-		});
-	};
 
 	pi.registerTool<typeof COLAB_PARAMS, Record<string, unknown>>({
 		name: "colab",
@@ -178,7 +174,7 @@ export default function registerColab(pi: ExtensionAPI): void {
 				if (params.action === "stop") {
 					if (params.all) {
 						const messages = await stopAllColabSessions();
-						idleStop.clearAll();
+						await leaseStore.clearAll();
 						return {
 							content: [
 								{
@@ -191,8 +187,8 @@ export default function registerColab(pi: ExtensionAPI): void {
 						};
 					}
 					const target = await resolveActiveSessionName(params.session);
-					idleStop.clear(target);
 					const msg = await stopColabSession(target);
+					await leaseStore.clear(target);
 					return { content: [{ type: "text", text: msg }], details: { session: target } };
 				}
 
@@ -205,12 +201,16 @@ export default function registerColab(pi: ExtensionAPI): void {
 						highMem: params.high_mem,
 						signal,
 					});
-					scheduleIdleWatchdog(name, params.idle_minutes);
+					const lease = await leaseStore.schedule(
+						name,
+						params.idle_minutes ?? DEFAULT_IDLE_MINUTES,
+					);
+					const idleLabel = lease.idleMinutes > 0 ? `${lease.idleMinutes} min` : "disabled";
 					return {
 						content: [
 							{
 								type: "text",
-								text: `${msg}\nSession '${name}' is ready (idle auto-stop: ${params.idle_minutes ?? DEFAULT_IDLE_MINUTES} min).`,
+								text: `${msg}\nSession '${name}' is ready (idle auto-stop: ${idleLabel}).`,
 							},
 						],
 						details: { session: name, gpu: params.gpu, tpu: params.tpu },
@@ -221,30 +221,34 @@ export default function registerColab(pi: ExtensionAPI): void {
 					const name = await resolveActiveSessionName(params.session);
 					const files = params.uploads ?? [];
 					if (files.length === 0) throw new Error("action='upload' requires non-empty 'uploads'.");
-					const uploaded = [];
-					for (const item of files) {
-						uploaded.push(
-							await uploadFileToColab({
-								session: name,
-								localPath: item.local,
-								remotePath: item.remote,
-								timeoutMs,
-								signal,
-							}),
-						);
+					const opId = await leaseStore.acquireOp(name);
+					try {
+						const uploaded = [];
+						for (const item of files) {
+							uploaded.push(
+								await uploadFileToColab({
+									session: name,
+									localPath: item.local,
+									remotePath: item.remote,
+									timeoutMs,
+									signal,
+								}),
+							);
+						}
+						return {
+							content: [
+								{
+									type: "text",
+									text: uploaded
+										.map((u) => `Uploaded ${u.localPath} -> ${u.remotePath} (${u.bytes} bytes)`)
+										.join("\n"),
+								},
+							],
+							details: { session: name, uploaded },
+						};
+					} finally {
+						await leaseStore.releaseOp(name, opId, params.idle_minutes);
 					}
-					scheduleIdleWatchdog(name, params.idle_minutes);
-					return {
-						content: [
-							{
-								type: "text",
-								text: uploaded
-									.map((u) => `Uploaded ${u.localPath} -> ${u.remotePath} (${u.bytes} bytes)`)
-									.join("\n"),
-							},
-						],
-						details: { session: name, uploaded },
-					};
 				}
 
 				if (params.action === "download") {
@@ -253,17 +257,21 @@ export default function registerColab(pi: ExtensionAPI): void {
 					if (remotePaths.length === 0) {
 						throw new Error("action='download' requires non-empty 'outputs'.");
 					}
-					const artifacts: UploadedArtifact[] = [];
-					for (const remotePath of remotePaths) {
-						artifacts.push(
-							await downloadFileFromColab({ session: name, remotePath, timeoutMs, signal }),
-						);
+					const opId = await leaseStore.acquireOp(name);
+					try {
+						const artifacts: UploadedArtifact[] = [];
+						for (const remotePath of remotePaths) {
+							artifacts.push(
+								await downloadFileFromColab({ session: name, remotePath, timeoutMs, signal }),
+							);
+						}
+						return {
+							content: [{ type: "text", text: formatArtifactList(artifacts) }],
+							details: { session: name, artifacts },
+						};
+					} finally {
+						await leaseStore.releaseOp(name, opId, params.idle_minutes);
 					}
-					scheduleIdleWatchdog(name, params.idle_minutes);
-					return {
-						content: [{ type: "text", text: formatArtifactList(artifacts) }],
-						details: { session: name, artifacts },
-					};
 				}
 
 				if (params.action === "exec") {
@@ -271,50 +279,52 @@ export default function registerColab(pi: ExtensionAPI): void {
 						throw new Error("action='exec' requires 'python' and/or 'command'.");
 					}
 					const name = await resolveActiveSessionName(params.session);
-					const chunks: string[] = [];
-					if (params.command) {
-						const res = await execBashOnColab({
-							session: name,
-							command: params.command,
-							timeoutMs,
-							signal,
-						});
-						chunks.push(
-							`[bash exit=${res.exitCode}]\n${truncateOutput([res.stdout, res.stderr].filter(Boolean).join("\n"))}`,
-						);
-						if (res.exitCode !== 0) {
-							scheduleIdleWatchdog(name, params.idle_minutes);
-							return {
-								isError: true,
-								content: [{ type: "text", text: chunks.join("\n\n") }],
-								details: { session: name, exitCode: res.exitCode },
-							};
+					const opId = await leaseStore.acquireOp(name);
+					try {
+						const chunks: string[] = [];
+						if (params.command) {
+							const res = await execBashOnColab({
+								session: name,
+								command: params.command,
+								timeoutMs,
+								signal,
+							});
+							chunks.push(
+								`[bash exit=${res.exitCode}]\n${truncateOutput([res.stdout, res.stderr].filter(Boolean).join("\n"))}`,
+							);
+							if (res.exitCode !== 0) {
+								return {
+									isError: true,
+									content: [{ type: "text", text: chunks.join("\n\n") }],
+									details: { session: name, exitCode: res.exitCode },
+								};
+							}
 						}
-					}
-					if (params.python) {
-						const res = await execPythonOnColab({
-							session: name,
-							code: params.python,
-							timeoutMs,
-							signal,
-						});
-						chunks.push(
-							`[python exit=${res.exitCode}]\n${truncateOutput([res.stdout, res.stderr].filter(Boolean).join("\n"))}`,
-						);
-						if (res.exitCode !== 0) {
-							scheduleIdleWatchdog(name, params.idle_minutes);
-							return {
-								isError: true,
-								content: [{ type: "text", text: chunks.join("\n\n") }],
-								details: { session: name, exitCode: res.exitCode },
-							};
+						if (params.python) {
+							const res = await execPythonOnColab({
+								session: name,
+								code: params.python,
+								timeoutMs,
+								signal,
+							});
+							chunks.push(
+								`[python exit=${res.exitCode}]\n${truncateOutput([res.stdout, res.stderr].filter(Boolean).join("\n"))}`,
+							);
+							if (res.exitCode !== 0) {
+								return {
+									isError: true,
+									content: [{ type: "text", text: chunks.join("\n\n") }],
+									details: { session: name, exitCode: res.exitCode },
+								};
+							}
 						}
+						return {
+							content: [{ type: "text", text: chunks.join("\n\n") || "(no output)" }],
+							details: { session: name },
+						};
+					} finally {
+						await leaseStore.releaseOp(name, opId, params.idle_minutes);
 					}
-					scheduleIdleWatchdog(name, params.idle_minutes);
-					return {
-						content: [{ type: "text", text: chunks.join("\n\n") || "(no output)" }],
-						details: { session: name },
-					};
 				}
 
 				// action === "run": provision if needed, upload -> exec -> download -> auto-stop
@@ -340,9 +350,13 @@ export default function registerColab(pi: ExtensionAPI): void {
 				const logs: string[] = [];
 				const artifacts: UploadedArtifact[] = [];
 				let failed = false;
+				let opId: string | null = null;
 
 				try {
-					if (!alreadyRunning) {
+					if (alreadyRunning) {
+						opId = await leaseStore.acquireOp(name);
+						logs.push(`[colab] Reusing existing session '${name}'.`);
+					} else {
 						const startMsg = await startColabSession({
 							session: name,
 							gpu: params.gpu as GpuType | undefined,
@@ -351,9 +365,10 @@ export default function registerColab(pi: ExtensionAPI): void {
 							signal,
 						});
 						createdHere = true;
+						if (keepAlive) {
+							opId = await leaseStore.acquireOp(name);
+						}
 						logs.push(startMsg);
-					} else {
-						logs.push(`[colab] Reusing existing session '${name}'.`);
 					}
 
 					for (const item of params.uploads ?? []) {
@@ -408,20 +423,27 @@ export default function registerColab(pi: ExtensionAPI): void {
 					}
 				} finally {
 					if (shouldAutoStop && (createdHere || alreadyRunning)) {
-						idleStop.clear(name);
 						try {
 							const stopMsg = await stopColabSession(name);
+							await leaseStore.clear(name);
 							logs.push(stopMsg);
 						} catch (stopErr) {
+							if (opId) {
+								await leaseStore.releaseOp(name, opId, params.idle_minutes).catch(() => {});
+							}
 							logs.push(
 								`Warning: failed to auto-stop '${name}': ${stopErr instanceof Error ? stopErr.message : String(stopErr)}`,
 							);
 						}
 					} else if (keepAlive && (createdHere || alreadyRunning)) {
-						scheduleIdleWatchdog(name, params.idle_minutes);
-						logs.push(
-							`Session '${name}' kept warm (idle auto-stop: ${params.idle_minutes ?? DEFAULT_IDLE_MINUTES} min).`,
-						);
+						const lease = opId
+							? await leaseStore.releaseOp(name, opId, params.idle_minutes)
+							: await leaseStore.schedule(name, params.idle_minutes ?? DEFAULT_IDLE_MINUTES);
+						const idleLabel =
+							lease && lease.idleMinutes > 0 ? `${lease.idleMinutes} min` : "disabled";
+						logs.push(`Session '${name}' kept warm (idle auto-stop: ${idleLabel}).`);
+					} else if (opId) {
+						await leaseStore.releaseOp(name, opId, params.idle_minutes).catch(() => {});
 					}
 				}
 
@@ -470,15 +492,15 @@ export default function registerColab(pi: ExtensionAPI): void {
 					}
 					if (target === "--all" || target === "all") {
 						const msgs = await stopAllColabSessions();
-						idleStop.clearAll();
+						await leaseStore.clearAll();
 						note(
 							`**⚡ /colab stop --all**\n\n${msgs.length > 0 ? msgs.join("\n") : "No active sessions found."}`,
 						);
 						return;
 					}
 					const name = validateSessionName(target);
-					idleStop.clear(name);
 					const msg = await stopColabSession(name);
+					await leaseStore.clear(name);
 					note(`**⚡ /colab stop ${name}**\n\n${msg}`);
 					return;
 				}

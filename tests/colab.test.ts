@@ -1,17 +1,27 @@
-import { chmodSync, mkdtempSync, readdirSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	readlinkSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import registerColab from "../extensions/colab/index.js";
 import {
 	buildUniqueUploadName,
+	ColabLeaseStore,
 	type CommandOutput,
 	downloadFileFromColab,
+	ensureColabWatchdog,
 	execBashOnColab,
 	execPythonOnColab,
 	formatStatusSnapshot,
 	getColabStatus,
-	IdleStopManager,
 	isVideoFilename,
 	parseColabSessions,
 	parseColabUsage,
@@ -19,15 +29,42 @@ import {
 	startColabSession,
 	stopAllColabSessions,
 	stopColabSession,
+	sweepExpiredColabLeases,
 	uploadFileToColab,
 	validateSessionName,
 } from "../extensions/colab/lib.js";
 
 const tempDirs: string[] = [];
+const savedEnv = {
+	COLAB_BIN: process.env.COLAB_BIN,
+	ACB_COLAB_LEASES_DIR: process.env.ACB_COLAB_LEASES_DIR,
+	ACB_COLAB_WATCHDOG_POLL_MS: process.env.ACB_COLAB_WATCHDOG_POLL_MS,
+};
+
+function restoreEnv(): void {
+	for (const [k, v] of Object.entries(savedEnv)) {
+		if (v === undefined) delete process.env[k];
+		else process.env[k] = v;
+	}
+}
 
 afterEach(() => {
 	vi.useRealTimers();
-	for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+	restoreEnv();
+	for (const dir of tempDirs.splice(0)) {
+		const pidPath = join(dir, ".watchdog.pid");
+		if (existsSync(pidPath)) {
+			try {
+				const pid = Number(readFileSync(pidPath, "utf8").trim());
+				if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
+					process.kill(pid, "SIGTERM");
+				}
+			} catch {
+				// already exited
+			}
+		}
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 describe("colab parsing and naming helpers", () => {
@@ -164,32 +201,259 @@ describe("colab CLI wrappers", () => {
 		expect(calls.at(-1)?.args).toEqual(["stop", "-s", "s1"]);
 	});
 
-	it("fires idle-stop watchdog after timeout unless cleared", async () => {
-		vi.useFakeTimers();
-		const manager = new IdleStopManager();
-		const expired: string[] = [];
+});
 
-		manager.schedule("warm-1", 10, (name) => {
-			expired.push(name);
-		});
-		expect(manager.has("warm-1")).toBe(true);
-		await vi.advanceTimersByTimeAsync(9 * 60 * 1000);
-		expect(expired).toEqual([]);
+describe("colab shared runtime lease and watchdog", () => {
+	it("renews warm runtime leases across independent processes without premature expiry", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "colab-leases-"));
+		tempDirs.push(dir);
+		let nowMs = 1_700_000_000_000;
+		const storeA = new ColabLeaseStore({ dir, now: () => nowMs, isPidAlive: () => true });
+		const storeB = new ColabLeaseStore({ dir, now: () => nowMs, isPidAlive: () => true });
+		const stopped: string[] = [];
 
-		// Rescheduling resets the countdown
-		manager.schedule("warm-1", 10, (name) => {
-			expired.push(name);
-		});
-		await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
-		expect(expired).toEqual(["warm-1"]);
-		expect(manager.has("warm-1")).toBe(false);
+		await storeA.schedule("warm-1", 10);
+		expect((await storeA.get("warm-1"))?.expiresAt).toBe(nowMs + 10 * 60_000);
 
-		manager.schedule("warm-2", 5, (name) => {
-			expired.push(name);
+		// At t = 8m, a second chat/process uses the same VM without re-specifying idleMinutes.
+		nowMs += 8 * 60_000;
+		const opId = await storeB.acquireOp("warm-1", 2002);
+		await storeB.releaseOp("warm-1", opId);
+
+		// Past chat A's original 10m deadline (t = 11m), the VM must NOT be stopped.
+		nowMs += 3 * 60_000;
+		const sweep1 = await sweepExpiredColabLeases(
+			storeA,
+			async (name) => {
+				stopped.push(name);
+			},
+			nowMs,
+		);
+		expect(stopped).toEqual([]);
+		expect(sweep1.remainingTimedLeases).toBe(1);
+
+		// At t = 18m (10m after chat B finished), the VM is idle and gets stopped once.
+		nowMs += 7 * 60_000;
+		const sweep2 = await sweepExpiredColabLeases(
+			storeA,
+			async (name) => {
+				stopped.push(name);
+			},
+			nowMs,
+		);
+		expect(stopped).toEqual(["warm-1"]);
+		expect(sweep2.remainingTimedLeases).toBe(0);
+		expect(await storeA.get("warm-1")).toBeNull();
+	});
+
+	it("never stops a runtime while a long-running operation is active, then restarts idle countdown after release", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "colab-leases-active-"));
+		tempDirs.push(dir);
+		let nowMs = 1_700_000_000_000;
+		const store = new ColabLeaseStore({ dir, now: () => nowMs, isPidAlive: (pid) => pid === 4242 });
+		const stopped: string[] = [];
+
+		await store.schedule("warm-2", 10);
+		nowMs += 5 * 60_000;
+		const opId = await store.acquireOp("warm-2", 4242);
+
+		// Advance well past initial 10m timeout while op is still running (t = 20m).
+		nowMs += 15 * 60_000;
+		const midSweep = await sweepExpiredColabLeases(
+			store,
+			async (name) => {
+				stopped.push(name);
+			},
+			nowMs,
+		);
+		expect(stopped).toEqual([]);
+		expect(midSweep.remainingTimedLeases).toBe(1);
+
+		// Op finishes at t = 20m -> idle countdown begins fresh until t = 30m.
+		await store.releaseOp("warm-2", opId);
+		nowMs += 9 * 60_000;
+		await sweepExpiredColabLeases(
+			store,
+			async (name) => {
+				stopped.push(name);
+			},
+			nowMs,
+		);
+		expect(stopped).toEqual([]);
+
+		nowMs += 1 * 60_000;
+		await sweepExpiredColabLeases(
+			store,
+			async (name) => {
+				stopped.push(name);
+			},
+			nowMs,
+		);
+		expect(stopped).toEqual(["warm-2"]);
+	});
+
+	it("prunes active operations from crashed PIDs so dead processes cannot pin a VM forever", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "colab-leases-deadpid-"));
+		tempDirs.push(dir);
+		let nowMs = 1_700_000_000_000;
+		let workerAlive = true;
+		const store = new ColabLeaseStore({
+			dir,
+			now: () => nowMs,
+			isPidAlive: (pid) => (pid === 7777 ? workerAlive : false),
 		});
-		manager.clear("warm-2");
-		await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
-		expect(expired).toEqual(["warm-1"]);
+		const stopped: string[] = [];
+
+		await store.schedule("warm-3", 10);
+		await store.acquireOp("warm-3", 7777);
+
+		// Worker dies and timeout passes.
+		workerAlive = false;
+		nowMs += 15 * 60_000;
+		await sweepExpiredColabLeases(
+			store,
+			async (name) => {
+				stopped.push(name);
+			},
+			nowMs,
+		);
+		expect(stopped).toEqual(["warm-3"]);
+		expect(await store.get("warm-3")).toBeNull();
+	});
+
+	it("detached watchdog stops expired warm sessions without any in-process timer and exits cleanly", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "colab-watchdog-"));
+		tempDirs.push(dir);
+		const logFile = join(dir, "colab-calls.log");
+		const fakeBin = join(dir, "fake-colab.sh");
+		writeFileSync(
+			fakeBin,
+			`#!/bin/sh\necho "$*" >> "${logFile}"\nexit 0\n`,
+		);
+		chmodSync(fakeBin, 0o755);
+
+		const store = new ColabLeaseStore({ dir });
+		// ~250ms idle timeout
+		await store.schedule("detached-1", 0.25 / 60);
+		ensureColabWatchdog(dir, {
+			env: {
+				COLAB_BIN: fakeBin,
+				ACB_COLAB_WATCHDOG_POLL_MS: "60",
+			},
+		});
+
+		const deadline = Date.now() + 8_000;
+		while (Date.now() < deadline) {
+			const log = existsSync(logFile) ? readFileSync(logFile, "utf8") : "";
+			const leaseGone = !existsSync(join(dir, "detached-1.json"));
+			const watchdogGone = !existsSync(join(dir, ".watchdog.pid"));
+			if (log.includes("stop -s detached-1") && leaseGone && watchdogGone) break;
+			await new Promise((r) => setTimeout(r, 50));
+		}
+
+		expect(existsSync(logFile) ? readFileSync(logFile, "utf8") : "").toContain(
+			"stop -s detached-1",
+		);
+		expect(existsSync(join(dir, "detached-1.json"))).toBe(false);
+		expect(existsSync(join(dir, ".watchdog.pid"))).toBe(false);
+	});
+
+	it("tracks active operations and renews shared leases across separate colab extension instances", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "colab-ext-shared-"));
+		tempDirs.push(dir);
+		const fakeBin = join(dir, "fake-colab.sh");
+		const startedMarker = join(dir, "exec-started");
+		const releaseMarker = join(dir, "exec-release");
+		writeFileSync(
+			fakeBin,
+			`#!/bin/sh
+case "$1" in
+  new) echo "[colab] started $3"; exit 0 ;;
+  stop) echo "[colab] stopped $3"; exit 0 ;;
+  ssh)
+    touch "${startedMarker}"
+    i=0
+    while [ ! -f "${releaseMarker}" ] && [ "$i" -lt 80 ]; do
+      sleep 0.05
+      i=$((i + 1))
+    done
+    echo "ok"
+    exit 0
+    ;;
+  *) echo "[colab] ok"; exit 0 ;;
+esac
+`,
+		);
+		chmodSync(fakeBin, 0o755);
+
+		process.env.COLAB_BIN = fakeBin;
+		process.env.ACB_COLAB_LEASES_DIR = dir;
+		process.env.ACB_COLAB_WATCHDOG_POLL_MS = "80";
+
+		const mountTool = () => {
+			let execFn!: (
+				id: string,
+				params: Record<string, unknown>,
+				signal?: AbortSignal,
+			) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>;
+			registerColab({
+				registerTool: (def: { execute: typeof execFn }) => {
+					execFn = def.execute;
+				},
+				registerCommand: () => {},
+				sendMessage: () => {},
+			} as never);
+			return execFn;
+		};
+
+		const chatA = mountTool();
+		const chatB = mountTool();
+		const store = new ColabLeaseStore({ dir });
+
+		const startRes = await chatA("1", {
+			action: "start",
+			session: "shared-vm",
+			idle_minutes: 15,
+		});
+		expect(startRes.isError).toBeFalsy();
+		const leaseAfterStart = await store.get("shared-vm");
+		expect(leaseAfterStart?.idleMinutes).toBe(15);
+
+		// Chat B starts a command on the warm VM started by Chat A.
+		const execPromise = chatB("2", {
+			action: "exec",
+			session: "shared-vm",
+			command: "echo hi",
+		});
+
+		const waitDeadline = Date.now() + 4_000;
+		while (!existsSync(startedMarker) && Date.now() < waitDeadline) {
+			await new Promise((r) => setTimeout(r, 25));
+		}
+		expect(existsSync(startedMarker)).toBe(true);
+
+		const leaseMidExec = await store.get("shared-vm");
+		expect(Object.keys(leaseMidExec?.activeOps ?? {})).toHaveLength(1);
+
+		// Allow exec to complete.
+		writeFileSync(releaseMarker, "go");
+		const execRes = await execPromise;
+		expect(execRes.isError).toBeFalsy();
+
+		const leaseAfterExec = await store.get("shared-vm");
+		expect(Object.keys(leaseAfterExec?.activeOps ?? {})).toHaveLength(0);
+		expect(leaseAfterExec?.idleMinutes).toBe(15);
+		expect(leaseAfterExec!.expiresAt!).toBeGreaterThanOrEqual(leaseAfterStart!.expiresAt!);
+
+		// Stop cleans up the shared lease so watchdog exits cleanly.
+		await chatA("3", { action: "stop", session: "shared-vm" });
+		expect(await store.get("shared-vm")).toBeNull();
+
+		const exitDeadline = Date.now() + 4_000;
+		while (existsSync(join(dir, ".watchdog.pid")) && Date.now() < exitDeadline) {
+			await new Promise((r) => setTimeout(r, 40));
+		}
+		expect(existsSync(join(dir, ".watchdog.pid"))).toBe(false);
 	});
 });
 
