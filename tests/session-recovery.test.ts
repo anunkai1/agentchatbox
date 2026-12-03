@@ -160,6 +160,19 @@ describe("normal request lifecycle extension", () => {
 		await flush();
 		expect(h.saved().status).toBe("running");
 	});
+	it("skips deferred recovery work in standalone Pi and after session shutdown", async () => {
+		const chat = harness();
+		await chat.user();
+		chat.ctx.isIdle.mockClear();
+		await chat.event("agent_settled");
+		await chat.event("session_shutdown", { reason: "quit" });
+		vi.stubEnv("ACB_BOOT_ID", undefined);
+		const standalone = harness();
+		await standalone.event("agent_settled");
+		await flush();
+		expect(chat.ctx.isIdle).not.toHaveBeenCalled();
+		expect(standalone.ctx.isIdle).not.toHaveBeenCalled();
+	});
 	it("honours durable Stop even when the settle event does not say aborted", async () => {
 		const h = harness();
 		await h.user();

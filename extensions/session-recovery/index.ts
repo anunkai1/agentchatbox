@@ -204,18 +204,18 @@ export default function registerSessionRecovery(
 		writeRecovery(record);
 	}
 	pi.on("agent_settled", (event, ctx) => {
+		if (shuttingDown || !eligible(ctx)) return;
 		const requestId = current(ctx)?.requestId;
 		setImmediate(() => {
 			const continuing = autoContinuing;
 			autoContinuing = false;
+			if (shuttingDown || continuing) return;
 			try {
-				if (continuing || !ctx.isIdle() || current(ctx)?.requestId !== requestId) return;
+				if (!ctx.isIdle() || current(ctx)?.requestId !== requestId) return;
 				settle(ctx, (event as { aborted?: boolean }).aborted === true, false);
-				if (!shuttingDown) {
-					inputs.length = 0;
-					ambiguousInput = false;
-					persistedOwner = undefined;
-				}
+				inputs.length = 0;
+				ambiguousInput = false;
+				persistedOwner = undefined;
 			} catch {
 				ctx.ui.notify(
 					"Could not save restart-recovery completion state. Inspect this chat manually if interrupted.",
