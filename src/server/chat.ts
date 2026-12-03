@@ -522,10 +522,11 @@ async function onClientMessage(
 			break;
 		}
 		case "compact": {
-			// Manual compaction. pi aborts any in-flight run first, then
-			// streams compaction_start/end events (which the client already
-			// renders) — the RPC's own success ack is dropped as noise by
-			// the registry, so no special response handling is needed.
+			if (session.compaction) {
+				send(ws, { type: "error", message: "This chat is already compacting." });
+				break;
+			}
+			// Pi owns the compaction lifecycle and streams its progress.
 			pi.send({
 				type: "compact",
 				...(msg.customInstructions ? { customInstructions: msg.customInstructions } : {}),

@@ -1903,7 +1903,12 @@ function paintStatusDynamic(): void {
 					: state.compaction.reason === "overflow"
 						? "Chat is too large for this model — condensing history"
 						: "Preparing chat to fit this model's context";
-			dyn.push(`<span class="streaming-dot"></span> ${label} ${mm}:${ss}`);
+			const progress = state.compaction.progress;
+			const checkpoint =
+				progress && progress.totalBytes > 0
+					? ` · ${progress.phase === "history" ? "history" : "last turn"} ${Math.floor((progress.processedBytes / progress.totalBytes) * 100)}%`
+					: "";
+			dyn.push(`<span class="streaming-dot"></span> ${label} ${mm}:${ss}${checkpoint}`);
 		} else {
 			dyn.push(`<span class="streaming-dot"></span> streaming ${mm}:${ss}`);
 		}

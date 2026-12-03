@@ -1990,6 +1990,64 @@ createInterface({ input: process.stdin }).on('line', (line) => {
 		delete process.env.AGENTCHATBOX_FAKE_PI_MARKER;
 	});
 
+	it("keeps detached manual compaction alive and restores progress and cancellation on reattach", async () => {
+		process.env.AGENTCHATBOX_IDLE_GRACE_MS = "100";
+		vi.resetModules();
+		const sessionId = "compact-reconnect-session";
+		writeFileSync(
+			fakePiPath!,
+			`#!${process.execPath}
+const send = (frame) => console.log(JSON.stringify(frame));
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const command = JSON.parse(line);
+  if (command.type === 'get_state') {
+    send({ type: 'response', command: 'get_state', success: true, data: { sessionId: '${sessionId}', messageCount: 0 } });
+  } else if (command.type === 'compact') {
+    send({ type: 'compaction_start', reason: 'manual' });
+    send({ type: 'compaction_progress', phase: 'history', processedBytes: 20, totalBytes: 100 });
+  } else if (command.type === 'abort') {
+    send({ type: 'compaction_end', reason: 'manual', aborted: true, willRetry: false });
+  }
+});
+`,
+		);
+		const { mountChatWs } = await import("../src/server/chat.js");
+		mountChatWs(server!);
+		const first = await connectClient();
+		let second: Awaited<ReturnType<typeof connectClient>> | undefined;
+		const init = { type: "init", provider: "deepseek", modelId: "m1", thinkingLevel: "off" };
+		try {
+			first.ws.send(JSON.stringify(init));
+			await waitForType(first.inbox, "ready", 1);
+			first.ws.send(JSON.stringify({ type: "compact" }));
+			const [start] = await waitForEventOfType(first.inbox, "compaction_start", 0, 3000);
+			expect(await waitForEventOfType(first.inbox, "compaction_progress", 0, 3000)).toHaveLength(1);
+			const closed = new Promise<void>((resolve) => first.ws.once("close", () => resolve()));
+			first.close();
+			await closed;
+			await new Promise((resolve) => setTimeout(resolve, 250));
+
+			second = await connectClient();
+			second.ws.send(JSON.stringify({ ...init, sessionId }));
+			const [ready] = await waitForType(second.inbox, "ready", 1);
+			expect(ready).toMatchObject({
+				isStreaming: false,
+				compaction: {
+					reason: "manual",
+					startedAt: (start.event as AnyMsg).startedAt,
+					progress: { phase: "history", processedBytes: 20, totalBytes: 100 },
+				},
+			});
+			second.ws.send(JSON.stringify({ type: "abort" }));
+			const [end] = await waitForEventOfType(second.inbox, "compaction_end", 0, 3000);
+			expect(end.event).toMatchObject({ aborted: true, isStreaming: false });
+		} finally {
+			first.close();
+			second?.close();
+			delete process.env.AGENTCHATBOX_IDLE_GRACE_MS;
+		}
+	});
+
 	it("does not reap a detached /cc run, then reaps it once the run ends", async () => {
 		fakePiPath = makeFakePi("claude-run");
 		process.env.PI_BIN = fakePiPath;

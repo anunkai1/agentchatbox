@@ -15,6 +15,7 @@
 
 import type { Message } from "@earendil-works/pi-ai";
 import type {
+	ActiveCompaction,
 	ContextUsage,
 	PiCommand,
 	ProjectSummary,
@@ -30,6 +31,7 @@ export type ReadyListener = (info: {
 	thinkingLevel: ThinkingLevel;
 	sessionId?: string;
 	isStreaming?: boolean;
+	compaction?: ActiveCompaction | null;
 }) => void;
 export type ErrorListener = (message: string) => void;
 export type StatusListener = (status: "connecting" | "open" | "closed" | "stalled") => void;
@@ -272,6 +274,7 @@ export function createChatClient(): ChatClient {
 							thinkingLevel: msg.thinkingLevel as ThinkingLevel,
 							sessionId: msg.sessionId as string | undefined,
 							isStreaming: msg.isStreaming as boolean | undefined,
+							compaction: msg.compaction as ActiveCompaction | null | undefined,
 						});
 					}
 					break;

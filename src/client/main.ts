@@ -1246,9 +1246,20 @@ function onEvent(event: Record<string, unknown>): void {
 				e.reason === "manual" || e.reason === "overflow" || e.reason === "threshold"
 					? e.reason
 					: "threshold";
-			state.compaction = { reason, startedAt: Date.now() };
-			state.streamingStartedAt = state.compaction.startedAt;
+			state.compaction = {
+				reason,
+				startedAt: typeof e.startedAt === "number" ? e.startedAt : Date.now(),
+			};
 			setStreaming(true);
+			break;
+		}
+
+		case "compaction_progress": {
+			if (state.compaction) {
+				const { phase, processedBytes, totalBytes } = e;
+				state.compaction.progress = { phase, processedBytes, totalBytes };
+				refreshStatus();
+			}
 			break;
 		}
 
@@ -1259,19 +1270,16 @@ function onEvent(event: Record<string, unknown>): void {
 				estimatedTokensAfter?: number;
 			} | null;
 			state.compaction = null;
-			// The local per-message estimate's base is now pre-compaction —
-			// drop it so pi's seed below holds until the next valid assistant
-			// usage re-bases it (mirrors pi's own post-compaction distrust).
-			resetContextEstimate();
-			if (!e.willRetry) {
-				setStreaming(false);
-				state.streamingStartedAt = null;
-			} else {
-				refreshStatus();
-			}
+			const continuing = e.isStreaming === true || e.willRetry === true;
+			if (!continuing) state.streamingStartedAt = null;
+			setStreaming(continuing);
 			if (failed) {
-				showToast(failed, "warning");
+				showNotice(failed, "warning", { key: "compaction-outcome" });
+			} else if (e.aborted && e.reason === "manual") {
+				showToast("Compaction cancelled. Chat history was kept.");
 			} else if (result) {
+				clearNotice("compaction-outcome");
+				resetContextEstimate();
 				// Durable scrollback trace of the compaction (status bar only
 				// shows it while running): reason + before→after size.
 				appendCompactionChip(
@@ -1944,15 +1952,11 @@ async function boot(): Promise<void> {
 			if (readyConfirmsPending) state.pendingModelSet = null;
 		}
 		state.currentThinking = info.thinkingLevel;
-		// Recover isStreaming from the server's ground truth. A hard refresh
-		// wipes the browser's local isStreaming (and the Stop button with
-		// it); the server tracks this from the agent_start/agent_end events
-		// it already forwards as a transport pipe, so its value survives
-		// the refresh. Without this, the Stop button vanishes mid-run after
-		// a refresh — leaving the user with no way to abort. Trust the
-		// server unconditionally (it sees pi; the browser only sees events
-		// since it connected).
-		if (typeof info.isStreaming === "boolean") setStreaming(info.isStreaming);
+		// Restore work from the live Pi process, not events this tab may have missed.
+		state.compaction = info.compaction ?? null;
+		if (typeof info.isStreaming === "boolean" || state.compaction) {
+			setStreaming(Boolean(info.isStreaming || state.compaction));
+		}
 		refreshStatus();
 		// A new chat rebuilds the shell before the replacement pi child is
 		// ready, which resets the sidebar to its loading placeholder. Refresh

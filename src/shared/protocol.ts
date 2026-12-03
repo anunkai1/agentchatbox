@@ -249,6 +249,18 @@ export interface ContextUsage {
 	percent: number | null;
 }
 
+export type CompactionProgress = {
+	phase: "history" | "turn";
+	processedBytes: number;
+	totalBytes: number;
+};
+
+export type ActiveCompaction = {
+	reason: "manual" | "threshold" | "overflow";
+	startedAt: number;
+	progress?: CompactionProgress;
+};
+
 /** Server → client. */
 export type ServerMessage =
 	| {
@@ -265,6 +277,7 @@ export type ServerMessage =
 			 * correct state so the Stop button stays visible/correct.
 			 */
 			isStreaming?: boolean;
+			compaction?: ActiveCompaction | null;
 	  }
 	| { type: "event"; event: Record<string, unknown> }
 	| { type: "sessions"; sessions: SessionSummary[] }

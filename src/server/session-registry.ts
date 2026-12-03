@@ -46,6 +46,7 @@ import {
 	parseExternalRunnerState,
 } from "../shared/external-runner.js";
 import {
+	type ActiveCompaction,
 	ASSISTANT_ENTRY_STATUS_KEY,
 	type ContextUsage,
 	type PiCommand,
@@ -166,8 +167,8 @@ export interface LiveSession {
 	 * isStreaming (and the Stop button) correctly.
 	 */
 	streaming: boolean;
-	/** True while pi is compacting its context; transport-visible only. */
-	compaction: { reason: "manual" | "threshold" | "overflow"; startedAt: number } | null;
+	/** Pi's active compaction, independent of a normal turn or run. */
+	compaction: ActiveCompaction | null;
 	/** Most recent completed compaction, retained for the status bridge. */
 	lastCompaction: {
 		reason: "manual" | "threshold" | "overflow";
@@ -244,14 +245,15 @@ function hasClaudeRun(session: Pick<LiveSession, "statusFrames">): boolean {
 	return parseExternalRunnerState(frame?.statusText)?.progress != null;
 }
 
-/** Work that must never be reaped: a pi turn or run, or a detached /cc run. */
+/** Work that must never be reaped, including standalone compaction and detached /cc runs. */
 export function isWorking(
-	session: Pick<LiveSession, "busy" | "streaming" | "statusFrames"> &
+	session: Pick<LiveSession, "busy" | "streaming" | "statusFrames" | "compaction"> &
 		Partial<Pick<LiveSession, "pendingIngress" | "pendingInstructions">>,
 ): boolean {
 	return (
 		session.busy ||
 		session.streaming ||
+		session.compaction !== null ||
 		(session.pendingIngress ?? 0) > 0 ||
 		(session.pendingInstructions?.size ?? 0) > 0 ||
 		hasClaudeRun(session)
@@ -1119,7 +1121,31 @@ class SessionRegistry {
 					? line.reason
 					: "threshold";
 			session.compaction = { reason, startedAt: Date.now() };
-		} else if (line.type === "compaction_end") {
+			if (session.idleTimer) {
+				clearTimeout(session.idleTimer);
+				session.idleTimer = null;
+			}
+			deliver(session.ws, { type: "event", event: { ...line, ...session.compaction } });
+			return;
+		}
+		if (line.type === "compaction_progress") {
+			const { phase, processedBytes, totalBytes } = line;
+			if (
+				session.compaction &&
+				(phase === "history" || phase === "turn") &&
+				typeof processedBytes === "number" &&
+				typeof totalBytes === "number" &&
+				Number.isSafeInteger(processedBytes) &&
+				Number.isSafeInteger(totalBytes) &&
+				processedBytes >= 0 &&
+				totalBytes >= processedBytes
+			) {
+				session.compaction.progress = { phase, processedBytes, totalBytes };
+				deliver(session.ws, { type: "event", event: line });
+			}
+			return;
+		}
+		if (line.type === "compaction_end") {
 			const reason =
 				line.reason === "manual" || line.reason === "overflow" || line.reason === "threshold"
 					? line.reason
@@ -1128,15 +1154,24 @@ class SessionRegistry {
 				line.result && typeof line.result === "object"
 					? (line.result as Record<string, unknown>)
 					: null;
-			session.lastCompaction = {
-				reason,
-				...(typeof result?.tokensBefore === "number" ? { tokensBefore: result.tokensBefore } : {}),
-				...(typeof result?.estimatedTokensAfter === "number"
-					? { estimatedTokensAfter: result.estimatedTokensAfter }
-					: {}),
-				completedAt: Date.now(),
-			};
+			if (result) {
+				session.lastCompaction = {
+					reason,
+					...(typeof result.tokensBefore === "number" ? { tokensBefore: result.tokensBefore } : {}),
+					...(typeof result.estimatedTokensAfter === "number"
+						? { estimatedTokensAfter: result.estimatedTokensAfter }
+						: {}),
+					completedAt: Date.now(),
+				};
+				session.replayMessages = null;
+			}
 			session.compaction = null;
+			if (!session.ws && !isWorking(session)) this.scheduleIdleReap(session);
+			deliver(session.ws, {
+				type: "event",
+				event: { ...browserEvent(line), isStreaming: session.streaming },
+			});
+			return;
 		}
 
 		if (line.type === "agent_start") {
@@ -1246,6 +1281,7 @@ class SessionRegistry {
 			thinkingLevel: session.init.thinkingLevel,
 			sessionId: session.sessionId,
 			isStreaming: session.streaming,
+			compaction: session.compaction,
 		});
 		const messages =
 			session.replayMessages ??

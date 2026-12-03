@@ -16,7 +16,13 @@ import {
 	type ExternalRunnerState,
 	parseExternalRunnerState,
 } from "../shared/external-runner.js";
-import type { ContextUsage, PiCommand, ProjectSummary, ThinkingLevel } from "../shared/protocol.js";
+import type {
+	ActiveCompaction,
+	ContextUsage,
+	PiCommand,
+	ProjectSummary,
+	ThinkingLevel,
+} from "../shared/protocol.js";
 import type { ThemePreference } from "./theme.js";
 import type { VoiceMode } from "./voice-mode.js";
 
@@ -332,7 +338,7 @@ export interface AppState {
 	/** Active pi context cleanup, surfaced from its raw compaction events.
 	 * This is display-only transport state: pi remains the sole owner of the
 	 * summary and its lifecycle. */
-	compaction: { reason: "manual" | "threshold" | "overflow"; startedAt: number } | null;
+	compaction: ActiveCompaction | null;
 	/** Absolute cwd of the active pi session; tool paths are relative to this. */
 	sessionCwd: string | null;
 	/** All known projects (folders with their own cwd + AGENTS.md). */
