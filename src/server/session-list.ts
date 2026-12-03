@@ -24,9 +24,11 @@
 
 import { randomUUID } from "node:crypto";
 import {
+	accessSync,
 	appendFileSync,
 	closeSync,
 	existsSync,
+	constants as fsConstants,
 	fstatSync,
 	mkdirSync,
 	openSync,
@@ -48,6 +50,38 @@ import { GLOBAL_PROJECT_ID, projectIdForCwd } from "./projects.js";
 import { sessionDelegation } from "./session-delegations.js";
 import { readPinnedSessions } from "./session-pins.js";
 
+function isMissingFsError(err: unknown): boolean {
+	return (err as NodeJS.ErrnoException | null)?.code === "ENOENT";
+}
+
+function readFirstLineChecked(
+	path: string,
+	unreadablePaths?: Set<string>,
+	maxBytes = 8192,
+): string | null {
+	let fd: number | undefined;
+	try {
+		fd = openSync(path, "r");
+		const buf = Buffer.alloc(maxBytes);
+		const n = readSync(fd, buf, 0, maxBytes, 0);
+		const slice = buf.subarray(0, n).toString("utf8");
+		const nl = slice.indexOf("\n");
+		const line = (nl < 0 ? slice : slice.slice(0, nl)).trim();
+		return line.length > 0 ? line : null;
+	} catch (err) {
+		if (!isMissingFsError(err)) unreadablePaths?.add(path);
+		return null;
+	} finally {
+		if (fd !== undefined) {
+			try {
+				closeSync(fd);
+			} catch {
+				/* ignore */
+			}
+		}
+	}
+}
+
 /**
  * Read just the first non-empty line of a file without loading the whole
  * thing into memory. Used everywhere we only need the JSONL's `session`
@@ -59,26 +93,7 @@ import { readPinnedSessions } from "./session-pins.js";
  * missing header as "not this session").
  */
 export function readFirstLine(path: string, maxBytes = 8192): string | null {
-	let fd: number | undefined;
-	try {
-		fd = openSync(path, "r");
-		const buf = Buffer.alloc(maxBytes);
-		const n = readSync(fd, buf, 0, maxBytes, 0);
-		const slice = buf.subarray(0, n).toString("utf8");
-		const nl = slice.indexOf("\n");
-		const line = (nl < 0 ? slice : slice.slice(0, nl)).trim();
-		return line.length > 0 ? line : null;
-	} catch {
-		return null;
-	} finally {
-		if (fd !== undefined) {
-			try {
-				closeSync(fd);
-			} catch {
-				/* ignore */
-			}
-		}
-	}
+	return readFirstLineChecked(path, undefined, maxBytes);
 }
 
 /**
@@ -358,19 +373,26 @@ function schedulePersistentSummaryCacheWrite(): void {
  * Extracted so the multi-project sidebar listing can reuse it without
  * re-implementing the parser. Returns newest-first within this cwd.
  */
-function listSessionsInCwd(cwd: string): SessionSummary[] {
+function listSessionsInCwd(cwd: string, unreadablePaths?: Set<string>): SessionSummary[] {
 	loadPersistentSummaryCache();
 	const dir = sessionsDirFor(resolve(cwd));
-	if (!existsSync(dir)) return [];
+	let names: string[];
+	try {
+		names = readdirSync(dir);
+	} catch (err) {
+		if (!isMissingFsError(err)) unreadablePaths?.add(dir);
+		return [];
+	}
 
 	const out: SessionSummary[] = [];
-	for (const name of readdirSync(dir)) {
+	for (const name of names) {
 		if (!name.endsWith(".jsonl")) continue;
 		const file = join(dir, name);
 		let st: ReturnType<typeof statSync>;
 		try {
 			st = statSync(file);
-		} catch {
+		} catch (err) {
+			if (!isMissingFsError(err)) unreadablePaths?.add(file);
 			continue;
 		}
 
@@ -392,38 +414,43 @@ function listSessionsInCwd(cwd: string): SessionSummary[] {
 		let sessionName: string | null = null;
 		let delegation: SessionSummary["delegation"];
 		let activityTime = Number.NEGATIVE_INFINITY;
-		forEachJsonlLine(file, (line) => {
-			const trimmed = line.trim();
-			if (!trimmed) return;
-			const type = jsonlLineType(trimmed);
-			if (firstLine === null) {
-				try {
-					firstLine = JSON.parse(trimmed) as Record<string, unknown>;
-				} catch {
-					return;
+		try {
+			forEachJsonlLine(file, (line) => {
+				const trimmed = line.trim();
+				if (!trimmed) return;
+				const type = jsonlLineType(trimmed);
+				if (firstLine === null) {
+					try {
+						firstLine = JSON.parse(trimmed) as Record<string, unknown>;
+					} catch {
+						return;
+					}
 				}
-			}
-			if (type === "message" || type === "custom_message") {
-				const timestamp = activityTimeFromLine(trimmed, type);
-				if (Number.isFinite(timestamp)) activityTime = Math.max(activityTime, timestamp);
-			}
-			if (type === "message") {
-				messageCount++;
-				if (firstUserText === null) firstUserText = firstUserTextFromLine(trimmed);
-			} else if (type === "custom_message") {
-				if (firstUserText === null) firstUserText = claudePromptTextFromLine(trimmed);
-			} else if (type === "custom") {
-				delegation = delegationFromLine(trimmed) ?? delegation;
-			} else if (type === "session_info") {
-				try {
-					const e = JSON.parse(trimmed) as Record<string, unknown>;
-					const n = e.name;
-					if (typeof n === "string") sessionName = n.trim() ? n : null;
-				} catch {
-					/* skip malformed metadata */
+				if (type === "message" || type === "custom_message") {
+					const timestamp = activityTimeFromLine(trimmed, type);
+					if (Number.isFinite(timestamp)) activityTime = Math.max(activityTime, timestamp);
 				}
-			}
-		});
+				if (type === "message") {
+					messageCount++;
+					if (firstUserText === null) firstUserText = firstUserTextFromLine(trimmed);
+				} else if (type === "custom_message") {
+					if (firstUserText === null) firstUserText = claudePromptTextFromLine(trimmed);
+				} else if (type === "custom") {
+					delegation = delegationFromLine(trimmed) ?? delegation;
+				} else if (type === "session_info") {
+					try {
+						const e = JSON.parse(trimmed) as Record<string, unknown>;
+						const n = e.name;
+						if (typeof n === "string") sessionName = n.trim() ? n : null;
+					} catch {
+						/* skip malformed metadata */
+					}
+				}
+			});
+		} catch (err) {
+			if (!isMissingFsError(err)) unreadablePaths?.add(file);
+			continue;
+		}
 		// TypeScript does not model assignments performed inside the synchronous
 		// visitor callback, so re-establish the post-scan union explicitly.
 		const header = firstLine as Record<string, unknown> | null;
@@ -484,17 +511,25 @@ function finishSessions(items: SessionSummary[]): SessionSummary[] {
 	return items;
 }
 
+export interface SessionScanResult {
+	sessions: SessionSummary[];
+	/** False when any session root, project dir, or transcript file failed a non-ENOENT read. */
+	complete: boolean;
+	unreadablePaths: string[];
+}
+
 /**
- * List sessions across many project cwds, tagging each with its derived
- * `projectId`. Used by the sidebar so the folder view shows every
- * project's sessions in one pass. Sessions whose cwd matches no known
- * project (a deleted project's orphans) get `projectId: "other"`.
+ * Scan sessions across many project cwds (plus orphaned cwds) and report
+ * whether the filesystem scan completed without non-ENOENT read errors.
+ * Callers such as semantic-search pruning rely on `complete` to tell real
+ * bulk external deletions apart from transient/unreadable directory errors.
  */
-export function listAllSessions(cwds: string[]): SessionSummary[] {
+export function scanAllSessions(cwds: string[]): SessionScanResult {
+	const unreadablePaths = new Set<string>();
 	const seen = new Set<string>();
 	const all: SessionSummary[] = [];
 	for (const cwd of cwds) {
-		for (const s of listSessionsInCwd(cwd)) {
+		for (const s of listSessionsInCwd(cwd, unreadablePaths)) {
 			if (seen.has(s.id)) continue; // dedupe across cwds (shouldn't happen, defensive)
 			seen.add(s.id);
 			const pid = projectIdForCwd(s.cwd);
@@ -507,13 +542,28 @@ export function listAllSessions(cwds: string[]): SessionSummary[] {
 	// above (Global's cwd is included in `cwds`). Sessions in a deleted
 	// project's cwd won't be in `cwds`, so we scan all session dirs under
 	// the sessions root and tag unknown cwds as "other".
-	for (const s of listOrphanedSessions(cwds)) {
+	for (const s of listOrphanedSessions(cwds, unreadablePaths)) {
 		if (seen.has(s.id)) continue;
 		seen.add(s.id);
 		s.projectId = "other";
 		all.push(s);
 	}
-	return finishSessions(all);
+	const unreadable = [...unreadablePaths];
+	return {
+		sessions: finishSessions(all),
+		complete: unreadable.length === 0,
+		unreadablePaths: unreadable,
+	};
+}
+
+/**
+ * List sessions across many project cwds, tagging each with its derived
+ * `projectId`. Used by the sidebar so the folder view shows every
+ * project's sessions in one pass. Sessions whose cwd matches no known
+ * project (a deleted project's orphans) get `projectId: "other"`.
+ */
+export function listAllSessions(cwds: string[]): SessionSummary[] {
+	return scanAllSessions(cwds).sessions;
 }
 
 /**
@@ -531,12 +581,15 @@ export function listAllSessions(cwds: string[]): SessionSummary[] {
  * listAllSessions) re-discovered every orphan cwd by reading first lines
  * across the whole sessions root.
  */
-function listOrphanedSessions(knownCwds: string[]): SessionSummary[] {
+function listOrphanedSessions(
+	knownCwds: string[],
+	unreadablePaths?: Set<string>,
+): SessionSummary[] {
 	const known = new Set(knownCwds.map((c) => resolve(c)));
 	const out: SessionSummary[] = [];
-	for (const cwd of discoverOrphanCwds()) {
+	for (const cwd of discoverOrphanCwds(unreadablePaths)) {
 		if (known.has(resolve(cwd))) continue; // belongs to a live project
-		for (const s of listSessionsInCwd(cwd)) out.push(s);
+		for (const s of listSessionsInCwd(cwd, unreadablePaths)) out.push(s);
 	}
 	return out;
 }
@@ -552,53 +605,75 @@ function listOrphanedSessions(knownCwds: string[]): SessionSummary[] {
 let orphanCwdCache: { rootMtime: number; cwds: string[]; unresolved: string[] } | null = null;
 
 /** The cwd recorded in the first valid `session` line of a session dir. */
-function cwdOfSessionDir(dir: string): string | null {
+function cwdOfSessionDir(dir: string, unreadablePaths?: Set<string>): string | null {
+	let entries: string[];
 	try {
 		if (!statSync(dir).isDirectory()) return null;
-		for (const file of readdirSync(dir)) {
-			if (!file.endsWith(".jsonl")) continue;
-			const firstLine = readFirstLine(join(dir, file));
-			if (!firstLine) continue;
-			try {
-				const parsed = JSON.parse(firstLine) as Record<string, unknown>;
-				// All files in a `--<cwd>--` dir share this cwd.
-				if (parsed?.type === "session" && parsed.cwd) return String(parsed.cwd);
-			} catch {}
-		}
-	} catch {}
+		entries = readdirSync(dir);
+	} catch (err) {
+		if (!isMissingFsError(err)) unreadablePaths?.add(dir);
+		return null;
+	}
+	for (const file of entries) {
+		if (!file.endsWith(".jsonl")) continue;
+		const firstLine = readFirstLineChecked(join(dir, file), unreadablePaths);
+		if (!firstLine) continue;
+		try {
+			const parsed = JSON.parse(firstLine) as Record<string, unknown>;
+			// All files in a `--<cwd>--` dir share this cwd.
+			if (parsed?.type === "session" && parsed.cwd) return String(parsed.cwd);
+		} catch {}
+	}
 	return null;
 }
 
-function discoverOrphanCwds(): string[] {
+function discoverOrphanCwds(unreadablePaths?: Set<string>): string[] {
 	const root = defaultSessionsRoot();
-	if (!existsSync(root)) return [];
 	let mtime = 0;
 	try {
 		mtime = statSync(root).mtimeMs;
-	} catch {
+	} catch (err) {
+		if (!isMissingFsError(err)) unreadablePaths?.add(root);
+		return [];
+	}
+	// `statSync(root)` can succeed on a chmod-000 directory; verify read+traverse
+	// access before trusting a warm cache entry.
+	try {
+		accessSync(root, fsConstants.R_OK | fsConstants.X_OK);
+	} catch (err) {
+		if (!isMissingFsError(err)) unreadablePaths?.add(root);
 		return [];
 	}
 	if (orphanCwdCache && orphanCwdCache.rootMtime === mtime) {
 		const cache = orphanCwdCache;
 		cache.unresolved = cache.unresolved.filter((dir) => {
-			const cwd = cwdOfSessionDir(dir);
+			const cwd = cwdOfSessionDir(dir, unreadablePaths);
 			if (cwd && !cache.cwds.includes(cwd)) cache.cwds = [...cache.cwds, cwd];
 			return !cwd;
 		});
 		return cache.cwds;
 	}
+	let names: string[];
+	try {
+		names = readdirSync(root);
+	} catch (err) {
+		if (!isMissingFsError(err)) unreadablePaths?.add(root);
+		return [];
+	}
 	const cwds = new Set<string>();
 	const unresolved: string[] = [];
-	for (const name of readdirSync(root)) {
+	for (const name of names) {
 		const dir = join(root, name);
-		const cwd = cwdOfSessionDir(dir);
+		const cwd = cwdOfSessionDir(dir, unreadablePaths);
 		if (cwd) {
 			cwds.add(cwd);
 			continue;
 		}
 		try {
 			if (statSync(dir).isDirectory()) unresolved.push(dir);
-		} catch {}
+		} catch (err) {
+			if (!isMissingFsError(err)) unreadablePaths?.add(dir);
+		}
 	}
 	orphanCwdCache = { rootMtime: mtime, cwds: [...cwds], unresolved };
 	return orphanCwdCache.cwds;

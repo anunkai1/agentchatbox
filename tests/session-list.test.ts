@@ -10,6 +10,7 @@
 
 import {
 	appendFileSync,
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -1129,3 +1130,61 @@ describe("orphan folder discovery", () => {
 		expect(listAllSessions([cwd]).find((s) => s.id === "late")?.projectId).toBe("other");
 	});
 });
+
+describe("scanAllSessions completeness", () => {
+	it("treats missing session folders as complete", async () => {
+		const { scanAllSessions } = await import("../src/server/session-list.js");
+		const res = scanAllSessions([cwd]);
+		expect(res.complete).toBe(true);
+		expect(res.unreadablePaths).toEqual([]);
+		expect(res.sessions).toEqual([]);
+	});
+
+	it("reports incomplete when a project session dir, transcript file, or sessions root is unreadable", async () => {
+		const { scanAllSessions } = await import("../src/server/session-list.js");
+		const dir = join(root!, "--home-test-project--");
+		writeSession("--home-test-project--", "a.jsonl", "s1", "2026-06-15T10:00:00.000Z", ["hello"]);
+		writeSession("--home-test-project--", "b.jsonl", "s2", "2026-06-15T11:00:00.000Z", ["world"]);
+
+		// Warm caches first on a readable tree.
+		const initial = scanAllSessions([cwd]);
+		expect(initial.complete).toBe(true);
+		expect(initial.sessions).toHaveLength(2);
+
+		// 1. Unreadable .jsonl file (new uncached file so cache cannot mask read error).
+		const lockedFile = join(dir, "locked.jsonl");
+		writeFileSync(
+			lockedFile,
+			`${JSON.stringify({ type: "session", id: "s3", timestamp: "2026-06-15T12:00:00.000Z", cwd })}\n`,
+		);
+		chmodSync(lockedFile, 0o000);
+		try {
+			const res = scanAllSessions([cwd]);
+			expect(res.complete).toBe(false);
+			expect(res.unreadablePaths).toContain(lockedFile);
+		} finally {
+			chmodSync(lockedFile, 0o600);
+		}
+
+		// 2. Unreadable project session directory.
+		chmodSync(dir, 0o000);
+		try {
+			const res = scanAllSessions([cwd]);
+			expect(res.complete).toBe(false);
+			expect(res.unreadablePaths).toContain(dir);
+		} finally {
+			chmodSync(dir, 0o700);
+		}
+
+		// 3. Unreadable sessions root (must not be hidden by warm orphanCwdCache).
+		chmodSync(root!, 0o000);
+		try {
+			const res = scanAllSessions([cwd]);
+			expect(res.complete).toBe(false);
+			expect(res.unreadablePaths).toContain(root!);
+		} finally {
+			chmodSync(root!, 0o700);
+		}
+	});
+});
+

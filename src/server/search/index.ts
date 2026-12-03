@@ -3,12 +3,13 @@ import { truncate } from "../../shared/content.js";
 import { config } from "../config.js";
 import { log } from "../logger.js";
 import { listProjects } from "../projects.js";
-import { listAllSessions } from "../session-list.js";
+import { findPiSessionFile, scanAllSessions } from "../session-list.js";
 import { embed, isEmbeddingAvailable } from "./embeddings.js";
 import { ensureSessionIndexed } from "./indexer.js";
 import {
 	deleteSession,
 	indexedSessionIds,
+	indexedSessionState,
 	isStoreAvailable,
 	loadCache,
 	searchVectors,
@@ -52,9 +53,6 @@ function ensureInit(): Promise<void> {
 	return initialisation;
 }
 
-/** Pruning more than this many conversations at once, and over half the index, is treated as suspect. */
-const MAX_SUSPECT_PRUNE = 20;
-
 export function searchStatus() {
 	return { indexing: !!refresh, error: lastError, progress };
 }
@@ -68,17 +66,18 @@ export function refreshSearchIndex(): Promise<void> {
 		await ensureInit();
 		do {
 			refreshRequested = false;
-			const sessions = listAllSessions([
+			const scan = scanAllSessions([
 				...new Set([config.piCwd, ...listProjects().map((p) => p.cwd)]),
 			]);
+			const { sessions } = scan;
 			const ids = new Set(sessions.map((s) => s.id));
-			const gone = indexedSessionIds().filter((id) => !ids.has(id));
-			// A listing that suddenly lacks most of the index is far likelier a failed read than
-			// hundreds of deletions; pruning on it would force a full, CPU-heavy re-embed.
-			if (gone.length > MAX_SUSPECT_PRUNE && gone.length * 2 > indexedSessionIds().length) {
-				log.warn("search prune skipped: listing is missing most indexed conversations", {
+			const indexed = indexedSessionIds();
+			const gone = indexed.filter((id) => !ids.has(id));
+			if (!scan.complete) {
+				log.warn("search prune skipped: transcript scan incomplete", {
+					unreadable: scan.unreadablePaths,
 					missing: gone.length,
-					indexed: indexedSessionIds().length,
+					indexed: indexed.length,
 					listed: sessions.length,
 				});
 			} else {
@@ -105,7 +104,15 @@ export function refreshSearchIndex(): Promise<void> {
 				// can repeatedly check the same prefix and never reach older sessions.
 				await new Promise<void>((resolve) => setImmediate(resolve));
 			}
-			lastError = failed ? `${failed} conversations could not be indexed` : null;
+			const errors: string[] = [];
+			if (!scan.complete) {
+				const count = scan.unreadablePaths.length;
+				errors.push(
+					`Search prune skipped: transcript scan incomplete (${count} unreadable ${count === 1 ? "path" : "paths"})`,
+				);
+			}
+			if (failed) errors.push(`${failed} conversations could not be indexed`);
+			lastError = errors.length > 0 ? errors.join("; ") : null;
 		} while (refreshRequested);
 	})()
 		.catch((error) => {
@@ -119,6 +126,17 @@ export function refreshSearchIndex(): Promise<void> {
 	return refresh;
 }
 
+function isHitTranscriptPresent(sessionId: string): boolean {
+	const meta = indexedSessionState(sessionId);
+	if (!meta?.cwd) return false;
+	try {
+		return findPiSessionFile(meta.cwd, sessionId) !== null;
+	} catch {
+		// Only suppress hits confirmed absent on disk; unreadable dirs are reported on refresh.
+		return true;
+	}
+}
+
 export async function searchSessions(
 	query: string,
 	opts: { cwd?: string; limit?: number; refresh?: boolean } = {},
@@ -129,17 +147,28 @@ export async function searchSessions(
 	if (opts.refresh !== false && !refresh) void refreshSearchIndex();
 	const queryVec = await embed(query.trim());
 	const limit = Math.max(1, Math.min(opts.limit ?? 10, 50));
-	return searchVectors(queryVec, limit, opts.cwd ? resolve(opts.cwd) : undefined).map((hit) => ({
-		sessionId: hit.sessionId,
-		msgIdx: hit.msgIdx,
-		role: hit.role,
-		snippet: truncate(hit.text, 320),
-		createdAt: hit.createdAt,
-		similarity: hit.similarity,
-		title: hit.title || "Untitled",
-		modifiedAt: hit.modifiedAt,
-		messageCount: hit.messageCount,
-	}));
+	const candidates = searchVectors(
+		queryVec,
+		Math.max(limit, indexedSessionIds().length),
+		opts.cwd ? resolve(opts.cwd) : undefined,
+	);
+	const results: SessionSearchResult[] = [];
+	for (const hit of candidates) {
+		if (results.length >= limit) break;
+		if (!isHitTranscriptPresent(hit.sessionId)) continue;
+		results.push({
+			sessionId: hit.sessionId,
+			msgIdx: hit.msgIdx,
+			role: hit.role,
+			snippet: truncate(hit.text, 320),
+			createdAt: hit.createdAt,
+			similarity: hit.similarity,
+			title: hit.title || "Untitled",
+			modifiedAt: hit.modifiedAt,
+			messageCount: hit.messageCount,
+		});
+	}
+	return results;
 }
 
 export async function deleteIndexedSession(sessionId: string): Promise<void> {
