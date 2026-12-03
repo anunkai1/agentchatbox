@@ -22,6 +22,7 @@ export interface RecoverySnapshot {
 export interface RecoverySubmission {
 	bootId: string;
 	delivery: "submitted" | "uncertain";
+	replayed?: boolean;
 }
 export interface RecoveryClient {
 	snapshot(): Promise<RecoverySnapshot>;
@@ -37,21 +38,37 @@ export async function recoverWorkers(
 	client: RecoveryClient,
 	origin: string,
 	notify: (record: Delegation) => void,
-	{ dir = delegationsDir(), final = false }: { dir?: string; final?: boolean } = {},
+	{
+		dir = delegationsDir(),
+		final = false,
+		workerId,
+		allowSameBoot = false,
+	}: { dir?: string; final?: boolean; workerId?: string; allowSameBoot?: boolean } = {},
 ): Promise<number> {
 	const snapshot = await client.snapshot(); // If unavailable, do not infer that workers are dead.
+	const sameBootCrash = allowSameBoot && Boolean(workerId);
+	const records = workerId
+		? (() => {
+				const one = readDelegation(workerId, dir);
+				return one ? [one] : [];
+			})()
+		: listDelegations(Infinity, dir);
 	let pending = 0;
-	for (const record of listDelegations(Infinity, dir)) {
+	for (const record of records) {
 		const recovery = record.recovery;
-		if (
+		if (record.status !== "working" || snapshot.sessions.some((s) => s.sessionId === record.id)) {
+			continue;
+		}
+		if (sameBootCrash) {
+			if (recovery?.origin && recovery.origin !== origin) continue;
+		} else if (
 			recovery?.version !== 1 ||
 			recovery.origin !== origin ||
 			!recovery.startedAt ||
-			recovery.bootId === snapshot.bootId ||
-			record.status !== "working" ||
-			snapshot.sessions.some((s) => s.sessionId === record.id)
-		)
+			recovery.bootId === snapshot.bootId
+		) {
 			continue;
+		}
 
 		const finish = async (status: "stopped" | "needs_input", summary: string) => {
 			// A human may have reopened or completed it while we waited on transport.
@@ -77,14 +94,29 @@ export async function recoverWorkers(
 			}
 		};
 		try {
-			if (transportStoppedSince(origin, record.id, recovery.startedAt)) {
-				await finish("stopped", "Explicitly stopped; not resumed after restart.");
+			const stopSince = recovery?.startedAt || Date.parse(record.createdAt) || 0;
+			if (transportStoppedSince(origin, record.id, stopSince)) {
+				await finish(
+					"stopped",
+					sameBootCrash
+						? "Explicitly stopped; not resumed after crash."
+						: "Explicitly stopped; not resumed after restart.",
+				);
 				continue;
 			}
-			if (recovery.waitingForInput) {
+			if (sameBootCrash && (!recovery || recovery.version !== 1 || !recovery.startedAt)) {
 				await finish(
 					"needs_input",
-					"Restart interrupted a pending approval or input dialog. Reopen this worker and decide how to continue; it was not automatically resumed.",
+					"The worker process exited unexpectedly before reporting. Inspect its progress and continue manually.",
+				);
+				continue;
+			}
+			if (recovery?.waitingForInput) {
+				await finish(
+					"needs_input",
+					sameBootCrash
+						? "The worker exited unexpectedly while waiting on a pending approval or input dialog. Reopen this worker and decide how to continue; it was not automatically resumed."
+						: "Restart interrupted a pending approval or input dialog. Reopen this worker and decide how to continue; it was not automatically resumed.",
 				);
 				continue;
 			}
@@ -98,8 +130,8 @@ export async function recoverWorkers(
 					"Recovery submission has an uncertain outcome. Inspect this worker and continue manually; it was not submitted twice.",
 				);
 			} else if (
-				result.bootId !== state.bootId &&
-				!state.sessions.some((s) => s.sessionId === record.id)
+				!state.sessions.some((s) => s.sessionId === record.id) &&
+				(result.bootId !== state.bootId || (sameBootCrash && result.replayed === true))
 			) {
 				await finish(
 					"needs_input",
@@ -110,11 +142,18 @@ export async function recoverWorkers(
 			const reason = error instanceof Error ? error.message : String(error);
 			if (reason.includes("session already live")) continue;
 			if (reason.includes("session explicitly stopped")) {
-				await finish("stopped", "Explicitly stopped; not resumed after restart.");
+				await finish(
+					"stopped",
+					sameBootCrash
+						? "Explicitly stopped; not resumed after crash."
+						: "Explicitly stopped; not resumed after restart.",
+				);
 			} else if (final || reason.includes("session not found") || reason.includes("uncertain")) {
 				await finish(
 					"needs_input",
-					"Restart recovery could not safely resume this worker. Check its session and continue manually. No further automatic attempt will be made.",
+					sameBootCrash
+						? "Crash recovery could not safely resume this worker. Check its session and continue manually. No further automatic attempt will be made."
+						: "Restart recovery could not safely resume this worker. Check its session and continue manually. No further automatic attempt will be made.",
 				);
 			} else {
 				pending++;

@@ -100,14 +100,28 @@ function notifySession(record: SessionRecovery): void {
 		);
 }
 
+const workerArgIdx = process.argv.indexOf("--worker");
+const workerId =
+	workerArgIdx >= 0 && process.argv[workerArgIdx + 1] ? process.argv[workerArgIdx + 1] : undefined;
+const retryMs = Math.max(0, Number(process.env.ACB_RECOVERY_RETRY_MS ?? 10_000) || 10_000);
+
 // A missing endpoint during cold startup isn't evidence of lost work. Retry it.
 // Six bounded passes also allow detached idle sessions to free existing capacity.
 for (let attempt = 0; attempt < 6; attempt++) {
 	try {
 		const options = { final: attempt === 5 };
-		const workersPending = await recoverWorkers(client, origin, notify, options);
-		const sessionsPending = await recoverSessions(sessions, origin, notifySession, options);
-		if (workersPending + sessionsPending === 0) break;
+		if (workerId) {
+			const workersPending = await recoverWorkers(client, origin, notify, {
+				...options,
+				workerId,
+				allowSameBoot: true,
+			});
+			if (workersPending === 0) break;
+		} else {
+			const workersPending = await recoverWorkers(client, origin, notify, options);
+			const sessionsPending = await recoverSessions(sessions, origin, notifySession, options);
+			if (workersPending + sessionsPending === 0) break;
+		}
 	} catch {
 		if (attempt === 5) {
 			console.error(
@@ -116,5 +130,5 @@ for (let attempt = 0; attempt < 6; attempt++) {
 			process.exitCode = 1;
 		}
 	}
-	if (attempt < 5) await delay(10_000);
+	if (attempt < 5) await delay(retryMs);
 }

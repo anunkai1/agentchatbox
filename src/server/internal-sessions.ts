@@ -201,7 +201,7 @@ export function createInternalSessionsRouter(): Router {
 				const live = await registry.terminateById(id);
 				// Only an explicit stop disconnects this view. Move/delete have
 				// their own lifecycle and must not inherit this close.
-				if (live && view?._session === live) {
+				if (live && view && (view._session == null || view._session === live)) {
 					deliverError(view, "Session stopped; reconnecting to the saved chat.");
 					view.close(1011, "session stopped");
 				}

@@ -118,10 +118,14 @@ health checker alerts if the recovery unit fails.
 New workers created with `ACB_BOOT_ID` and `ACB_INTERNAL_URL` are enrolled by
 default (`ACB_DELEGATION_RECOVERY=0` disables enrolment). Legacy records are never
 enrolled retroactively, and opening an old worker does not enrol it. A worker is
-eligible only after its first actual execution starts, while its saved status is
-`working`, on a different ACB boot, and when no live session owns it. This version
-is restart recovery, not a watchdog for crashed/stalled workers in the same boot
-or a dispatcher for never-started queued work.
+eligible for restart recovery only after its first actual execution starts, while
+its saved status is `working`, on a different ACB boot, and when no live session
+owns it. When a live `working` worker exits unexpectedly during the same boot
+(for example OOM/SIGKILL), ACB invokes `recovery.mjs --worker <id>` so the
+extension applies the same bounded one-attempt recovery or settles the worker
+honestly (`needs_input` with parent report + Telegram, or `stopped` if cancelled)
+instead of leaving it stuck `working` or masking it as `stopped`. Never-started
+queued work is still not auto-dispatched.
 
 Recovery restores the **same session ID, transcript, folder and model**, sending
 `/delegate recover <worker id>`. Claude workers restore their Claude Code mode.

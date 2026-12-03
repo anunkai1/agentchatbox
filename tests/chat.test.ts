@@ -3117,6 +3117,211 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 		}
 	});
 
+	it("notifies and unbinds a tab when another tab deletes its open session", async () => {
+		fakePiPath = makeFakePi("ack");
+		writeFileSync(
+			fakePiPath,
+			`#!/usr/bin/env node
+const readline = require('node:readline');
+const { randomUUID } = require('node:crypto');
+let session = null;
+for (let i = 2; i < process.argv.length; i++) {
+  if (process.argv[i] === '--session') session = process.argv[++i];
+}
+if (!session) session = 'fresh-' + randomUUID().slice(0, 8);
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.type === 'get_state') {
+    console.log(JSON.stringify({ type: 'response', command: 'get_state', success: true, data: { sessionId: session } }));
+  } else if (msg.type === 'prompt') {
+    console.log(JSON.stringify({ type: 'response', command: 'prompt', success: true, id: msg.id, data: { disposition: 'started' } }));
+    console.log(JSON.stringify({ type: 'agent_start' }));
+    console.log(JSON.stringify({ type: 'agent_end', messages: [], willRetry: false }));
+  }
+});
+`,
+			{ mode: 0o755 },
+		);
+		process.env.PI_BIN = fakePiPath;
+		const dir = join(sessionsRoot!, "--tmp--");
+		mkdirSync(dir, { recursive: true });
+		const victimId = "deleted-while-open-001";
+		const otherId = "other-tab-session-002";
+		const victimFile = join(dir, `2026-01-01T00-00-00_${victimId}.jsonl`);
+		writeFileSync(
+			victimFile,
+			`${JSON.stringify({ type: "session", version: 3, id: victimId, cwd: "/tmp" })}\n`,
+		);
+		writeFileSync(
+			join(dir, `2026-01-01T00-00-01_${otherId}.jsonl`),
+			`${JSON.stringify({ type: "session", version: 3, id: otherId, cwd: "/tmp" })}\n`,
+		);
+		vi.resetModules();
+
+		const { mountChatWs, shutdownChatWs } = await import("../src/server/chat.js");
+		mountChatWs(server!);
+		const tabA = await connectClient();
+		const tabB = await connectClient();
+		try {
+			tabA.ws.send(
+				JSON.stringify({
+					type: "init",
+					provider: "deepseek",
+					modelId: "m1",
+					thinkingLevel: "off",
+					sessionId: victimId,
+				}),
+			);
+			tabB.ws.send(
+				JSON.stringify({
+					type: "init",
+					provider: "deepseek",
+					modelId: "m1",
+					thinkingLevel: "off",
+					sessionId: otherId,
+				}),
+			);
+			expect(await waitForReadyCount(tabA.inbox, 1, 3000)).toBe(true);
+			expect(await waitForReadyCount(tabB.inbox, 1, 3000)).toBe(true);
+
+			// Tab B deletes the session that Tab A currently has open.
+			tabB.ws.send(JSON.stringify({ type: "deleteSession", sessionId: victimId }));
+			const deleted = await waitForType(tabA.inbox, "sessionDeleted", 1, 3000);
+			expect(deleted).toEqual([{ type: "sessionDeleted", sessionId: victimId }]);
+			expect(existsSync(victimFile)).toBe(false);
+
+			// A late prompt from Tab A before switching fails cleanly as unbound,
+			// never with a stuck "session is switching" error.
+			tabA.ws.send(JSON.stringify({ type: "prompt", text: "too late", requestId: "req-late-1" }));
+			const sendResults = await waitForType(tabA.inbox, "sendResult", 1, 3000);
+			expect(sendResults[0]).toMatchObject({
+				type: "sendResult",
+				requestId: "req-late-1",
+				accepted: false,
+				message: "no active session",
+			});
+
+			// Tab A recovers by starting a fresh session on the same socket.
+			tabA.ws.send(JSON.stringify({ type: "newSession" }));
+			expect(await waitForReadyCount(tabA.inbox, 2, 3000)).toBe(true);
+			const readies = tabA.inbox.all().filter((m) => m.type === "ready");
+			const newSessionId = (readies[1] as { sessionId?: string }).sessionId;
+			expect(newSessionId).toBeTruthy();
+			expect(newSessionId).not.toBe(victimId);
+
+			const before = tabA.inbox.all().length;
+			tabA.ws.send(JSON.stringify({ type: "prompt", text: "hello fresh", requestId: "req-ok-2" }));
+			const events = await waitForEventOfType(tabA.inbox, "agent_start", before, 3000);
+			expect(events).toHaveLength(1);
+		} finally {
+			tabA.close();
+			tabB.close();
+			shutdownChatWs();
+		}
+	});
+
+	it("triggers single-worker recovery on unexpected worker exit and does not mask working as stopped", async () => {
+		const delDir = mkdtempSync(join(tmpdir(), "acb-del-crash-"));
+		process.env.ACB_DELEGATIONS_DIR = delDir;
+		const workerId = "delegated-worker-crash-001";
+		const dir = join(sessionsRoot!, "--tmp--");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(
+			join(dir, `2026-01-01T00-00-00_${workerId}.jsonl`),
+			`${JSON.stringify({ type: "session", version: 3, id: workerId, cwd: "/tmp" })}\n`,
+		);
+		writeFileSync(
+			join(delDir, `${workerId}.json`),
+			JSON.stringify({
+				id: workerId,
+				parentSessionId: "parent-001",
+				status: "working",
+			}),
+		);
+		const pidFile = join(delDir, "worker.pid");
+		fakePiPath = makeFakePi("ack");
+		writeFileSync(
+			fakePiPath,
+			`#!/usr/bin/env node
+const fs = require('node:fs');
+const readline = require('node:readline');
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.type === 'get_state') {
+    console.log(JSON.stringify({ type: 'response', command: 'get_state', success: true, data: { sessionId: ${JSON.stringify(workerId)} } }));
+  }
+});
+`,
+			{ mode: 0o755 },
+		);
+		process.env.PI_BIN = fakePiPath;
+		vi.resetModules();
+
+		const { mountChatWs, shutdownChatWs } = await import("../src/server/chat.js");
+		const recovered: string[] = [];
+		(
+			mountChatWs as unknown as (
+				s: typeof server,
+				opts?: { recoverCrashedWorker?: (id: string, done: () => void) => void },
+			) => void
+		)(server!, {
+			recoverCrashedWorker: (id, done) => {
+				recovered.push(id);
+				done();
+			},
+		});
+		const viewer = await connectClient();
+		try {
+			// Before spawning the worker, sidebar must report the durable "working"
+			// status honestly rather than masking it as "stopped".
+			viewer.ws.send(
+				JSON.stringify({
+					type: "init",
+					provider: "deepseek",
+					modelId: "m1",
+					thinkingLevel: "off",
+					sessionId: workerId,
+				}),
+			);
+			expect(await waitForReadyCount(viewer.inbox, 1, 3000)).toBe(true);
+			const workerPid = Number(readFileSync(pidFile, "utf8").trim());
+			expect(workerPid).toBeGreaterThan(0);
+
+			// Crash the live worker unexpectedly (SIGKILL, not an intentional stop).
+			process.kill(workerPid, "SIGKILL");
+			await vi.waitFor(() => expect(recovered).toEqual([workerId]), { timeout: 3000 });
+
+			// Connect a second viewer and inspect listSessions while worker is dead
+			// and still marked "working" on disk: it must NOT be rewritten to "stopped".
+			const other = await connectClient();
+			try {
+				other.ws.send(
+					JSON.stringify({
+						type: "init",
+						provider: "deepseek",
+						modelId: "m1",
+						thinkingLevel: "off",
+					}),
+				);
+				expect(await waitForReadyCount(other.inbox, 1, 3000)).toBe(true);
+				other.ws.send(JSON.stringify({ type: "listSessions" }));
+				const lists = await waitForType(other.inbox, "sessions", 1, 3000);
+				const summary = (
+					lists[0]?.sessions as Array<{ id: string; delegation?: { status: string } }>
+				)?.find((s) => s.id === workerId);
+				expect(summary?.delegation?.status).toBe("working");
+			} finally {
+				other.close();
+			}
+		} finally {
+			viewer.close();
+			shutdownChatWs();
+			delete process.env.ACB_DELEGATIONS_DIR;
+			rmSync(delDir, { recursive: true, force: true });
+		}
+	});
+
 	it("keeps the current session usable when a replacement exits before ready", async () => {
 		const marker = join(tmpdir(), `acb-switch-fail-${process.pid}-${Date.now()}.txt`);
 		writeFileSync(marker, "");

@@ -5365,4 +5365,64 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await page.close();
 		}
 	});
+
+	it("switches cleanly to a new chat when another tab deletes the open session", async () => {
+		const { page } = await openPage(`/s/${SEEDED_ID}`);
+		let socket: WebSocketRoute | undefined;
+		const sent: Array<{ type: string; sessionId?: string; preservePrevious?: boolean }> = [];
+		await page.routeWebSocket(/\/api\/chat$/, (ws) => {
+			socket = ws;
+			ws.onMessage((raw) => {
+				const message = JSON.parse(String(raw));
+				sent.push(message);
+				if (message.type === "init") {
+					ws.send(
+						JSON.stringify({
+							type: "ready",
+							sessionId: message.sessionId ?? "fresh-after-delete",
+							modelId: "glm-5.2",
+							provider: "zai",
+							thinkingLevel: "off",
+						}),
+					);
+				} else if (message.type === "newSession") {
+					ws.send(
+						JSON.stringify({
+							type: "ready",
+							sessionId: "fresh-after-delete",
+							modelId: "glm-5.2",
+							provider: "zai",
+							thinkingLevel: "off",
+						}),
+					);
+				}
+			});
+		});
+		try {
+			await page.reload();
+			await expect.poll(() => sent.some((entry) => entry.type === "init")).toBe(true);
+			await expect.poll(() => new URL(page.url()).pathname).toBe(`/s/${SEEDED_ID}`);
+			socket!.send(
+				JSON.stringify({
+					type: "transcript",
+					sessionId: SEEDED_ID,
+					messages: [{ role: "user", content: [{ type: "text", text: "Old message" }], timestamp: 1 }],
+				}),
+			);
+			await expect.poll(() => page.locator(".row-user").count()).toBe(1);
+
+			// Server notifies this tab that another tab deleted its open session.
+			socket!.send(JSON.stringify({ type: "sessionDeleted", sessionId: SEEDED_ID }));
+
+			await expect.poll(() => sent.some((entry) => entry.type === "newSession")).toBe(true);
+			await expect.poll(() => new URL(page.url()).pathname).toBe("/s/fresh-after-delete");
+			await expect.poll(() => page.locator(".row-user").count()).toBe(0);
+			await expect
+				.poll(() => page.locator(".composer-notice-message").textContent())
+				.toContain("deleted in another tab");
+			expect(await page.locator("#input").isEnabled()).toBe(true);
+		} finally {
+			await page.close();
+		}
+	});
 });

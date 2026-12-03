@@ -110,6 +110,8 @@ export interface InitMessage {
  */
 export interface PiSocket extends WebSocket {
 	_session?: LiveSession | null;
+	/** Last bound session init, preserved when the bound child is killed externally. */
+	_lastInit?: InitMessage | null;
 	/** True while a candidate child is starting for newSession/resumeSession. */
 	_switching?: boolean;
 }
@@ -381,6 +383,28 @@ class SessionRegistry {
 		return () => this.sessionInfoChangedListeners.delete(listener);
 	}
 
+	/** Generic transport notification when a ready pi subprocess exits unexpectedly. */
+	private readonly unexpectedExitListeners = new Set<
+		(info: {
+			sessionId: string;
+			code: number | null;
+			signal: string | null;
+			wasWorking: boolean;
+		}) => void
+	>();
+
+	onUnexpectedExit(
+		listener: (info: {
+			sessionId: string;
+			code: number | null;
+			signal: string | null;
+			wasWorking: boolean;
+		}) => void,
+	): () => void {
+		this.unexpectedExitListeners.add(listener);
+		return () => this.unexpectedExitListeners.delete(listener);
+	}
+
 	/**
 	 * Snapshot of every live, ready session — id + cwd. Used by chat.ts
 	 * to inject brand-new sessions into the sidebar list BEFORE pi has
@@ -549,6 +573,7 @@ class SessionRegistry {
 			if (session.sessionId && this.entries.get(session.sessionId) === session) {
 				this.entries.delete(session.sessionId);
 			}
+			const wasWorking = isWorking(session);
 			this.pending.delete(session);
 			session.busy = false;
 			session.streaming = false;
@@ -606,6 +631,21 @@ class SessionRegistry {
 					attached?.close(1011, "pi subprocess exited unexpectedly");
 				} catch {
 					/* socket may have closed concurrently */
+				}
+				if (session.sessionId) {
+					const payload = {
+						sessionId: session.sessionId,
+						code: info.code,
+						signal: info.signal,
+						wasWorking,
+					};
+					for (const listener of this.unexpectedExitListeners) {
+						try {
+							listener(payload);
+						} catch {
+							/* listener errors must not break registry cleanup */
+						}
+					}
 				}
 			}
 		});
@@ -740,6 +780,14 @@ class SessionRegistry {
 		session.thinkingQueue.length = 0;
 		for (const waiter of session.readyWaiters.splice(0)) {
 			waiter.reject(new Error("pi was terminated before becoming ready"));
+		}
+		const attached = session.ws;
+		if (attached && attached._session === session) {
+			attached._lastInit = {
+				...session.init,
+				...(session.sessionId ? { sessionId: session.sessionId } : {}),
+			};
+			attached._session = null;
 		}
 		session.ws = null;
 		try {

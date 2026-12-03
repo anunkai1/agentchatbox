@@ -276,6 +276,7 @@ export type ServerMessage =
 			message?: string;
 	  }
 	| { type: "sessionMoving"; sessionId: string }
+	| { type: "sessionDeleted"; sessionId: string }
 	/** Reply to forkSession: the new session's id, ready to resume. */
 	| { type: "forked"; sessionId: string }
 	/**

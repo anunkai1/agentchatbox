@@ -126,4 +126,73 @@ describe("delegated worker startup recovery", () => {
 		expect(readDelegation("worker-1", dir)?.status).toBe("done");
 		expect(notify).not.toHaveBeenCalled();
 	});
+
+	it("recovers a same-boot crashed worker once and settles to needs_input if it crashes again", async () => {
+		const record = worker("crash-1");
+		record.recovery!.bootId = "boot-2";
+		writeDelegation(record, dir);
+		// Another working worker must stay untouched by single-worker recovery.
+		const bystander = worker("other-1");
+		bystander.recovery!.bootId = "boot-1";
+		writeDelegation(bystander, dir);
+
+		// First unexpected exit on the same boot triggers one bounded recovery resume.
+		await recoverWorkers(client, origin, notify, {
+			dir,
+			workerId: "crash-1",
+			allowSameBoot: true,
+		});
+		expect(send).toHaveBeenCalledTimes(1);
+		expect(client.resume).toHaveBeenCalledTimes(1);
+		expect(readDelegation("crash-1", dir)?.status).toBe("working");
+		expect(readDelegation("other-1", dir)?.status).toBe("working");
+		expect(notify).not.toHaveBeenCalled();
+
+		// A second unexpected exit on the same boot sees the replayed receipt and
+		// settles honestly to needs_input instead of looping or hanging.
+		await recoverWorkers(client, origin, notify, {
+			dir,
+			workerId: "crash-1",
+			allowSameBoot: true,
+		});
+		expect(send).toHaveBeenCalledTimes(1);
+		expect(readDelegation("crash-1", dir)).toMatchObject({
+			status: "needs_input",
+			reportSeq: 1,
+		});
+		expect(notify).toHaveBeenCalledTimes(1);
+		expect(client.report).toHaveBeenCalledTimes(1);
+	});
+
+	it("settles an unenrolled crashed worker to needs_input instead of leaving it working", async () => {
+		worker("legacy-crash", { recovery: undefined });
+		await recoverWorkers(client, origin, notify, {
+			dir,
+			workerId: "legacy-crash",
+			allowSameBoot: true,
+		});
+		expect(client.resume).not.toHaveBeenCalled();
+		expect(readDelegation("legacy-crash", dir)).toMatchObject({
+			status: "needs_input",
+			reportSeq: 1,
+		});
+		expect(notify).toHaveBeenCalledTimes(1);
+		expect(client.report).toHaveBeenCalledTimes(1);
+	});
+
+	it("settles a same-boot crashed worker to stopped if transport already recorded a stop", async () => {
+		const record = worker("stopped-crash");
+		record.recovery!.bootId = "boot-2";
+		writeDelegation(record, dir);
+		recordTransportStop(origin, "stopped-crash");
+
+		await recoverWorkers(client, origin, notify, {
+			dir,
+			workerId: "stopped-crash",
+			allowSameBoot: true,
+		});
+		expect(client.resume).not.toHaveBeenCalled();
+		expect(readDelegation("stopped-crash", dir)?.status).toBe("stopped");
+		expect(notify).not.toHaveBeenCalled();
+	});
 });

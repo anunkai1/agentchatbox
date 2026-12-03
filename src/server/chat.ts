@@ -31,6 +31,7 @@ import { deleteIndexedSession } from "./search/index.js";
  * it does not add agent logic.
  */
 
+import { spawn } from "node:child_process";
 import type { Server as HttpServer, IncomingMessage } from "node:http";
 import { join, resolve } from "node:path";
 import { type WebSocket, WebSocketServer } from "ws";
@@ -58,6 +59,7 @@ import {
 import { resolvePromptImages } from "./prompt-images.js";
 import { ProtocolError, parseClientMessage } from "./protocol-validation.js";
 import { isAllowedWsOrigin, isAuthenticatedRequest } from "./security.js";
+import { sessionDelegation } from "./session-delegations.js";
 import {
 	deletePiSession,
 	findSessionCwd,
@@ -113,7 +115,55 @@ export function shutdownChatWs(): void {
 	chatWss = null;
 }
 
-export function mountChatWs(server: HttpServer): void {
+export type WorkerCrashRecoveryRunner = (workerId: string, onDone: () => void) => void;
+
+const WORKER_RECOVERY_SCRIPT = resolve(
+	import.meta.dirname,
+	"..",
+	"..",
+	"extensions",
+	"delegate",
+	"recovery.mjs",
+);
+
+function spawnWorkerCrashRecovery(workerId: string, onDone: () => void): void {
+	const env: NodeJS.ProcessEnv = { ...process.env, PORT: String(config.port) };
+	delete env.AGENTCHATBOX_PROXY_TOKEN;
+	delete env.AGENTCHATBOX_PROXY_TOKEN_FILE;
+	delete env.AGENTCHATBOX_INTERNAL_TOKEN;
+	let finished = false;
+	const finish = () => {
+		if (finished) return;
+		finished = true;
+		onDone();
+	};
+	try {
+		const child = spawn(process.execPath, [WORKER_RECOVERY_SCRIPT, "--worker", workerId], {
+			stdio: "ignore",
+			env,
+		});
+		child.once("error", (err) => {
+			log.error("delegated worker crash recovery spawn failed", {
+				sessionId: workerId,
+				error: err.message,
+			});
+			finish();
+		});
+		child.once("close", finish);
+		child.unref();
+	} catch (err) {
+		log.error("delegated worker crash recovery spawn threw", {
+			sessionId: workerId,
+			error: err instanceof Error ? err.message : String(err),
+		});
+		finish();
+	}
+}
+
+export function mountChatWs(
+	server: HttpServer,
+	options?: { recoverCrashedWorker?: WorkerCrashRecoveryRunner },
+): void {
 	const wss = new WebSocketServer({
 		server,
 		path: "/api/chat",
@@ -143,6 +193,21 @@ export function mountChatWs(server: HttpServer): void {
 			sessionInfoBroadcastTimer = null;
 			broadcastSessions();
 		}, 50);
+	});
+
+	// When a working delegated worker exits unexpectedly, hand its id to the
+	// delegate extension's single-worker recovery CLI so it can either perform
+	// its one bounded resume or settle/report honestly instead of hanging.
+	const inFlightCrashRecovery = new Set<string>();
+	const recoverWorker = options?.recoverCrashedWorker ?? spawnWorkerCrashRecovery;
+	const unsubscribeUnexpectedExit = registry.onUnexpectedExit(({ sessionId }) => {
+		if (inFlightCrashRecovery.has(sessionId)) return;
+		if (sessionDelegation(sessionId)?.status !== "working") return;
+		inFlightCrashRecovery.add(sessionId);
+		recoverWorker(sessionId, () => {
+			inFlightCrashRecovery.delete(sessionId);
+			broadcastSessions();
+		});
 	});
 
 	// Server-wide heartbeat. pings every client on a fixed cadence and
@@ -202,6 +267,8 @@ export function mountChatWs(server: HttpServer): void {
 		clearInterval(heartbeatTimer);
 		if (sessionInfoBroadcastTimer) clearTimeout(sessionInfoBroadcastTimer);
 		unsubscribeSessionInfo();
+		unsubscribeUnexpectedExit();
+		inFlightCrashRecovery.clear();
 		chatWss = null;
 	});
 
@@ -320,10 +387,9 @@ function handleConnection(ws: PiSocket): void {
 		// Remember the state at receipt, not just at dispatch: a candidate can
 		// fail synchronously before an already-queued prompt reaches the handler.
 		const duringSwitch = pendingSwitches > 0 && msg.type === "prompt";
+		const activeSessionId = ws._session?.sessionId ?? ws._lastInit?.sessionId;
 		const duringMutation =
-			msg.type === "prompt" &&
-			!!ws._session?.sessionId &&
-			registry.isMutating(ws._session.sessionId);
+			msg.type === "prompt" && !!activeSessionId && registry.isMutating(activeSessionId);
 		const ingress = msg.type === "prompt" ? ws._session : null;
 		if (ingress) ingress.pendingIngress++;
 		messageQueue = messageQueue
@@ -335,6 +401,13 @@ function handleConnection(ws: PiSocket): void {
 				// Read the CURRENTLY bound session, not the session captured at init.
 				const current = ws._session;
 				if (!current) {
+					if ((msg.type === "resumeSession" || msg.type === "newSession") && ws._lastInit) {
+						const operation = switchFromUnbound(ws, msg, ws._lastInit);
+						void operation
+							.catch((err) => reportDispatchError(err, true))
+							.finally(() => pendingSwitches--);
+						return;
+					}
 					if (isSwitch) pendingSwitches--;
 					if (msg.type === "prompt") rejectInstruction(ws, msg, "no active session");
 					else deliverError(ws, "no active session");
@@ -411,7 +484,11 @@ async function onClientMessage(
 			// deleted this session while it was reading an upload. Never write
 			// into the old child's dead stdin or the wrong current binding.
 			if (registry.isMutating(session.sessionId) || pi.killed || ws._session !== session) {
-				rejectInstruction(ws, msg, "session is switching; wait until it is ready before sending");
+				const reason =
+					!ws._session && !ws._switching && !registry.isMutating(session.sessionId)
+						? "no active session"
+						: "session is switching; wait until it is ready before sending";
+				rejectInstruction(ws, msg, reason);
 				break;
 			}
 			// Translate /uploads/<file> web URLs to absolute filesystem paths
@@ -647,49 +724,18 @@ async function onClientMessage(
 			break;
 		}
 		case "newSession": {
-			// Discard the current session and start a fresh one. newSession
-			// is an explicit user action ("new chat"), so killing the old
-			// child is expected — this is NOT the phone-lock case. `projectId`
-			// selects which project folder the new `pi` runs in (defaults to
-			// Global); pi auto-loads that folder's AGENTS.md as instructions.
-			// When no projectId is given, fall back to the Global project so
-			// "+ New chat" respects its configured default model (if any)
-			// instead of silently inheriting the current session's model.
-			const project = msg.projectId ? getProject(msg.projectId) : getProject(GLOBAL_PROJECT_ID);
-			const cwd = project?.cwd ?? config.piCwd;
-			const provider = project?.defaultProvider ?? session.init.provider;
-			const modelId = project?.defaultModelId ?? session.init.modelId;
 			return replaceSession(
 				ws,
 				session,
-				{
-					provider,
-					modelId,
-					thinkingLevel:
-						readModelThinking(provider, modelId) ??
-						project?.defaultThinkingLevel ??
-						session.init.thinkingLevel,
-					cwd,
-				},
+				buildNewSessionInit(session.init, msg.projectId),
 				msg.preservePrevious,
 			);
 		}
 		case "resumeSession": {
-			// Switch to a different session: reattach if it is still live in
-			// the registry, otherwise spawn `pi --session <id>` fresh. The
-			// session's project is derived from its recorded cwd so pi runs
-			// in the folder whose AGENTS.md shaped that conversation.
-			const cwd = findSessionCwd(msg.sessionId, projectCwds());
 			return replaceSession(
 				ws,
 				session,
-				{
-					provider: session.init.provider,
-					modelId: session.init.modelId,
-					thinkingLevel: session.init.thinkingLevel,
-					sessionId: msg.sessionId,
-					cwd: cwd ?? config.piCwd,
-				},
+				buildResumeSessionInit(session.init, msg.sessionId),
 				msg.preservePrevious,
 			);
 		}
@@ -699,6 +745,48 @@ async function onClientMessage(
 			void _exhaustive;
 		}
 	}
+}
+
+function buildNewSessionInit(base: InitMessage, projectId?: string): InitMessage {
+	// `projectId` selects which project folder the new `pi` runs in (defaults to
+	// Global); pi auto-loads that folder's AGENTS.md as instructions. When no
+	// projectId is given, fall back to the Global project so "+ New chat"
+	// respects its configured default model instead of silently inheriting the
+	// current session's model.
+	const project = projectId ? getProject(projectId) : getProject(GLOBAL_PROJECT_ID);
+	const cwd = project?.cwd ?? config.piCwd;
+	const provider = project?.defaultProvider ?? base.provider;
+	const modelId = project?.defaultModelId ?? base.modelId;
+	return {
+		provider,
+		modelId,
+		thinkingLevel:
+			readModelThinking(provider, modelId) ?? project?.defaultThinkingLevel ?? base.thinkingLevel,
+		cwd,
+	};
+}
+
+function buildResumeSessionInit(base: InitMessage, sessionId: string): InitMessage {
+	const cwd = findSessionCwd(sessionId, projectCwds());
+	return {
+		provider: base.provider,
+		modelId: base.modelId,
+		thinkingLevel: base.thinkingLevel,
+		sessionId,
+		cwd: cwd ?? config.piCwd,
+	};
+}
+
+function switchFromUnbound(
+	ws: PiSocket,
+	msg: Extract<ClientMessage, { type: "newSession" | "resumeSession" }>,
+	lastInit: InitMessage,
+): Promise<void> {
+	const init =
+		msg.type === "newSession"
+			? buildNewSessionInit(lastInit, msg.projectId)
+			: buildResumeSessionInit(lastInit, msg.sessionId);
+	return replaceSession(ws, null, init, msg.preservePrevious);
 }
 
 /**
@@ -711,7 +799,7 @@ async function onClientMessage(
  */
 async function replaceSession(
 	ws: PiSocket,
-	old: LiveSession,
+	old: LiveSession | null,
 	init: InitMessage,
 	preservePrevious = false,
 	mutationToken?: symbol,
@@ -724,27 +812,27 @@ async function replaceSession(
 	let next: LiveSession | null = null;
 	try {
 		next = registry.acquire(init, mutationToken);
-		if (next === old) return;
+		if (old && next === old) return;
 
 		await registry.waitUntilReady(next);
 
 		// The socket may have closed or been displaced by another tab while
 		// the candidate was starting. Never steal it back after that race.
-		if (ws.readyState !== ws.OPEN || ws._session !== old) {
+		if (ws.readyState !== ws.OPEN || (ws._session ?? null) !== old) {
 			registry.releaseUnattached(next);
 			return;
 		}
 
-		registry.detach(old, ws);
+		if (old) registry.detach(old, ws);
 		try {
 			registry.attach(next, ws);
 		} catch (err) {
 			// attach is synchronous, but preserve the old binding if a future
 			// transport check ever makes it throw.
-			registry.attach(old, ws);
+			if (old) registry.attach(old, ws);
 			throw err;
 		}
-		if (old.sessionId !== next.sessionId) {
+		if (old && old.sessionId !== next.sessionId) {
 			log.info("browser switched chat", {
 				fromSessionId: old.sessionId,
 				toSessionId: next.sessionId,
@@ -753,17 +841,29 @@ async function replaceSession(
 		}
 		// Viewing another thread need not cancel work in the previous one.
 		// Existing callers retain their explicit replacement semantics by default.
-		if (!preservePrevious) registry.kill(old);
+		if (old && !preservePrevious) registry.kill(old);
 	} catch (err) {
 		// A failed candidate is unattached; terminate it so a never-ready
 		// process cannot linger in the registry. Natural exits are already
 		// marked killed, making this cleanup idempotent.
 		if (next && next !== old && !next.ready) registry.kill(next);
 		const message = err instanceof Error ? err.message : String(err);
-		log.warn("session replacement failed", { sessionId: old.sessionId, error: message });
-		if (ws._session === old && old.pi.killed) {
+		log.warn("session replacement failed", {
+			sessionId: old?.sessionId ?? init.sessionId,
+			error: message,
+		});
+		if (!old && (ws._session ?? null) === null && mutationToken) {
 			// A move has already stopped the previous owner. Do not leave this
-			// view attached to a dead stdin or claim the old chat is active.
+			// view stranded without a session.
+			deliverError(ws, `could not reopen session after move: ${message}; reconnecting`);
+			try {
+				ws.close(1011, "session replacement failed");
+			} catch {
+				/* socket may already be closed */
+			}
+		} else if (!old && (ws._session ?? null) === null) {
+			deliverError(ws, `could not switch session: ${message}`);
+		} else if (old && ws._session === old && old.pi.killed) {
 			ws._session = null;
 			deliverError(ws, `could not reopen session after move: ${message}; reconnecting`);
 			try {
@@ -771,7 +871,7 @@ async function replaceSession(
 			} catch {
 				/* socket may already be closed */
 			}
-		} else if (ws._session === old) {
+		} else if (old && ws._session === old) {
 			deliverError(ws, `could not switch session; current session is still active: ${message}`);
 		}
 	} finally {
@@ -855,17 +955,16 @@ async function moveSessionToProject(
 		const result = movePiSession(fromCwd, sessionId, project.cwd);
 		if (result !== "moved") {
 			// Put a stopped conversation back the way we found it.
-			if (stopped && view)
-				await replaceSession(view, stopped, resumeInit(fromCwd), false, mutation);
+			if (stopped && view && view.readyState === view.OPEN && !view._session)
+				await replaceSession(view, null, resumeInit(fromCwd), false, mutation);
 			deliverError(ws, moveFailureMessage(result, project.name));
 			return;
 		}
 
-		// Re-home whoever had it open onto the moved session. `stopped`
-		// (not `bound`) is the correct old binding for both tabs, and it is
-		// always set when there was a view — a view implies a live child.
-		if (view && stopped && view._session === stopped) {
-			await replaceSession(view, stopped, resumeInit(project.cwd), false, mutation);
+		// Re-home whoever had it open onto the moved session (kill() already
+		// unbound view._session, so only re-home if nothing else claimed it).
+		if (view && stopped && view.readyState === view.OPEN && !view._session) {
+			await replaceSession(view, null, resumeInit(project.cwd), false, mutation);
 		}
 		broadcastSessions();
 	} catch (err) {
@@ -907,6 +1006,7 @@ async function deleteSessionAndTranscript(ws: PiSocket, sessionId: string): Prom
 		return;
 	}
 	try {
+		const view = registry.liveFor(sessionId)?.ws ?? null;
 		const live = await registry.terminateById(sessionId);
 		const cwd = live?.init.cwd ?? findSessionCwd(sessionId, projectCwds()) ?? config.piCwd;
 		const deletedFromDisk = deletePiSession(cwd, sessionId);
@@ -918,6 +1018,9 @@ async function deleteSessionAndTranscript(ws: PiSocket, sessionId: string): Prom
 		// Search is a derived, pluggable index. Its helper catches failures so
 		// transcript deletion remains authoritative even without the module.
 		void purgeSessionFromSearchIndex(sessionId);
+		if (view && view.readyState === view.OPEN && !view._session) {
+			deliver(view, { type: "sessionDeleted", sessionId });
+		}
 		broadcastSessions();
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
@@ -1025,12 +1128,6 @@ export function broadcastSessions(): void {
  */
 function gatherSessions(): SessionSummary[] {
 	const sessions = listAllSessions(projectCwds());
-	for (const s of sessions) {
-		// A worker whose child is gone (server restart, crash) is not working.
-		if (s.delegation?.status === "working" && !registry.liveFor(s.id)) {
-			s.delegation = { ...s.delegation, status: "stopped" };
-		}
-	}
 	const onDisk = new Set(sessions.map((s) => s.id));
 	const now = new Date().toISOString();
 	for (const live of registry.liveSessions()) {

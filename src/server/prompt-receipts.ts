@@ -8,6 +8,8 @@ export interface PromptReceipt {
 	digest: string;
 	bootId: string;
 	delivery: "uncertain" | "submitted";
+	/** True when returned from an already-persisted receipt rather than a fresh submission. */
+	replayed?: boolean;
 }
 
 export class PromptReceipts {
@@ -36,7 +38,7 @@ export class PromptReceipts {
 		const active = this.pending.get(id);
 		if (active) return active.then(check);
 		const saved = readState<PromptReceipt>(file);
-		if (saved) return Promise.resolve(check(saved));
+		if (saved) return Promise.resolve({ ...check(saved), replayed: true });
 		const work = (async () => {
 			const send = await prepare();
 			const receipt: PromptReceipt = {

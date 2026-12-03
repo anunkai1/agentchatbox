@@ -307,6 +307,7 @@ let deferredSteering: unknown[] | null = null;
 /** A chat the owner just started; switch it to the runner's new-chat default once. */
 let applyRunnerDefault = false;
 let sessionMoving = false;
+let deletedNoticePending = false;
 const relaySessions = new Set<string>();
 
 function updateComposerLock(): void {
@@ -1933,6 +1934,12 @@ async function boot(): Promise<void> {
 			const newChat = wasUnbound || (switched && switching?.target === null);
 			if (newChat) bindInitialDraft();
 			setNoticeSession(info.sessionId);
+			if (deletedNoticePending) {
+				deletedNoticePending = false;
+				showNotice("That chat was deleted in another tab. Started a new chat.", "warning", {
+					key: "session-deleted",
+				});
+			}
 			if (newChat) offerLegacyDraft();
 			applySessionPrefs();
 			syncDisplayPreferences();
@@ -2004,6 +2011,42 @@ async function boot(): Promise<void> {
 			});
 			return;
 		}
+		if (wire.type === "sessionDeleted" && wire.sessionId === state.sessionId) {
+			sessionMoving = false;
+			clearNotice("session-moving");
+			if (pendingSend) {
+				pendingSend = null;
+				if (deferredSteering) {
+					const steering = deferredSteering;
+					deferredSteering = null;
+					reconcileSteerQueue(steering);
+				}
+			}
+			setStreaming(false);
+			flushStreamDom();
+			lastAssistant = null;
+			lastAssistantDom = null;
+			state.compaction = null;
+			pendingTools.clear();
+			state.uploadedImages.clear();
+			state.uploadedFiles.clear();
+			clearAttachmentPreviews();
+			resetChatState();
+			state.sessionId = null;
+			writeSessionIdToUrl(null);
+			deletedNoticePending = true;
+			updateComposerLock();
+			showNotice("This chat was deleted in another tab. Starting a new chat.", "warning", {
+				key: "session-deleted",
+			});
+			if (state.connectionStatus === "open") {
+				setSessionSwitch({ target: null });
+				requestNewSession(undefined, true);
+			} else {
+				setSessionSwitch(null);
+			}
+			return;
+		}
 		if (wire.type !== "sendResult" || !pendingSend || wire.requestId !== pendingSend.id) return;
 		const pending = pendingSend;
 		pendingSend = null;
@@ -2033,7 +2076,7 @@ async function boot(): Promise<void> {
 	chatClient.onError((msg) => {
 		if (
 			sessionSwitch &&
-			(msg.startsWith("could not switch session;") || msg === "not connected to server")
+			(msg.startsWith("could not switch session") || msg === "not connected to server")
 		) {
 			setSessionSwitch(null);
 			clearNotice("relay-opening");
