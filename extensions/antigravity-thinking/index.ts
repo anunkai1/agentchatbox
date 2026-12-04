@@ -27,7 +27,6 @@ export const DISABLE_MODELS_CACHE_ENV = "PI_ANTIGRAVITY_DISABLE_MODELS_CACHE";
 export interface RegisterAntigravityThinkingOptions {
 	env?: NodeJS.ProcessEnv;
 	startProxy?: typeof startCcpaThinkingProxy;
-	argv?: readonly string[];
 	cachePath?: string;
 }
 
@@ -247,7 +246,6 @@ export function registerLazyAntigravityThinking(
 	options: RegisterAntigravityThinkingOptions = {},
 ): LazyAntigravityThinkingHandle {
 	const env = options.env ?? process.env;
-	const argv = options.argv ?? process.argv;
 	const cachePath = options.cachePath ?? resolveModelsCachePath(env);
 	const isRefreshProbe = env[MODELS_REFRESH_PROBE_ENV] === "1";
 	const cacheDisabled = env[DISABLE_MODELS_CACHE_ENV] === "1";
@@ -339,7 +337,7 @@ export function registerLazyAntigravityThinking(
 				// Leave any existing cache intact on transient refresh errors.
 			}
 		}
-		await maybeActivateForProvider(ctx.model?.provider);
+		if (!isRefreshProbe) await maybeActivateForProvider(ctx.model?.provider);
 	});
 
 	pi.on("model_select", async (event) => {
@@ -347,13 +345,6 @@ export function registerLazyAntigravityThinking(
 	});
 
 	pi.on("before_agent_start", async (_event, ctx) => {
-		if (
-			!argv.includes("--offline") &&
-			!isRefreshProbe &&
-			ctx.model?.provider === ANTIGRAVITY_PROVIDER_ID
-		) {
-			syncModelsToCache(ctx);
-		}
 		await maybeActivateForProvider(ctx.model?.provider);
 	});
 

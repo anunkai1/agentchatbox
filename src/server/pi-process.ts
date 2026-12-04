@@ -190,11 +190,6 @@ export class PiProcess extends EventEmitter {
 			detached: process.platform !== "win32",
 			env: {
 				...inheritedEnv,
-				// Close idle agy_acp_server.par children promptly (~300 MB RSS each)
-				// while preserving session bindings in sessions.json for transparent
-				// loadSession resume on the next prompt.
-				PI_ANTIGRAVITY_BINDING_IDLE_MS: process.env.PI_ANTIGRAVITY_BINDING_IDLE_MS ?? "90000",
-				PI_ANTIGRAVITY_MAX_BINDINGS: process.env.PI_ANTIGRAVITY_MAX_BINDINGS ?? "2",
 				ACB_UPLOADS_DIR: config.uploadsDir,
 				// The delegate extension starts and messages other chats through
 				// this server's /api/internal routes (internal-sessions.ts).

@@ -134,14 +134,14 @@ setTimeout(() => {}, 1000);
 		]);
 	});
 
-	it("passes antigravity idle/binding defaults and supports extraEnv overrides", async () => {
+	it("passes the generic catalogue probe flag through without requiring provider defaults", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "agentchatbox-pi-process-env-"));
 		tempDirs.push(dir);
 		const bin = join(dir, "fake-pi-env");
 		const envFile = join(dir, "env.txt");
 		writeFileSync(
 			bin,
-			`#!/usr/bin/env bash\nprintf '%s\\n%s\\n%s\\n' "$PI_ANTIGRAVITY_BINDING_IDLE_MS" "$PI_ANTIGRAVITY_MAX_BINDINGS" "$PI_ANTIGRAVITY_MODELS_REFRESH_PROBE" > ${JSON.stringify(envFile)}\nwhile IFS= read -r _line; do :; done\n`,
+			`#!/usr/bin/env bash\nprintf '%s\\n' "$ACB_REFRESH_MODEL_CATALOG" > ${JSON.stringify(envFile)}\nwhile IFS= read -r _line; do :; done\n`,
 			{ mode: 0o755 },
 		);
 
@@ -150,11 +150,11 @@ setTimeout(() => {}, 1000);
 			provider: "zai",
 			modelId: "glm-5.2",
 			cwd: dir,
-			extraEnv: { PI_ANTIGRAVITY_MODELS_REFRESH_PROBE: "1" },
+			extraEnv: { ACB_REFRESH_MODEL_CATALOG: "1" },
 		});
 		children.push(child);
 
 		await waitForFile(envFile);
-		expect(readFileSync(envFile, "utf8").trim().split("\n")).toEqual(["90000", "2", "1"]);
+		expect(readFileSync(envFile, "utf8").trim()).toBe("1");
 	});
 });

@@ -604,7 +604,6 @@ describe("registerLazyAntigravityThinking & models-cache", () => {
 		const handle = registerLazyAntigravityThinking(pi, {
 			env,
 			cachePath,
-			argv: ["node", "pi", "--offline"],
 			startProxy: async () => {
 				starts += 1;
 				return {
@@ -751,7 +750,6 @@ describe("registerLazyAntigravityThinking & models-cache", () => {
 		registerLazyAntigravityThinking(offlineHarness.pi, {
 			env: {},
 			cachePath,
-			argv: ["node", "pi", "--offline"],
 		});
 		expect(offlineHarness.registered).toHaveLength(1);
 		const wrapped = offlineHarness.registered[0]?.provider as {
