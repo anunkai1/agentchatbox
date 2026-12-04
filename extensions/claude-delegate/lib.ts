@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
+
+import { writeFileAtomic } from "../../src/shared/file-state.js";
 
 export const ACB_ROOT = resolve(import.meta.dirname, "../..");
 export const DEFAULT_WORKSPACE =
@@ -149,13 +151,6 @@ function safeName(key: string): string {
 	return `${cleaned.slice(0, 100) || "default"}-${hash}`;
 }
 
-function writeAtomic(path: string, content: string, mode: number): void {
-	mkdirSync(dirname(path), { recursive: true });
-	const temporary = `${path}.${process.pid}.${Date.now()}.tmp`;
-	writeFileSync(temporary, content, { encoding: "utf8", mode });
-	renameSync(temporary, path);
-}
-
 export class FileDelegationStore implements DelegationStore {
 	constructor(
 		private readonly modePath = DEFAULT_MODE_FILE,
@@ -175,7 +170,7 @@ export class FileDelegationStore implements DelegationStore {
 	}
 
 	writeNewChatDefault(mode: DelegationMode | undefined): void {
-		if (mode) writeAtomic(this.newChatPath, `${mode}\n`, 0o644);
+		if (mode) writeFileAtomic(this.newChatPath, `${mode}\n`, 0o644);
 		else rmSync(this.newChatPath, { force: true });
 	}
 
@@ -188,7 +183,7 @@ export class FileDelegationStore implements DelegationStore {
 	}
 
 	writeMode(mode: DelegationMode): void {
-		writeAtomic(this.modePath, `${mode}\n`, 0o644);
+		writeFileAtomic(this.modePath, `${mode}\n`, 0o644);
 	}
 
 	private sessionPath(key: string): string {
@@ -236,7 +231,7 @@ export class FileDelegationStore implements DelegationStore {
 			models,
 			...(cursor !== undefined ? { cursor } : {}),
 		};
-		writeAtomic(this.sessionPath(key), `${JSON.stringify(record, null, "\t")}\n`, 0o600);
+		writeFileAtomic(this.sessionPath(key), `${JSON.stringify(record, null, "\t")}\n`, 0o600);
 	}
 
 	readClaudeCursor(key: string): ClaudeHistoryCursor | null | undefined {
@@ -255,14 +250,14 @@ export class FileDelegationStore implements DelegationStore {
 			models,
 			cursor,
 		};
-		writeAtomic(this.sessionPath(key), `${JSON.stringify(record, null, "\t")}\n`, 0o600);
+		writeFileAtomic(this.sessionPath(key), `${JSON.stringify(record, null, "\t")}\n`, 0o600);
 	}
 
 	clearClaudeSession(key: string): void {
 		rmSync(this.sessionPath(key), { force: true });
 		// The legacy fallback would otherwise bring the cleared session back.
 		if (this.legacySessionsPath && this.readRecord(key)) {
-			writeAtomic(
+			writeFileAtomic(
 				this.sessionPath(key),
 				`${JSON.stringify({ claudeSessionId: "", updatedAt: new Date().toISOString() })}\n`,
 				0o600,
@@ -286,7 +281,7 @@ export class FileDelegationStore implements DelegationStore {
 
 	writeModel(mode: DelegationMode, modelId: string): void {
 		if (!modelId) return;
-		writeAtomic(join(this.modelsDir, mode), `${modelId}\n`, 0o644);
+		writeFileAtomic(join(this.modelsDir, mode), `${modelId}\n`, 0o644);
 	}
 
 	readEffort(mode: DelegationMode): EffortLevel {
@@ -298,7 +293,7 @@ export class FileDelegationStore implements DelegationStore {
 	}
 
 	writeEffort(mode: DelegationMode, effort: EffortLevel): void {
-		writeAtomic(join(this.effortsDir, mode), `${effort}\n`, 0o644);
+		writeFileAtomic(join(this.effortsDir, mode), `${effort}\n`, 0o644);
 	}
 }
 
@@ -845,7 +840,7 @@ export class RunRegistry {
 	}
 
 	add(record: RunRecord): void {
-		writeAtomic(this.path(record.pid), `${JSON.stringify(record)}\n`, 0o600);
+		writeFileAtomic(this.path(record.pid), `${JSON.stringify(record)}\n`, 0o600);
 	}
 
 	remove(pid: number): void {

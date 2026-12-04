@@ -27,17 +27,10 @@ import { fileURLToPath } from "node:url";
  * the OpenAI picker down to GPT-6+ only; operators who want that filter can add
  * it explicitly to `~/.pi/agent/settings.json`.)
  */
-export const DEFAULT_BUNDLED_EXTENSIONS = [
-	"auto-title",
-	"auto-continue",
-	"acb-workflows",
-	"codex-fast",
-	"venice-no-system-prompt",
-	"antigravity-thinking",
-	"antigravity-account-pool",
-	"claude-delegate",
-	"delegate",
-];
+export const DEFAULT_BUNDLED_EXTENSIONS = Object.freeze(
+	JSON.parse(readFileSync(new URL("../extensions/manifest.json", import.meta.url), "utf8"))
+		.portable,
+);
 
 export function runSetup(options = {}) {
 	const rootDir = resolve(

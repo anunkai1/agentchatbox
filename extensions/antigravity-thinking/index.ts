@@ -21,7 +21,7 @@ import { type CcpaThinkingProxy, startCcpaThinkingProxy } from "./proxy.js";
 
 export const CCPA_BASE_URL_ENV = "AGY_ACP_CCPA_BASE_URL";
 export const CCPA_PROXY_MANAGED_ENV = "AGY_ACP_CCPA_PROXY_MANAGED";
-export const MODELS_REFRESH_PROBE_ENV = "PI_ANTIGRAVITY_MODELS_REFRESH_PROBE";
+export const MODELS_REFRESH_PROBE_ENV = "ACB_REFRESH_MODEL_CATALOG";
 export const DISABLE_MODELS_CACHE_ENV = "PI_ANTIGRAVITY_DISABLE_MODELS_CACHE";
 
 export interface RegisterAntigravityThinkingOptions {
@@ -320,14 +320,21 @@ export function registerLazyAntigravityThinking(
 				cachedNativeApplied = true;
 			}
 		}
-		if (isRefreshProbe && typeof ctx.modelRegistry?.refresh === "function") {
+		if (
+			isRefreshProbe &&
+			!cacheDisabled &&
+			ctx.modelRegistry?.getProviderAuthStatus?.(ANTIGRAVITY_PROVIDER_ID)?.configured &&
+			typeof ctx.modelRegistry?.refresh === "function"
+		) {
 			try {
-				await ctx.modelRegistry.refresh({
+				const result = await ctx.modelRegistry.refresh({
 					providers: [ANTIGRAVITY_PROVIDER_ID],
 					allowNetwork: true,
 					signal: AbortSignal.timeout(15_000),
 				});
-				syncModelsToCache(ctx);
+				if (!result?.aborted && !result?.errors?.has(ANTIGRAVITY_PROVIDER_ID)) {
+					syncModelsToCache(ctx);
+				}
 			} catch {
 				// Leave any existing cache intact on transient refresh errors.
 			}

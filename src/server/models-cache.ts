@@ -30,7 +30,7 @@ import {
 	type ThinkingLevel,
 	type ThinkingLevelMap,
 } from "../shared/thinking.js";
-import { config, getServerApiKey, readPiAuth } from "./config.js";
+import { config, getServerApiKey } from "./config.js";
 import { log } from "./logger.js";
 import type { PiProcess } from "./pi-process.js";
 import { spawnPi } from "./pi-process.js";
@@ -53,7 +53,7 @@ class ModelsCache {
 	private models: AvailableModel[] = [];
 	/** Single in-flight probe; concurrent callers await the same promise. */
 	private inflight: Promise<void> | null = null;
-	private antigravityRefreshInflight: Promise<void> | null = null;
+	private refreshInflight: Promise<void> | null = null;
 
 	/** Current cached list. Empty until the first successful probe. */
 	get(): readonly AvailableModel[] {
@@ -76,44 +76,28 @@ class ModelsCache {
 	}
 
 	/**
-	 * Refresh the Antigravity ACP model list in the background when
-	 * authenticated, persisting any newly discovered Gemini models for
-	 * `--offline` pi spawns and updating this in-memory picker cache.
+	 * Ask Pi for a fresh model catalogue. Installed provider extensions own
+	 * discovery and decide whether authorised network access is needed.
 	 */
-	async refreshAntigravityModels(timeoutMs = 20_000): Promise<void> {
-		if (!readPiAuth().has("antigravity-acp")) return;
-		if (this.antigravityRefreshInflight) return this.antigravityRefreshInflight;
-		this.antigravityRefreshInflight = this.runAntigravityRefresh(timeoutMs).finally(() => {
-			this.antigravityRefreshInflight = null;
+	async refreshCatalog(timeoutMs = 20_000): Promise<void> {
+		if (this.refreshInflight) return this.refreshInflight;
+		this.refreshInflight = this.runCatalogRefresh(timeoutMs).finally(() => {
+			this.refreshInflight = null;
 		});
-		return this.antigravityRefreshInflight;
+		return this.refreshInflight;
 	}
 
-	private async runAntigravityRefresh(timeoutMs: number): Promise<void> {
+	private async runCatalogRefresh(timeoutMs: number): Promise<void> {
 		const start = pickBootProbe();
 		if (!start || !getServerApiKey(start.provider)) return;
 		try {
 			const result = await this.queryAvailableModels(start, timeoutMs, {
 				extraArgs: ["--no-session"],
-				extraEnv: { PI_ANTIGRAVITY_MODELS_REFRESH_PROBE: "1" },
+				extraEnv: { ACB_REFRESH_MODEL_CATALOG: "1" },
 			});
-			if (result.length === 0) return;
-			const previousAgy = this.models
-				.filter((m) => m.provider === "antigravity-acp")
-				.map((m) => m.id)
-				.join(",");
-			const nextAgy = result
-				.filter((m) => m.provider === "antigravity-acp")
-				.map((m) => m.id)
-				.join(",");
-			this.models = result;
-			if (nextAgy !== previousAgy) {
-				log.info("antigravity models cache updated", {
-					models: nextAgy ? nextAgy.split(",") : [],
-				});
-			}
+			if (result.length > 0) this.models = result;
 		} catch (err) {
-			log.warn("antigravity models background refresh failed", {
+			log.warn("models catalogue background refresh failed", {
 				error: err instanceof Error ? err.message : String(err),
 			});
 		}

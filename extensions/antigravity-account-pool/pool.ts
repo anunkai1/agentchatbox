@@ -6,17 +6,8 @@
  * share the same active preference, custom order, and per-account/per-group
  * quota cooldowns.
  */
-import {
-	closeSync,
-	mkdirSync,
-	openSync,
-	readFileSync,
-	renameSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync } from "node:fs";
+import { withFileLock, writeFileAtomic } from "../../src/shared/file-state.js";
 import {
 	type AntigravityAccount,
 	defaultAccountsDir,
@@ -242,7 +233,7 @@ export class AccountPool {
 			...(modelId ? { model: modelId } : {}),
 			message: message.slice(0, 240),
 		};
-		this.update((state) => {
+		this.record((state) => {
 			state.cooldowns[cooldownKey(label, scope)] = entry;
 		}, now);
 		return entry;
@@ -259,7 +250,7 @@ export class AccountPool {
 			parsed && !Number.isNaN(parsed.getTime()) && parsed.getTime() > now.getTime()
 				? parsed
 				: undefined;
-		this.update((state) => {
+		this.record((state) => {
 			state.cooldowns[cooldownKey(label, group)] = {
 				until: cooldownUntil("quota", validReset, now).toISOString(),
 				reason: "quota",
@@ -270,7 +261,7 @@ export class AccountPool {
 
 	markSuccess(label: string, modelId?: string): void {
 		const group = classifyModelGroup(modelId);
-		this.update((state, now) => {
+		this.record((state, now) => {
 			delete state.cooldowns[cooldownKey(label, "all")];
 			delete state.cooldowns[cooldownKey(label, group)];
 			state.lastSuccess = { label, at: now.toISOString() };
@@ -330,13 +321,21 @@ export class AccountPool {
 		});
 	}
 
+	/** Bookkeeping failures must not turn a delivered provider response into a failed turn. */
+	private record(mutate: (state: AccountPoolState, now: Date) => void, now?: Date): void {
+		try {
+			this.update(mutate, now);
+		} catch {
+			console.warn("[antigravity-account-pool] could not persist provider bookkeeping");
+		}
+	}
+
 	/** Read-modify-write under a lockfile so concurrent Pi processes never drop updates. */
 	private update(
 		mutate: (state: AccountPoolState, now: Date) => void,
 		now: Date = new Date(),
 	): void {
-		const release = this.lock();
-		try {
+		withFileLock(this.stateFile, () => {
 			const state = this.state();
 			for (const [key, entry] of Object.entries(state.cooldowns)) {
 				const ms = Date.parse(entry.until);
@@ -345,32 +344,7 @@ export class AccountPool {
 				}
 			}
 			mutate(state, now);
-			mkdirSync(dirname(this.stateFile), { recursive: true, mode: 0o700 });
-			const temp = `${this.stateFile}.${process.pid}.tmp`;
-			writeFileSync(temp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
-			renameSync(temp, this.stateFile);
-		} finally {
-			release();
-		}
-	}
-
-	private lock(): () => void {
-		const path = `${this.stateFile}.lock`;
-		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-		const deadline = Date.now() + 2_000;
-		for (;;) {
-			try {
-				closeSync(openSync(path, "wx", 0o600));
-				return () => rmSync(path, { force: true });
-			} catch {
-				try {
-					if (Date.now() - statSync(path).mtimeMs > 2_000) rmSync(path, { force: true });
-				} catch {
-					// Another writer released it first.
-				}
-				if (Date.now() > deadline) return () => {};
-				Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
-			}
-		}
+			writeFileAtomic(this.stateFile, `${JSON.stringify(state, null, 2)}\n`);
+		});
 	}
 }

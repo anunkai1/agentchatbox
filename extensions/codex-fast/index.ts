@@ -1,7 +1,8 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { writeFileAtomic } from "../../src/shared/file-state.js";
 
 export interface FastModeStore {
 	read(): boolean;
@@ -74,10 +75,7 @@ export class FileFastModeStore implements FastModeStore {
 	}
 
 	write(enabled: boolean): void {
-		mkdirSync(dirname(this.path), { recursive: true });
-		const temporary = `${this.path}.${process.pid}.${Date.now()}.tmp`;
-		writeFileSync(temporary, enabled ? "on\n" : "off\n", { encoding: "utf8", mode: 0o644 });
-		renameSync(temporary, this.path);
+		writeFileAtomic(this.path, enabled ? "on\n" : "off\n", 0o644);
 	}
 }
 

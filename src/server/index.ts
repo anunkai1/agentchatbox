@@ -20,7 +20,6 @@ import { execFile, execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import express from "express";
-import { cleanAntigravityArtifacts } from "./antigravity-cleanup.js";
 import { asyncHandler } from "./async-handler.js";
 import { mountChatWs, shutdownChatWs } from "./chat.js";
 import { config, readPiAuth } from "./config.js";
@@ -486,31 +485,18 @@ const server = app.listen(config.port, config.host, () => {
 	// populates immediately (up to a 5s timeout). Failure here
 	// means /api/models returns an empty list until the next probe
 	// succeeds — check the boot log for the reason.
-	void modelsCache.ensureReady().then(() => modelsCache.refreshAntigravityModels());
-	runAntigravityMaintenance();
+	void modelsCache.ensureReady().then(() => modelsCache.refreshCatalog());
 });
 
-const ANTIGRAVITY_MAINTENANCE_INTERVAL_MS = 6 * 60 * 60 * 1000;
-let maintenanceTimer: ReturnType<typeof setInterval> | null = null;
-
-function runAntigravityMaintenance(): void {
-	try {
-		const cleaned = cleanAntigravityArtifacts();
-		if (cleaned.removedSessions > 0 || cleaned.removedTmpLogs > 0) {
-			log.info("antigravity cleanup complete", { ...cleaned });
-		}
-	} catch (err) {
-		log.warn("antigravity cleanup failed", {
-			error: err instanceof Error ? err.message : String(err),
-		});
-	}
-}
-
-maintenanceTimer = setInterval(() => {
-	runAntigravityMaintenance();
-	void modelsCache.refreshAntigravityModels();
-}, ANTIGRAVITY_MAINTENANCE_INTERVAL_MS);
-safeUnref(maintenanceTimer);
+// This timer refreshes the transport's model list only. Provider files are
+// maintained independently; restarting ACB is not a provider-retention policy.
+const modelRefreshTimer = setInterval(
+	() => {
+		void modelsCache.refreshCatalog();
+	},
+	6 * 60 * 60 * 1000,
+);
+safeUnref(modelRefreshTimer);
 
 server.maxHeadersCount = 100;
 server.headersTimeout = 15_000;
@@ -525,10 +511,7 @@ function shutdown(reason: string, exitCode: number): void {
 	if (shuttingDown) return;
 	shuttingDown = true;
 	log.info("shutting down", { reason, exitCode });
-	if (maintenanceTimer) {
-		clearInterval(maintenanceTimer);
-		maintenanceTimer = null;
-	}
+	clearInterval(modelRefreshTimer);
 	shutdownChatWs();
 	server.close(() => process.exit(exitCode));
 	setTimeout(() => {

@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	type CcpaThinkingProxy,
 	CONSUMER_CCPA_BASE_URL,
@@ -688,6 +688,9 @@ describe("registerLazyAntigravityThinking & models-cache", () => {
 			{
 				model: { provider: "zai" },
 				modelRegistry: {
+					getProviderAuthStatus: (provider: string) => ({
+						configured: provider === ANTIGRAVITY_PROVIDER_ID,
+					}),
 					refresh: async (opts: Record<string, unknown>) => {
 						refreshOpts = opts;
 						return { aborted: false, errors: new Map() };
@@ -700,6 +703,28 @@ describe("registerLazyAntigravityThinking & models-cache", () => {
 		expect(refreshOpts).toMatchObject({ providers: [ANTIGRAVITY_PROVIDER_ID], allowNetwork: true });
 		expect(readAntigravityModelsCache(cachePath)).toHaveLength(1);
 		expect(JSON.parse(readFileSync(cachePath, "utf8")).models[0].id).toBe("gemini-5-alpha");
+
+		const acceptedCache = readFileSync(cachePath, "utf8");
+		for (const configured of [false, true]) {
+			const refresh = vi.fn(async () => ({
+				aborted: false,
+				errors: new Map([[ANTIGRAVITY_PROVIDER_ID, "fixture refresh failed"]]),
+			}));
+			await probeHarness.emit(
+				"session_start",
+				{ type: "session_start", reason: "startup" },
+				{
+					model: { provider: "zai" },
+					modelRegistry: {
+						getProviderAuthStatus: () => ({ configured }),
+						refresh,
+						getModelsOfType: () => [{ ...sampleModel, id: "stale-fallback" }],
+					},
+				},
+			);
+			expect(refresh).toHaveBeenCalledTimes(configured ? 1 : 0);
+			expect(readFileSync(cachePath, "utf8")).toBe(acceptedCache);
+		}
 
 		// 2. Subsequent offline child wraps native provider synchronously while preserving auth/stream.
 		const sharedSym = Symbol.for("pi-antigravity-acp:runtime");

@@ -3,18 +3,10 @@
  * (`modelThinkingLevels`, keyed `provider/modelId`). pi consults the same key
  * on its own model switches, so ACB keeps no registry of its own.
  */
-import {
-	existsSync,
-	mkdirSync,
-	readFileSync,
-	realpathSync,
-	renameSync,
-	rmdirSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { withFileLock, writeFileAtomic } from "../shared/file-state.js";
 import { THINKING_LEVELS, type ThinkingLevel } from "../shared/thinking.js";
 import { log } from "./logger.js";
 
@@ -50,53 +42,10 @@ export function readModelThinking(provider: string, modelId: string): ThinkingLe
 	}
 }
 
-// pi guards its own writes to settings.json with proper-lockfile: whoever
-// creates the directory `<file>.lock` holds the lock, and one older than 10s is
-// abandoned. We follow the same protocol so a save here cannot interleave with
-// pi's read-modify-write of the same file and lose either change.
-const LOCK_STALE_MS = 10_000;
-const LOCK_ATTEMPTS = 10;
-const LOCK_WAIT_MS = 20;
-
-function sleep(ms: number): void {
-	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
-function withSettingsLock<T>(path: string, fn: () => T): T {
-	const lock = `${path}.lock`;
-	for (let attempt = 1; ; attempt++) {
-		try {
-			mkdirSync(lock);
-			break;
-		} catch (err) {
-			if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-			try {
-				if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) {
-					rmdirSync(lock);
-					continue;
-				}
-			} catch {
-				// Released or taken over between the checks; just try again.
-			}
-			if (attempt >= LOCK_ATTEMPTS) throw new Error("settings.json is locked by another process");
-			sleep(LOCK_WAIT_MS);
-		}
-	}
-	try {
-		return fn();
-	} finally {
-		try {
-			rmdirSync(lock);
-		} catch {
-			// Already gone (treated as stale and taken over); nothing to release.
-		}
-	}
-}
-
 /** Failures are logged, never thrown: a settings problem must not break the chat. */
 export function saveModelThinking(provider: string, modelId: string, level: ThinkingLevel): void {
 	try {
-		withSettingsLock(settingsPath(), () => {
+		withFileLock(settingsPath(), () => {
 			const path = existsSync(settingsPath()) ? realpathSync(settingsPath()) : settingsPath();
 			const settings = readSettings(path);
 			const current = settings[FIELD];
@@ -107,9 +56,7 @@ export function saveModelThinking(provider: string, modelId: string, level: Thin
 			const key = `${provider}/${modelId}`;
 			if (levels[key] === level) return;
 			settings[FIELD] = { ...levels, [key]: level };
-			const tmp = `${path}.acb-${process.pid}.tmp`;
-			writeFileSync(tmp, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
-			renameSync(tmp, path);
+			writeFileAtomic(path, `${JSON.stringify(settings, null, 2)}\n`);
 		});
 	} catch (err) {
 		log.warn("could not save model thinking level", {

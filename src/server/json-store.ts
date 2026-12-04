@@ -22,17 +22,8 @@
  * be imported anywhere without pulling in app state.
  */
 
-import { randomUUID } from "node:crypto";
-import {
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	readFileSync,
-	renameSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { dirname, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { writeFileAtomic } from "../shared/file-state.js";
 
 /**
  * Read and parse a JSON sidecar. Returns `fallback` for a missing,
@@ -42,7 +33,6 @@ import { dirname, resolve } from "node:path";
  * that exact value.
  */
 export function readJson<T>(file: string, fallback: T): T {
-	if (!existsSync(file)) return fallback;
 	try {
 		return JSON.parse(readFileSync(file, "utf8")) as T;
 	} catch {
@@ -59,19 +49,5 @@ export function readJson<T>(file: string, fallback: T): T {
  * sees a truncated file — it sees either the old bytes or the new ones.
  */
 export function writeJsonAtomic(file: string, value: unknown): void {
-	const abs = resolve(file);
-	try {
-		mkdirSync(dirname(abs), { recursive: true, mode: 0o700 });
-	} catch {
-		/* dir may already exist */
-	}
-	const tmp = `${abs}.${process.pid}.${randomUUID()}.tmp`;
-	try {
-		writeFileSync(tmp, JSON.stringify(value, null, 2), { mode: 0o600, flag: "wx" });
-		renameSync(tmp, abs);
-		chmodSync(abs, 0o600);
-	} catch (error) {
-		rmSync(tmp, { force: true });
-		throw error;
-	}
+	writeFileAtomic(file, JSON.stringify(value, null, 2));
 }

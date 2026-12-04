@@ -1,0 +1,22 @@
+{
+	"portable": [
+		"auto-title",
+		"auto-continue",
+		"acb-workflows",
+		"codex-fast",
+		"venice-no-system-prompt",
+		"antigravity-thinking",
+		"antigravity-account-pool",
+		"claude-delegate",
+		"delegate"
+	],
+	"server2Only": [
+		"usage-guard",
+		"voice-test",
+		"venice-key-pool",
+		"plan-usage",
+		"session-recovery",
+		"colab",
+		"openai-models"
+	]
+}

@@ -10,18 +10,10 @@
  * Auth refusals cool down briefly; 429 honours the provider's Retry-After.
  */
 import { createHash } from "node:crypto";
-import {
-	closeSync,
-	mkdirSync,
-	openSync,
-	readFileSync,
-	renameSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { withFileLock, writeFileAtomic } from "../../src/shared/file-state.js";
 import {
 	defaultAuthFile,
 	defaultKeyDir,
@@ -163,39 +155,11 @@ export class KeyPool {
 	/** Read-modify-write under a lock file so concurrent chats cannot lose a failure. */
 	private update(mutate: (state: PoolState, now: Date) => void): void {
 		const now = new Date();
-		const release = this.lock();
-		try {
+		withFileLock(this.stateFile, () => {
 			const state = this.state();
 			mutate(state, now);
-			mkdirSync(dirname(this.stateFile), { recursive: true, mode: 0o700 });
-			const temp = `${this.stateFile}.${process.pid}.tmp`;
-			writeFileSync(temp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
-			renameSync(temp, this.stateFile);
-		} finally {
-			release();
-		}
-	}
-
-	private lock(): () => void {
-		const path = `${this.stateFile}.lock`;
-		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-		const deadline = Date.now() + 2_000;
-		for (;;) {
-			try {
-				closeSync(openSync(path, "wx", 0o600));
-				return () => rmSync(path, { force: true });
-			} catch {
-				// A crashed writer can leave the lock behind; two seconds is far
-				// longer than the read-write-rename above ever takes.
-				try {
-					if (Date.now() - statSync(path).mtimeMs > 2_000) rmSync(path, { force: true });
-				} catch {
-					// Someone else removed it first.
-				}
-				if (Date.now() > deadline) return () => {};
-				Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
-			}
-		}
+			writeFileAtomic(this.stateFile, `${JSON.stringify(state, null, 2)}\n`);
+		});
 	}
 }
 
