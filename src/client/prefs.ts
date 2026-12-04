@@ -103,7 +103,7 @@ function saveDisplayDefaults(prefs: DisplayPrefs): void {
 // Kept here so the persistence concern lives in one module; main.ts and
 // the pickers just call applySessionPrefs() / saveSessionPrefs().
 
-import { state } from "./state.js";
+import { DEFAULT_TTS_SPEED, state } from "./state.js";
 
 /** True on touch-primary devices (phones/tablets) where Enter should stay a newline by default. */
 export function isCoarsePointerDevice(): boolean {
@@ -137,17 +137,17 @@ export function applyDeviceDisplayPrefs(): void {
  */
 export function applySessionPrefs(): void {
 	const id = state.sessionId;
+	const prefs = id ? loadPrefs(id) : {};
+	state.ttsSpeed =
+		typeof prefs.ttsSpeed === "number" && Number.isFinite(prefs.ttsSpeed)
+			? Math.min(1.4, Math.max(0.5, prefs.ttsSpeed))
+			: DEFAULT_TTS_SPEED;
 	if (!id) return;
 
 	// Defaults are deliberately hidden. Reset before loading so switching to
 	// a session cannot inherit transient choices from the previous session.
 	state.showThinking = false;
 	state.showToolCalls = false;
-	const prefs = loadPrefs(id);
-	if (typeof prefs.ttsSpeed === "number" && Number.isFinite(prefs.ttsSpeed)) {
-		state.ttsSpeed = Math.min(1.4, Math.max(0.5, prefs.ttsSpeed));
-	}
-
 	const display = loadDisplayDefaults();
 	state.voiceMode = parseVoiceMode(display.voiceMode);
 	state.voiceAutoStop = typeof display.voiceAutoStop === "boolean" ? display.voiceAutoStop : true;
@@ -181,12 +181,11 @@ export function saveSessionPrefs(): void {
 		theme: state.theme,
 		enterToSend: state.enterToSend,
 	});
+}
 
+export function savePlaybackSpeed(): void {
 	const id = state.sessionId;
-	if (!id) return;
-	savePrefs(id, {
-		ttsSpeed: state.ttsSpeed,
-	});
+	if (id) savePrefs(id, { ttsSpeed: state.ttsSpeed });
 }
 
 /** Re-read the device-wide voice mode. Voice mode is stored once per

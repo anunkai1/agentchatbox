@@ -3374,7 +3374,7 @@ function renderSearchingState(container: HTMLElement): void {
 		hint,
 		skeleton,
 	);
-	container.innerHTML = "";
+	clearSidebarPane(container);
 	container.append(box);
 
 	const tick = () => {
@@ -3428,9 +3428,10 @@ function searchIndexNotice(data: {
 
 function onSidebarSearchInput(q: string, refresh = true): void {
 	const generation = ++searchGeneration;
+	const trimmed = q.trim();
+	if (trimmed) state.searchActive = true;
 	if (searchDebounce) clearTimeout(searchDebounce);
 	searchDebounce = setTimeout(async () => {
-		const trimmed = q.trim();
 		if (!trimmed) {
 			state.searchActive = false;
 			stopSearchTicker();
@@ -3452,7 +3453,6 @@ function onSidebarSearchInput(q: string, refresh = true): void {
 			if (generation !== searchGeneration) return;
 			stopSearchTicker();
 			if (!container?.isConnected) return;
-			state.searchActive = true;
 			renderSidebarSearchResults(data.results);
 			if (data.indexing || data.error) container.prepend(searchIndexNotice(data));
 			if (data.indexing) searchDebounce = setTimeout(() => onSidebarSearchInput(q, false), 1500);
@@ -3460,7 +3460,7 @@ function onSidebarSearchInput(q: string, refresh = true): void {
 			if (generation !== searchGeneration) return;
 			stopSearchTicker();
 			if (container) {
-				container.innerHTML = "";
+				clearSidebarPane(container);
 				container.append(el("div", { class: "sidebar-empty" }, "Search failed."));
 			}
 		}
@@ -3479,7 +3479,7 @@ function setSidebarSearchMode(active: boolean): void {
 function renderSidebarSearchResults(hits: SessionSearchHit[]): void {
 	const container = document.getElementById("sidebar-sessions-pane");
 	if (!container) return;
-	container.innerHTML = "";
+	clearSidebarPane(container);
 	if (hits.length === 0) {
 		container.append(el("div", { class: "sidebar-empty" }, "No matches by meaning."));
 		return;
@@ -3520,6 +3520,13 @@ function renderSidebarSearchResults(hits: SessionSearchHit[]): void {
 	}
 }
 
+function clearSidebarPane(pane: HTMLElement): void {
+	for (const list of pane.querySelectorAll<WindowedSessionList>(".windowed-session-list")) {
+		list.dispose?.();
+	}
+	pane.replaceChildren();
+}
+
 /**
  * Render the list of sessions into the sidebar, grouped by project folder.
  * Called by main.ts when the server delivers the session list. Each project
@@ -3552,13 +3559,8 @@ export function renderSidebarSessions(sessions: SessionSummary[]): void {
 	const sessionsScrollTop = sessionsPane.scrollTop;
 	// Each windowed list listens for scroll on its pane; unbind them before
 	// the rebuild discards the lists, or every refresh would leak a listener.
-	for (const pane of [projectsPane, sessionsPane]) {
-		for (const list of pane.querySelectorAll<WindowedSessionList>(".windowed-session-list")) {
-			list.dispose?.();
-		}
-	}
-	projectsPane.innerHTML = "";
-	sessionsPane.innerHTML = "";
+	clearSidebarPane(projectsPane);
+	clearSidebarPane(sessionsPane);
 
 	// Build ancestry before project buckets: visual nesting must not change cwd.
 	const { roots, parents } = buildSessionTree(sessions);

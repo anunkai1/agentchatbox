@@ -1539,10 +1539,6 @@ async function boot(): Promise<void> {
 		state.currentModelId = cachedDefault.id;
 		state.currentProvider = cachedDefault.provider;
 		if (cachedDefault.thinking) state.currentThinking = cachedDefault.thinking;
-	} else {
-		// This is the same new-chat fallback sent in the init handshake below.
-		state.currentModelId = "glm-5.2";
-		state.currentProvider = "zai";
 	}
 	refreshCurrentModelLabel();
 
@@ -2012,6 +2008,7 @@ async function boot(): Promise<void> {
 			clearAttachmentPreviews();
 			resetChatState();
 			state.sessionId = null;
+			applySessionPrefs();
 			writeSessionIdToUrl(null);
 			deletedNoticePending = true;
 			updateComposerLock();
@@ -2188,13 +2185,6 @@ async function boot(): Promise<void> {
 	// the new session's metadata. We adopt it (model/thinking) but
 	// don't touch the message cache — that's already populated by
 	// the transcript message for resume, or is empty for new.
-	// Send the init handshake as soon as the WS opens. The server is
-	// waiting for this before it spawns the `pi` child. If we have
-	// no model picked yet, default to GLM-5.2 (if available in
-	// the model list) or the first available model otherwise.
-	const defaultModel = defaultModelForNewChats() ??
-		state.availableModels.find((m) => m.id === "glm-5.2") ??
-		state.availableModels[0] ?? { id: "glm-5.2", provider: "zai" };
 	// Send the init handshake every time the WS (re)opens. On mobile
 	// browsers (especially Android Firefox), backgrounding the tab kills
 	// the WebSocket — the OS suspends JS, the TCP connection times out,
@@ -2205,8 +2195,8 @@ async function boot(): Promise<void> {
 	const onWsOpen = (s: "connecting" | "open" | "closed" | "stalled") => {
 		if (s !== "open") return;
 		if (!state.sessionId) applyRunnerDefault = true;
-		const modelId = state.currentModelId ?? defaultModel.id;
-		const provider = state.currentProvider ?? defaultModel.provider;
+		const modelId = state.currentModelId ?? "auto";
+		const provider = state.currentProvider ?? "auto";
 		const thinkingLevel = state.currentThinking;
 		// On reconnect (after a dropped/stalled connection), pass the
 		// current session id so the server spawns `pi --session <id>`

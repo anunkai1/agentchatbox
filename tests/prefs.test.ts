@@ -3,6 +3,7 @@ import {
 	applySessionPrefs,
 	reloadDisplayPrefs,
 	reloadVoiceMode,
+	savePlaybackSpeed,
 	saveSessionPrefs,
 } from "../src/client/prefs.js";
 import { state } from "../src/client/state.js";
@@ -117,9 +118,22 @@ describe("Zonos voice preferences", () => {
 		storage.setItem(key, JSON.stringify({ ttsVoice: "af_heart", ttsSpeed: 2 }));
 		applySessionPrefs();
 		expect(state.ttsSpeed).toBe(1.4);
-		saveSessionPrefs();
+		savePlaybackSpeed();
 		expect(state).not.toHaveProperty("ttsVoice");
 		expect(JSON.parse(storage.getItem(key) ?? "{}")).toMatchObject({ ttsSpeed: 1.4 });
+	});
+
+	it("does not inherit or save another chat's speed when saving a display preference", () => {
+		state.ttsSpeed = 0.75;
+		savePlaybackSpeed();
+		state.sessionId = "untouched";
+		applySessionPrefs();
+		expect(state.ttsSpeed).toBe(1.25);
+		saveSessionPrefs();
+		expect(storage.getItem("acb:prefs:untouched")).toBeNull();
+		state.sessionId = "prefs-test-session";
+		applySessionPrefs();
+		expect(state.ttsSpeed).toBe(0.75);
 	});
 });
 

@@ -1,6 +1,7 @@
 /** At-most-once submission to Pi. A reserved receipt after a crash is deliberately ambiguous. */
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { SessionTransportError } from "../shared/internal-session-error.js";
 import { durableState, readState, transportStateDir } from "../shared/transport-state.js";
 
 export interface PromptReceipt {
@@ -19,18 +20,21 @@ export class PromptReceipts {
 		private readonly bootId: string,
 	) {}
 
-	/** `prepare` may await readiness. `send` must not yield between reservation and submission. */
+	/** `prepare` may await readiness; the final checks, reservation and send must not yield. */
 	async submit(
 		id: string,
 		sessionId: string,
 		message: string,
-		prepare: () => Promise<() => void>,
+		prepare: () => Promise<{ check: () => void; send: () => void }>,
 	): Promise<PromptReceipt> {
 		const digest = createHash("sha256").update(`${sessionId}\0${message}`).digest("hex");
 		const file = join(transportStateDir(this.origin), "requests", `${id}.json`);
 		const check = (receipt: PromptReceipt) => {
 			if (!receipt.bootId || !["uncertain", "submitted"].includes(receipt.delivery))
-				throw new Error("invalid prompt receipt; manual inspection required");
+				throw new SessionTransportError(
+					"receipt_uncertain",
+					"invalid prompt receipt; manual inspection required",
+				);
 			if (receipt.sessionId !== sessionId || receipt.digest !== digest)
 				throw new Error("requestId already used for another message");
 			return receipt;
@@ -40,7 +44,8 @@ export class PromptReceipts {
 		const saved = readState<PromptReceipt>(file);
 		if (saved) return Promise.resolve({ ...check(saved), replayed: true });
 		const work = (async () => {
-			const send = await prepare();
+			const { check, send } = await prepare();
+			check();
 			const receipt: PromptReceipt = {
 				sessionId,
 				digest,

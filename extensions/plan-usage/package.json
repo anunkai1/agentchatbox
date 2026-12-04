@@ -2,7 +2,7 @@
 	"name": "acb-plan-usage",
 	"version": "0.1.0",
 	"private": true,
-	"description": "Pi extension: /usage-gpt, /usage-gemini, /usage-claude and /usage-venice (and /usage-all) report plan allowances and balances.",
+	"description": "Pi extension: /usage-gpt, /usage-gemini and /usage-venice (and /usage-all) report plan allowances and balances.",
 	"type": "module",
 	"keywords": [
 		"pi-package"

@@ -1,4 +1,5 @@
 /** Normal-session startup policy; shares the existing worker recovery transport. */
+import { sessionTransportCode } from "../../src/shared/internal-session-error.js";
 import { transportStoppedSince } from "../../src/shared/transport-state.js";
 import type { RecoverySnapshot, RecoverySubmission } from "../delegate/recovery.js";
 import {
@@ -98,12 +99,11 @@ export async function recoverSessions(
 				);
 			}
 		} catch (error) {
-			const reason = error instanceof Error ? error.message : String(error);
-			if (reason.includes("session already live") || reason.includes("session already active"))
-				continue;
-			if (reason.includes("session explicitly stopped")) {
+			const code = sessionTransportCode(error);
+			if (code === "session_live" || code === "session_active") continue;
+			if (code === "session_stopped") {
 				await finish("stopped", "Explicitly stopped; not resumed after restart.");
-			} else if (final || reason.includes("session not found") || reason.includes("uncertain")) {
+			} else if (final || code === "session_missing" || code === "receipt_uncertain") {
 				await finish(
 					"needs_input",
 					"Restart recovery could not safely resume this request. Inspect the chat and continue manually; no further automatic attempt will be made.",

@@ -253,7 +253,7 @@ describe("/api/internal", () => {
 			onlyIfNotLive: true,
 		});
 		expect(response.status).toBe(503);
-		expect(await response.json()).toEqual({ error: "session already live" });
+		expect(await response.json()).toEqual({ error: "session already live", code: "session_live" });
 		expect(live.pi.send).not.toHaveBeenCalled();
 	});
 
@@ -290,7 +290,7 @@ describe("/api/internal", () => {
 			onlyIfIdle: true,
 		});
 		expect(response.status).toBe(503);
-		expect(await response.json()).toEqual({ error: "session already active" });
+		expect(await response.json()).toEqual({ error: "session already active", code: "session_active" });
 		expect(live.pi.send).not.toHaveBeenCalled();
 	});
 
@@ -332,7 +332,7 @@ describe("/api/internal", () => {
 			notStoppedSince: Date.now() - 1000,
 		});
 		expect(response.status).toBe(503);
-		expect(await response.json()).toEqual({ error: "session explicitly stopped" });
+		expect(await response.json()).toEqual({ error: "session explicitly stopped", code: "session_stopped" });
 		expect(resumed.pi.send).not.toHaveBeenCalled();
 	});
 

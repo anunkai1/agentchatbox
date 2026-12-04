@@ -18,6 +18,7 @@
 import { statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { type NextFunction, type Request, type Response, Router } from "express";
+import { SessionTransportError } from "../shared/internal-session-error.js";
 import { THINKING_LEVELS, type ThinkingLevel } from "../shared/thinking.js";
 import { recordTransportStop, transportStoppedSince } from "../shared/transport-state.js";
 import { asyncHandler } from "./async-handler.js";
@@ -34,7 +35,6 @@ const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MAX_MESSAGE_CHARS = 200_000;
 
 class BadRequest extends Error {}
-class SessionNotFound extends Error {}
 
 function requireToken(req: Request, res: Response, next: NextFunction): void {
 	if (!hasValidInternalBearer(req.get("authorization"))) {
@@ -133,47 +133,53 @@ export function createInternalSessionsRouter(): Router {
 			) {
 				throw new BadRequest("notStoppedSince is invalid");
 			}
-			const prepare = async (): Promise<() => void> => {
+			const prepare = async () => {
 				if (registry.isMutating(id)) throw new Error("session is being moved or deleted");
 				let session = registry.liveFor(id);
-				if (exclusive && session) throw new Error("session already live");
+				if (exclusive && session)
+					throw new SessionTransportError("session_live", "session already live");
 				if (idleOnly && session && (isWorking(session) || session.compaction))
-					throw new Error("session already active");
+					throw new SessionTransportError("session_active", "session already active");
 				if (typeof since === "number" && transportStoppedSince(origin, id, since))
-					throw new Error("session explicitly stopped");
+					throw new SessionTransportError("session_stopped", "session explicitly stopped");
 				if (!session) {
 					const cwd = findSessionCwd(
 						id,
 						listProjects().map((p) => p.cwd),
 					);
-					if (!cwd) throw new SessionNotFound("session not found");
+					if (!cwd) throw new SessionTransportError("session_missing", "session not found");
 					session = registry.acquire({ ...modelFields(body), sessionId: id, cwd });
 				}
 				await registry.waitUntilReady(session);
 				const ready = session;
 				// Also reap an idle child if cancellation or receipt persistence fails.
 				registry.releaseUnattached(ready);
-				return () => {
-					if (registry.isMutating(id)) throw new Error("session is being moved or deleted");
-					if (exclusive && (ready.busy || ready.streaming || ready.ws))
-						throw new Error("session already live");
-					if (idleOnly && (isWorking(ready) || ready.compaction))
-						throw new Error("session already active");
-					if (ready.pi.killed || registry.liveFor(id) !== ready)
-						throw new Error("session exited before submission");
-					if (typeof since === "number" && transportStoppedSince(origin, id, since))
-						throw new Error("session explicitly stopped");
-					registry.sendInstruction(ready, {
-						type: "prompt",
-						message,
-						...(ready.streaming || ready.busy ? { streamingBehavior: "followUp" } : {}),
-					});
+				return {
+					check() {
+						if (registry.isMutating(id)) throw new Error("session is being moved or deleted");
+						if (exclusive && (ready.busy || ready.streaming || ready.ws))
+							throw new SessionTransportError("session_live", "session already live");
+						if (idleOnly && (isWorking(ready) || ready.compaction))
+							throw new SessionTransportError("session_active", "session already active");
+						if (ready.pi.killed || registry.liveFor(id) !== ready)
+							throw new Error("session exited before submission");
+						if (typeof since === "number" && transportStoppedSince(origin, id, since))
+							throw new SessionTransportError("session_stopped", "session explicitly stopped");
+					},
+					send() {
+						registry.sendInstruction(ready, {
+							type: "prompt",
+							message,
+							...(ready.streaming || ready.busy ? { streamingBehavior: "followUp" } : {}),
+						});
+					},
 				};
 			};
 			// Ordinary prompts retain their original transport behaviour. Only callers
 			// supplying a requestId opt into durable, at-most-once submission.
 			if (!requestId && !exclusive && !idleOnly && since === undefined) {
-				const send = await prepare();
+				const { check, send } = await prepare();
+				check();
 				send();
 				res.json({ ok: true });
 			} else if (requestId) {
@@ -217,8 +223,17 @@ export function createInternalSessionsRouter(): Router {
 	router.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
 		const message = error instanceof Error ? error.message : String(error);
 		res
-			.status(error instanceof BadRequest ? 400 : error instanceof SessionNotFound ? 404 : 503)
-			.json({ error: message });
+			.status(
+				error instanceof BadRequest
+					? 400
+					: error instanceof SessionTransportError && error.code === "session_missing"
+						? 404
+						: 503,
+			)
+			.json({
+				error: message,
+				...(error instanceof SessionTransportError ? { code: error.code } : {}),
+			});
 	});
 	return router;
 }

@@ -42,9 +42,10 @@ import type {
 	SessionSummary,
 } from "../shared/protocol.js";
 import { recordTransportStop } from "../shared/transport-state.js";
-import { config } from "./config.js";
+import { config, getServerApiKey } from "./config.js";
 import { log } from "./logger.js";
 import { readModelThinking, saveModelThinking } from "./model-thinking.js";
+import { modelsCache, pickBootProbe } from "./models-cache.js";
 import type { ProjectRecord } from "./projects.js";
 import {
 	createProject,
@@ -309,14 +310,20 @@ function attachInitialSession(ws: PiSocket, first: Extract<ClientMessage, { type
 	//
 	// For a BRAND-NEW session (no sessionId — a freshly opened tab),
 	// override the client's model/provider/thinking with the Global
-	// project's configured defaults, if any. The client always sends a
-	// concrete modelId (it can't know the configured default before the
-	// projects list loads), but for a new tab that model is never a
-	// deliberate choice — it's the client's fallback — so the server,
-	// which owns project defaults, is authoritative here. A reconnect
-	// (sessionId present) keeps the client's model: we're resuming and
-	// the client knows the live model. See resolveInitDefaults.
-	const defaulted = resolveInitDefaults(resolveInitCwd(init), getProject(GLOBAL_PROJECT_ID));
+	// project's configured defaults. With no model selected by the browser,
+	// choose a provider Pi is configured to use, even on a cold server.
+	let defaulted = resolveInitDefaults(resolveInitCwd(init), getProject(GLOBAL_PROJECT_ID));
+	if (
+		defaulted.provider === "auto" ||
+		(!defaulted.sessionId && !getServerApiKey(defaulted.provider))
+	) {
+		const available = modelsCache.get().find(({ provider }) => getServerApiKey(provider));
+		const fallback = available
+			? { provider: available.provider, modelId: available.id }
+			: pickBootProbe();
+		if (!fallback) throw new ProtocolError("no authenticated model is available");
+		defaulted = { ...defaulted, ...fallback };
+	}
 	// A level the user set for this model beats the project defaults.
 	const resolvedInit = defaulted.sessionId
 		? defaulted

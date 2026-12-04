@@ -356,6 +356,8 @@ export interface ModelOption {
 	thinkingLevels?: import("../shared/thinking.js").ThinkingLevel[];
 }
 
+export const DEFAULT_TTS_SPEED = 1.25;
+
 export const state: AppState = {
 	title: "New chat",
 	sessionId: null,
@@ -386,7 +388,7 @@ export const state: AppState = {
 	voiceRewriteModel: null,
 	whisperModel: null,
 	geminiKey: false,
-	ttsSpeed: 1.25,
+	ttsSpeed: DEFAULT_TTS_SPEED,
 	ttsInFlight: 0,
 	audioPlaying: false,
 	audioPaused: false,

@@ -35,7 +35,7 @@ beforeEach(() => {
 		snapshot: vi.fn(async () => state),
 		resume: vi.fn(async (record, requestId) => {
 			if (!stores.has(state.bootId)) stores.set(state.bootId, new PromptReceipts(origin, state.bootId));
-			return stores.get(state.bootId)!.submit(requestId, record.id, `/delegate recover ${record.id}`, async () => send);
+			return stores.get(state.bootId)!.submit(requestId, record.id, `/delegate recover ${record.id}`, async () => ({ check() {}, send }));
 		}),
 		report: vi.fn(async () => {}),
 	};

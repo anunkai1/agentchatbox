@@ -1,5 +1,6 @@
 /** Startup recovery policy lives with the Pi delegation workflow, not in ACB. */
 import { createHash } from "node:crypto";
+import { sessionTransportCode } from "../../src/shared/internal-session-error.js";
 import { transportStoppedSince } from "../../src/shared/transport-state.js";
 import {
 	type Delegation,
@@ -139,16 +140,16 @@ export async function recoverWorkers(
 				);
 			}
 		} catch (error) {
-			const reason = error instanceof Error ? error.message : String(error);
-			if (reason.includes("session already live")) continue;
-			if (reason.includes("session explicitly stopped")) {
+			const code = sessionTransportCode(error);
+			if (code === "session_live") continue;
+			if (code === "session_stopped") {
 				await finish(
 					"stopped",
 					sameBootCrash
 						? "Explicitly stopped; not resumed after crash."
 						: "Explicitly stopped; not resumed after restart.",
 				);
-			} else if (final || reason.includes("session not found") || reason.includes("uncertain")) {
+			} else if (final || code === "session_missing" || code === "receipt_uncertain") {
 				await finish(
 					"needs_input",
 					sameBootCrash

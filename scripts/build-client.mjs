@@ -143,8 +143,9 @@ const options = {
 };
 
 if (watch) {
+	// Watch mode rebuilds app.js repeatedly; a one-off hash would be stale
+	// after the first edit, and on a clean checkout there is no app.js yet.
 	await copyStatic();
-	await stampCacheBust();
 	const ctx = await context(options);
 	await ctx.watch();
 	console.log("client: watching for changes…");

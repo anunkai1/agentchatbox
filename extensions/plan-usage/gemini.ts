@@ -324,7 +324,9 @@ function isRollingPlaceholder(
 export function formatQuota(
 	summary: QuotaSummary,
 	now = Date.now() / 1000,
-	blocks = activeBlocks(now),
+	// Shared logs lack a verified account identity. Never infer an individual
+	// account's balance from them; callers must supply already-scoped blocks.
+	blocks: QuotaBlock[] = [],
 ): string[] {
 	const header = summary.tierName
 		? `**📊 /usage-gemini** — Antigravity (${summary.tierName})`

@@ -16,7 +16,7 @@ import { THINKING_LEVELS } from "../shared/thinking.js";
 import { openChatFind } from "./chat-find.js";
 import { copyText } from "./clipboard.js";
 import { $, el, escapeHtml, mountModal } from "./dom.js";
-import { effectiveEnterToSend, saveSessionPrefs } from "./prefs.js";
+import { effectiveEnterToSend, savePlaybackSpeed, saveSessionPrefs } from "./prefs.js";
 import {
 	appendError,
 	appendNode,
@@ -1281,7 +1281,7 @@ export function openSpeedPicker(): void {
 		if (rate === state.ttsSpeed) row.classList.add("active");
 		makeKeyboardClickable(row, () => {
 			state.ttsSpeed = rate;
-			saveSessionPrefs();
+			savePlaybackSpeed();
 			overlay.remove();
 			refreshStatus();
 		});

@@ -4,6 +4,10 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import {
+	SessionTransportError,
+	sessionTransportCode,
+} from "../../src/shared/internal-session-error.js";
 import type { SessionRecovery } from "../session-recovery/lib.js";
 import { recoverSessions, type SessionRecoveryClient } from "../session-recovery/recovery.js";
 import { type Delegation, type ModelChoice, telegramText } from "./lib.js";
@@ -28,8 +32,12 @@ async function request(path: string, body?: unknown): Promise<unknown> {
 		...(body === undefined ? {} : { body: JSON.stringify(body) }),
 		signal: AbortSignal.timeout(45_000),
 	});
-	const data = (await response.json()) as { error?: string };
-	if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
+	const data = (await response.json()) as { error?: string; code?: unknown };
+	if (!response.ok) {
+		const code = sessionTransportCode(data);
+		const message = data.error ?? `HTTP ${response.status}`;
+		throw code ? new SessionTransportError(code, message) : new Error(message);
+	}
 	return data;
 }
 
