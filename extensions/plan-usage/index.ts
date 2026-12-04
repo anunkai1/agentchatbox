@@ -8,6 +8,7 @@
  *  - `/usage-gpt`     ChatGPT plan windows and credits (see gpt.ts).
  *  - `/usage-gemini`  Antigravity's five-hour and weekly Gemini/Claude allowance
  *                     (see gemini.ts).
+ *  - `/usage-claude`  Claude subscription windows from Claude Code's own CLI.
  *  - `/usage-venice`  Live balance of every pooled Venice key (the loader lives
  *                     with the key pool, see ../venice-key-pool/usage.ts).
  *  - `/usage-all`     All of the above in one note; a provider that fails shows
@@ -20,6 +21,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { AccountPool } from "../antigravity-account-pool/pool.js";
 import { KeyPool } from "../venice-key-pool/pool.js";
 import { loadVeniceUsage } from "../venice-key-pool/usage.js";
+import { loadClaudeUsage } from "./claude.js";
 import { fetchQuota, formatQuota } from "./gemini.js";
 import { fetchFirstUsage, formatUsage } from "./gpt.js";
 
@@ -64,6 +66,11 @@ const PROVIDERS: UsageProvider[] = [
 		load: loadGemini,
 	},
 	{
+		name: "claude",
+		description: "Show Claude Code subscription usage: 5-hour and weekly allowance",
+		load: loadClaudeUsage,
+	},
+	{
 		name: "venice",
 		description: "Show live Venice balance for every pooled key",
 		load: () => loadVeniceUsage(new KeyPool()),
@@ -91,7 +98,7 @@ export default function registerPlanUsage(pi: ExtensionAPI): void {
 	}
 
 	pi.registerCommand("usage-all", {
-		description: "Show every provider's usage: GPT, Gemini and Venice",
+		description: "Show usage for every configured provider",
 		handler: async () => {
 			const sections = await Promise.all(PROVIDERS.map(section));
 			note(sections.join("\n\n---\n\n"));

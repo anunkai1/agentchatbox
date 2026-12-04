@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const gpt = vi.hoisted(() => ({ fetch: vi.fn(), format: vi.fn() }));
+const claude = vi.hoisted(() => ({ load: vi.fn() }));
 const gemini = vi.hoisted(() => ({ fetch: vi.fn(), format: vi.fn() }));
 const venice = vi.hoisted(() => ({ load: vi.fn() }));
 
@@ -8,6 +9,7 @@ vi.mock("../extensions/plan-usage/gpt.js", () => ({
 	fetchFirstUsage: gpt.fetch,
 	formatUsage: gpt.format,
 }));
+vi.mock("../extensions/plan-usage/claude.js", () => ({ loadClaudeUsage: claude.load }));
 vi.mock("../extensions/plan-usage/gemini.js", () => ({
 	fetchQuota: gemini.fetch,
 	formatQuota: gemini.format,
@@ -44,6 +46,7 @@ describe("plan-usage commands", () => {
 	beforeEach(() => {
 		gpt.fetch.mockResolvedValue({});
 		gpt.format.mockReturnValue(["**📊 /usage-gpt** — ChatGPT Plus", "5-hour: 10% used"]);
+		claude.load.mockResolvedValue(["**📊 /usage-claude** — Claude Code", "5-hour window: 3% used"]);
 		gemini.fetch.mockResolvedValue({});
 		gemini.format.mockReturnValue(["**📊 /usage-gemini** — Antigravity", "Weekly: 90% left"]);
 		venice.load.mockResolvedValue(["**💰 /usage-venice**\n\n- venice: USD 5.00 · usable"]);
@@ -53,6 +56,7 @@ describe("plan-usage commands", () => {
 		const { handlers } = harness();
 		expect([...handlers.keys()].sort()).toEqual([
 			"usage-all",
+			"usage-claude",
 			"usage-gemini",
 			"usage-gpt",
 			"usage-venice",
@@ -61,8 +65,8 @@ describe("plan-usage commands", () => {
 
 	it("reports one provider as a single note", async () => {
 		const { handlers, notes } = harness();
-		await handlers.get("usage-gpt")!();
-		expect(notes).toEqual(["**📊 /usage-gpt** — ChatGPT Plus\n\n5-hour: 10% used"]);
+		await handlers.get("usage-claude")!();
+		expect(notes).toEqual(["**📊 /usage-claude** — Claude Code\n\n5-hour window: 3% used"]);
 	});
 
 	it("lists every provider in /usage-all, in order", async () => {
@@ -70,7 +74,7 @@ describe("plan-usage commands", () => {
 		await handlers.get("usage-all")!();
 		expect(notes).toHaveLength(1);
 		const text = notes[0]!;
-		const order = ["/usage-gpt", "/usage-gemini", "/usage-venice"].map((name) =>
+		const order = ["/usage-gpt", "/usage-gemini", "/usage-claude", "/usage-venice"].map((name) =>
 			text.indexOf(name),
 		);
 		expect(order.every((at) => at >= 0)).toBe(true);
@@ -78,10 +82,11 @@ describe("plan-usage commands", () => {
 	});
 
 	it("keeps the other providers when one fails", async () => {
-		gemini.fetch.mockRejectedValue(new Error("sign-in expired"));
+		claude.load.mockRejectedValue(new Error("quota panel unavailable"));
 		const { handlers, notes } = harness();
 		await handlers.get("usage-all")!();
-		expect(notes[0]).toContain("**📊 /usage-gemini** — sign-in expired");
+		expect(notes[0]).toContain("**📊 /usage-claude** — quota panel unavailable");
+		expect(notes[0]).toContain("**📊 /usage-gemini** — Antigravity");
 		expect(notes[0]).toContain("ChatGPT Plus");
 		expect(notes[0]).toContain("USD 5.00");
 	});
