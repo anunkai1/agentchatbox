@@ -462,6 +462,11 @@ beforeAll(async () => {
 			AGENTCHATBOX_PINS_FILE: join(tmp, "pins.json"),
 			AGENTCHATBOX_PI_SETTINGS_FILE: join(tmp, "settings.json"),
 			AGENTCHATBOX_SESSION_CACHE_FILE: join(tmp, "session-cache.json"),
+			// Tests intercept speech requests on the browser side. Never let the
+			// fixture server fall through to this machine's running voice services.
+			STT_PRIMARY_URL: "http://127.0.0.1:1",
+			KOKORO_TTS_URL: "http://127.0.0.1:1",
+			ZONOS_RELAY_TTS_URL: "http://127.0.0.1:1",
 		},
 		stdio: ["ignore", "pipe", "pipe"],
 	});
@@ -485,7 +490,13 @@ beforeAll(async () => {
 	}
 	// Route-fulfilled pages have no address space, so Chromium's Local Network
 	// Access checks would treat them as public and block the loopback socket.
-	browser = await chromium.launch({ args: ["--disable-features=LocalNetworkAccessChecks"] });
+	browser = await chromium.launch({
+		args: [
+			"--disable-features=LocalNetworkAccessChecks",
+			// Keep Chromium's implicit loopback bypass for the fixture server.
+			"--proxy-server=http://127.0.0.1:1",
+		],
+	});
 }, 60_000);
 
 afterAll(async () => {
