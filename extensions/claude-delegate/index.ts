@@ -194,6 +194,8 @@ export interface DelegationRequest {
 	 * whole chat rather than only what came after its last turn.
 	 */
 	catchUp?: (fresh: boolean) => string | undefined;
+	/** The chat's own folder, whose AGENTS.md (a Project's instructions) Claude Code should follow. */
+	chatCwd?: string;
 	/** Aborting kills the run's whole process group. */
 	signal?: AbortSignal;
 	/** Extra environment for Claude Code (the chat's ids for delegate's cli.ts). */
@@ -227,6 +229,7 @@ export async function performDelegation(
 			mode,
 			workspace,
 			catchUp: request.catchUp?.(!resumeId),
+			chatCwd: request.chatCwd,
 			// A resumed chat stays on the model it started on, even after the
 			// alias moves to a newer version.
 			model: resumeId ? store.readPinnedModel(key, mode) : undefined,
@@ -925,6 +928,7 @@ export function registerClaudeDelegate(
 							sessionFile: history.file,
 							cursor: fresh ? undefined : store.readClaudeCursor?.(key),
 						}),
+					chatCwd: (ctx as { cwd?: string }).cwd,
 					signal: abort.signal,
 					env: chatEnv(ctx, key, mode, pi.getThinkingLevel?.()),
 					onSpawn: (spawned) => {

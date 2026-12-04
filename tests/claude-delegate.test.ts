@@ -356,6 +356,15 @@ describe("delegated prompt", () => {
 		expect(prompt).toContain("never Anthropic's built-in browser/computer-use skills");
 		expect(prompt).toContain(`node ${join(ACB_ROOT, "extensions", "delegate", "cli.mjs")} help`);
 	});
+
+	it("also applies the chat folder's instructions, such as a Project's", () => {
+		const project = join(ACB_ROOT, ".projects", "abc123");
+		expect(buildPrompt("next step", false, undefined, project)).toContain(
+			join(project, "AGENTS.md"),
+		);
+		const inAcb = buildPrompt("next step", false, undefined, ACB_ROOT);
+		expect(inAcb.split(join(ACB_ROOT, "AGENTS.md")).length - 1).toBe(1);
+	});
 });
 
 type CommandHandler = (args: string, ctx: unknown, ...rest: unknown[]) => Promise<void>;
@@ -1651,7 +1660,12 @@ describe("chat history across pi and Claude Code", () => {
 				handlers[name] = options.handler;
 			},
 			on() {},
-			sendMessage(msg: { customType: string; content: string; display: boolean; details?: unknown }) {
+			sendMessage(msg: {
+				customType: string;
+				content: string;
+				display: boolean;
+				details?: unknown;
+			}) {
 				manager.appendCustomMessageEntry(msg.customType, msg.content, msg.display, msg.details);
 			},
 			appendEntry(customType: string, data: unknown) {
@@ -1745,7 +1759,12 @@ describe("chat history across pi and Claude Code", () => {
 				handlers[name] = options.handler;
 			},
 			on() {},
-			sendMessage(msg: { customType: string; content: string; display: boolean; details?: unknown }) {
+			sendMessage(msg: {
+				customType: string;
+				content: string;
+				display: boolean;
+				details?: unknown;
+			}) {
 				manager.appendCustomMessageEntry(msg.customType, msg.content, msg.display, msg.details);
 			},
 			appendEntry(customType: string, data: unknown) {

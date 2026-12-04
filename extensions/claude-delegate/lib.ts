@@ -304,19 +304,25 @@ export class FileDelegationStore implements DelegationStore {
 
 /**
  * Owner context for Claude Code runs. It carries the same rules as ACB's pi
- * assistant (the two AGENTS.md files, when present) plus the facts that differ
- * for Claude Code: which browser skill to use and how files reach the chat.
+ * assistant (the AGENTS.md files pi loads, when present: home, ACB and the
+ * chat's own folder, which holds a Project's instructions) plus the facts that
+ * differ for Claude Code: which browser skill to use and how files reach the chat.
  */
-export function buildTaskPreamble(env: NodeJS.ProcessEnv = process.env): string {
-	const homeAgents = join(homedir(), "AGENTS.md");
-	const acbAgents = join(ACB_ROOT, "AGENTS.md");
+export function buildTaskPreamble(env: NodeJS.ProcessEnv = process.env, chatCwd?: string): string {
+	const agentFiles = [
+		...new Set(
+			[homedir(), ACB_ROOT, chatCwd]
+				.filter((d): d is string => Boolean(d))
+				.map((d) => join(d, "AGENTS.md")),
+		),
+	];
 	const uploadsDir = env.ACB_UPLOADS_DIR?.trim() || join(ACB_ROOT, "uploads");
 	const delegateCli = join(ACB_ROOT, "extensions", "delegate", "cli.mjs");
 	const hostLabel = env.ACB_HOST_LABEL?.trim();
 	const hostClause = hostLabel ? ` on ${hostLabel}` : "";
 	return [
 		`You are the owner's assistant, running from their AgentChatBox (ACB) chat${hostClause}.`,
-		`Follow the same rules as ACB's own assistant: ${homeAgents} (if present) and ${acbAgents} (if present).`,
+		`Follow the same rules as ACB's own assistant: ${agentFiles.join(", ")} (each if present).`,
 		"- If the `browser-harness` project skill is installed, use it for browser work, never Anthropic's built-in browser/computer-use skills: only browser-harness drives the owner's logged-in Chrome.",
 		`- Save files the owner should see, such as screenshots, to ${uploadsDir}/<descriptive-name> and link them as /uploads/<descriptive-name>; images render in the chat.`,
 		`- Images the owner attaches arrive as Markdown links to /uploads/<name>; open ${uploadsDir}/<name> with the Read tool.`,
@@ -330,9 +336,14 @@ export const TASK_PREAMBLE = buildTaskPreamble();
  * The first message of a conversation carries the owner context. A resumed
  * conversation already holds it, so later runs send the bare task.
  */
-export function buildPrompt(task: string, resumed = false, catchUp?: string): string {
+export function buildPrompt(
+	task: string,
+	resumed = false,
+	catchUp?: string,
+	chatCwd?: string,
+): string {
 	const body = catchUp ? `${catchUp}\n\nTask: ${task}` : resumed ? task : `Task: ${task}`;
-	return resumed ? body : `${buildTaskPreamble()}\n\n${body}`;
+	return resumed ? body : `${buildTaskPreamble(process.env, chatCwd)}\n\n${body}`;
 }
 
 export interface ClaudeSpawnPlan {
@@ -347,6 +358,8 @@ export interface SpawnOptions {
 	mode: DelegationMode;
 	/** Working directory for the run. */
 	workspace?: string;
+	/** The ACB chat's own folder (a Project's folder for Project chats). */
+	chatCwd?: string;
 	/** Chat history Claude Code has not seen yet, placed before the task. */
 	catchUp?: string;
 	/** Exact model id to run on; defaults to the mode's alias. */
@@ -391,7 +404,12 @@ export function buildClaudeSpawn(options: SpawnOptions): ClaudeSpawnPlan {
 	}
 	return {
 		args,
-		prompt: buildPrompt(options.task, Boolean(options.resumeSessionId), options.catchUp),
+		prompt: buildPrompt(
+			options.task,
+			Boolean(options.resumeSessionId),
+			options.catchUp,
+			options.chatCwd,
+		),
 		cwd: options.workspace ?? DEFAULT_WORKSPACE,
 	};
 }
