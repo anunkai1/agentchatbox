@@ -870,6 +870,70 @@ describe("mountChatWs — pi subprocess pipe", () => {
 		}
 	}, 30_000); // First test to import chat.js; under a full parallel run that import has timed out at 5s.
 
+	it("relays Pi-owned dialogs and returns answers with their original IDs", async () => {
+		const dialogs = [
+			{
+				type: "extension_ui_request",
+				id: "select-1",
+				method: "select",
+				title: "Pick",
+				options: ["A", "B"],
+			},
+			{
+				type: "extension_ui_request",
+				id: "confirm-1",
+				method: "confirm",
+				title: "Confirm",
+				message: "Continue?",
+			},
+			{ type: "extension_ui_request", id: "input-1", method: "input", title: "Name" },
+		];
+		const answers = [
+			{ id: "select-1", value: "B" },
+			{ id: "confirm-1", confirmed: false },
+			{ id: "input-1", cancelled: true },
+		];
+		writeFileSync(
+			fakePiPath,
+			`#!/usr/bin/env node
+const readline = require('node:readline');
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const msg = JSON.parse(line);
+  if (msg.type === 'get_state') {
+    console.log(JSON.stringify({ type: 'response', command: 'get_state', success: true, data: { sessionId: 'dialog-session-001' } }));
+  } else if (msg.type === 'prompt') {
+    console.log(JSON.stringify({ type: 'response', command: 'prompt', success: true }));
+    for (const dialog of ${JSON.stringify(dialogs)}) console.log(JSON.stringify(dialog));
+  } else if (msg.type === 'extension_ui_response') {
+    console.log(JSON.stringify({ type: 'extension_ui_request', method: 'notify', message: JSON.stringify(msg) }));
+  }
+});
+`,
+			{ mode: 0o755 },
+		);
+		const { mountChatWs } = await import("../src/server/chat.js");
+		mountChatWs(server!);
+		const { ws, inbox, close } = await connectClient();
+		try {
+			ws.send(
+				JSON.stringify({ type: "init", provider: "deepseek", modelId: "m1", thinkingLevel: "off" }),
+			);
+			expect(await waitForType(inbox, "ready", 1)).toHaveLength(1);
+			ws.send(JSON.stringify({ type: "prompt", text: "/choose" }));
+			expect((await waitForType(inbox, "event", 3)).map((frame) => frame.event)).toEqual(dialogs);
+			for (const answer of answers) {
+				ws.send(JSON.stringify({ type: "extensionUiResponse", ...answer }));
+			}
+			const events = await waitForType(inbox, "event", 6);
+			const received = events
+				.slice(3)
+				.map((frame) => JSON.parse((frame.event as { message: string }).message));
+			expect(received).toEqual(answers.map((answer) => ({ type: "extension_ui_response", ...answer })));
+		} finally {
+			close();
+		}
+	});
+
 	it("handles sidebar requests in the same network burst as init", async () => {
 		const { mountChatWs } = await import("../src/server/chat.js");
 		mountChatWs(server!);

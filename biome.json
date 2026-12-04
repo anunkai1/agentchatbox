@@ -30,6 +30,44 @@
 	},
 	"overrides": [
 		{
+			"includes": ["src/**"],
+			"linter": {
+				"rules": {
+					"style": {
+						"noRestrictedImports": {
+							"level": "error",
+							"options": {
+								"paths": {
+									"@earendil-works/pi-agent-core": {
+										"allowImportNames": ["AgentEvent"],
+										"message": "ACB forwards agent events; it does not run an agent loop."
+									},
+									"@earendil-works/pi-ai/compat": {
+										"allowImportNames": ["getModels"],
+										"message": "Transport may read the model catalogue, but model calls belong in Pi extensions."
+									}
+								},
+								"patterns": [
+									{
+										"group": ["**/extensions/**"],
+										"message": "Use the Pi RPC or shared protocol boundary instead of importing extension code."
+									},
+									{
+										"group": [
+											"@earendil-works/pi-agent-core/**",
+											"@earendil-works/pi-coding-agent",
+											"@earendil-works/pi-coding-agent/**"
+										],
+										"message": "Run agent and model code inside Pi, not in ACB transport or UI."
+									}
+								]
+							}
+						}
+					}
+				}
+			}
+		},
+		{
 			"includes": ["dist/**", "public/**", "node_modules/**", "uploads/**"],
 			"linter": { "enabled": false },
 			"formatter": { "enabled": false }

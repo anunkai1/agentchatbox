@@ -15,11 +15,8 @@ Idle/saved chats, completed requests, explicit stops and pending approval/input 
 
 ## Implementation and boundaries
 
-- `index.ts` observes owner input, confirms the saved user entry at Pi's pre-model `context` boundary, and records lifecycle/approval state. Claude passthrough emits explicit execution/follow-up activity and distinguishes owner requests from synthetic continuations.
-- Private metadata lives in `~/.config/acb/session-recovery/` (`ACB_SESSION_RECOVERY_DIR` override). It contains request identity, saved branch anchor, cwd, model/thinking/engine choice, origin, boot ID, opt-out and allowance state—not credentials or copies of prompts.
-- Writes use the shared atomic-rename + file/directory-fsync transport state helper. Corrupt records fail closed. Existing idle/legacy sessions are not retroactively enrolled: the extension must observe a new owner request.
-- The existing `agentchatbox-recovery.service` runs `extensions/delegate/recovery.mjs`, now scanning delegated workers and normal requests. It is a separate, bounded startup pass; failure cannot bring down ACB. There is no same-boot crash/stall watchdog.
-- The internal transport accepts a stable ID per owner request, durably reserves an ambiguous receipt before submission, and rejects idle-only submissions if native execution, Claude or compaction is active. It checks durable Stop markers before submission. The Pi command independently checks the current request, boot, saved branch, approval state, pending owner input and allowance before consuming the attempt **before** triggering a turn.
+- Private metadata lives in `~/.config/acb/session-recovery/` (`ACB_SESSION_RECOVERY_DIR` override), without credentials or prompt copies. Corrupt records aren't recovered; old sessions aren't enrolled until the extension sees a new owner request.
+- `agentchatbox-recovery.service` handles a bounded startup pass; its failure cannot stop ACB. Normal chats have no same-boot crash/stall watchdog. See [`recovery.ts`](recovery.ts) and [`internal-sessions.ts`](../../src/server/internal-sessions.ts) for submission checks.
 - Continuation instructions require inspecting the transcript, working tree, running processes and external state before repeating actions. Uncertain command/deployment/message outcomes require owner input, not blind replay. Recovery restores no extra permissions and never bypasses approvals.
 - Ambiguous submission or repeat interruption is recorded as `needs_input`, with a visible non-executing chat notice and owner notification. This is **at-most-once automatic submission**, not exactly-once execution of tools or external actions. Receipts are not deleted to retry work.
 

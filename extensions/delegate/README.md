@@ -86,14 +86,8 @@ deduplication and Telegram notification behaviour are otherwise unchanged.
 `/d status` (or `ACB_DELEGATIONS_DIR` when set). It does not query or control running
 processes, wake workers, send notifications or change records.
 
-Optional filters are applied **before** paging:
-
-- `worker`: exact worker session id, including older/completed workers.
-- `query`: case-insensitive words, all matched against the title/original task.
-- `cwd`: exact folder path.
-- `parentSessionId`: exact delegating session id.
-- `limit`: page size, default 10, up to 50; not a limit on workers.
-- `offset`: default 0. Use `nextOffset` to retrieve another page.
+Use the `delegate_status` tool schema for filters and paging, or the CLI's
+`help` in Claude Code.
 
 Results include the original task/title, full folder path, parent id and links,
 worker link, recorded status, creation/update timestamps and the last summary.
@@ -141,10 +135,8 @@ later manual follow-ups to that same worker. A deterministic request ID and
 durable transport receipt prevent duplicate submission across concurrent startup
 passes, lost HTTP responses and further restarts. A second interruption, missing
 transcript or uncertain submission becomes `needs_input`, with a parent report
-and owner notification, rather than another automatic command. Capacity and
-startup failures are retried in six bounded passes; the independent unit also has
-a five-minute timeout. An unavailable transport is never evidence that a worker
-is dead.
+and owner notification, rather than another automatic command. An unavailable
+transport is never evidence that a worker is dead.
 
 State remains in the existing private delegation records and Pi transcripts;
 generic cancellation/at-most-once submission receipts live in
@@ -162,7 +154,6 @@ semantic progress monitoring are not part of this version.
 A main chat in Claude Code mode (`/cc on`) gets Claude Code workers on the same Claude model, unless the owner names another. The worker chat switches itself on with `/delegate start <id>`, so the owner's messages in it also go to Claude Code.
 
 - Claude Code cannot call pi tools, so the worker writes its full report in its final reply and ends with `One-liner: ...` and `Status: done`, `Status: needs_input`, `Status: stopped` or `Status: failed`. Without that `Status:` line the worker counts as needing the owner.
-- claude-delegate announces each run on `pi.events` (`claude-delegate:run-start`, `claude-delegate:run-end`), and the worker reports through the same path as a pi worker: status icon, Telegram, and a quiet one-line note in the main chat.
-- Even when the main chat is in Claude Code mode, worker reports post only the quiet one-line note + worker link without starting a Claude Code review turn.
-- Claude Code in the main chat delegates, messages workers and lists them with `node /absolute/path/to/agentchatbox/extensions/delegate/cli.mjs` (`help` explains). The launcher uses this checkout's `tsx`, so it works outside the checkout and on Node builds without native TypeScript support. claude-delegate gives it the chat's ids in `ACB_CHAT_ID`, `ACB_CHAT_MODEL`, `ACB_CHAT_THINKING` and `ACB_CLAUDE_MODE`.
+- Claude Code workers use the same reports and notifications described above. In a Claude Code main chat, a report does not start a Claude Code review turn.
+- Claude Code can delegate, message and list workers with `node /absolute/path/to/agentchatbox/extensions/delegate/cli.mjs help`.
 - Claude Code starts in the browser-harness workspace, so the brief tells it to work in the task's folder and read that folder's `AGENTS.md` first.

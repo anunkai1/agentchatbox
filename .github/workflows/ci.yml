@@ -30,11 +30,6 @@ jobs:
         run: npm run lint
 
       - name: Typecheck
-        # Runs both server and client configs. `npm run typecheck` chains
-        # the two tsc invocations; client side was previously excluded
-        # (two pre-existing implicit-any errors in main.ts) but those
-        # were fixed when main.ts was split into the dom/render/slashes/
-        # voice/state modules.
         run: npm run typecheck
 
       - name: Install headless Chromium

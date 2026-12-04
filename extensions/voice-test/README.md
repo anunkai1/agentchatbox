@@ -46,40 +46,25 @@ The first utterance can be slower while local models load.
 
 ## Ownership and transport
 
-- `extensions/voice-test/{index,lib}.ts`: Pi command, exact model/auth lookup,
-  short spoken prompt, bounded history, streaming sentence chunks, cancellation,
-  summary. Uses Pi's configured Venice identity; never sends keys to the browser.
-- `src/shared/voice-test.ts`: custom message wire types.
-- `src/client/voice-test.ts`: modal, isolated existing `/api/chat` connection,
-  status/transcript rendering and audio orchestration.
-- `src/client/voice.ts`: browser audio capture/playback. Existing
-  `/api/transcribe` and `/api/tts/zonos-relay-stream` are the prototype's speech transports.
-- No new ACB model endpoint, server-side agent loop, listener, daemon, timer,
-  firewall rule, Nginx route or Asterisk change.
+[The Pi extension](index.ts) uses Pi's Venice credentials; the
+[browser UI](../../src/client/voice-test.ts) never gets them. The prototype
+reuses ACB's chat and speech transports, not a separate model endpoint.
 
 The dedicated session disables its model-facing tool loadout. Voice generation
 uses a separate Pi registry call with no tool declarations and no coding-chat
 context; ordinary input in that session is intercepted. It does not share
 full-access coding tools with someone speaking to it.
 
-Limits: 4,000 characters per utterance; 40 turns per test; 300 output tokens and
-30 seconds per model response; 30 seconds of continuous detected speech; bounded
-30-second summary. Reopen the test for a fresh session. Errors are shown, not
-silently routed to a different model. Pi shutdown aborts extension-owned work.
+Reopen the test to start a fresh session. Errors are shown, not silently routed
+to a different model.
 
 ## Open-source practices and dependencies
 
-The full Pipecat/LiveKit stacks were evaluated, not adopted. The prototype uses
-streamed, small TTS chunks; Silero speech detection with 320 ms pre-roll;
-confirmed-speech interruption; generation IDs against stale audio; cancellation
-propagation; and separate latency measurements.
-
-The narrow browser dependency is `@ricky0123/vad-web` **0.0.31**, with Silero v5
-and `onnxruntime-web` **1.31.1**. Build copies versioned ONNX/worklet/WASM/module
-assets to `/voice-vad/`; no CDN fetches, blob workers or cross-origin isolation.
-WASM uses one thread. CSP permits `wasm-unsafe-eval`, **not** JavaScript
-`unsafe-eval`. Notices are in `assets/voice-vad-LICENSES.txt` and the built
-`/voice-vad/LICENSES.txt`.
+The full Pipecat/LiveKit stacks were evaluated, not adopted. Silero and its
+runtime are built locally, not fetched from a CDN. CSP permits
+`wasm-unsafe-eval`, **not** JavaScript `unsafe-eval`. See
+[`package.json`](../../package.json) for pins and
+[licence notices](../../assets/voice-vad-LICENSES.txt).
 
 References:
 - https://github.com/pipecat-ai/pipecat

@@ -104,15 +104,11 @@ replaying or guessing. Restored replies render silently; saved Pi answers are un
 
 ## Synthesis-aligned playback history
 
-Relay uses `/api/tts/zonos-relay-stream`, which negotiates
-`X-Zonos-Alignment: zonos3-probe-v1` with loopback 8184 (`zonos-relay-tts`, 44.1 kHz
-PCM16, neutral `Savannah` voice, emitting an empty pre-word block for pre-speech
-audio and flushing any tail word on EOF). Relay honours the chat's synthesis speed.
-Each 380-character-capped synthesis request
-supplies exact `submittedText`, sample offsets and per-token end samples before
-its audio chunks. Multiple requests accumulate on the same progressive player's
-output clock; queued or half-played words are not retained. Zero-play records no
-spoken text.
+Relay honours the chat's synthesis speed. Playback history uses the audio
+player's output clock, not the time text arrived. Queued or half-played words
+are not retained. See the [alignment code](../../src/client/aligned-tts.ts)
+and [regression tests](../../tests/aligned-tts.test.ts) for the wire format and
+sample timing.
 
 `voice_context.data.heard` labels new aligned receipts **ZONOS3-Mini synthesis
 alignment**; older **Kokoro synthesis alignment** receipts retain their label.
@@ -148,32 +144,19 @@ confirmation.
 
 `/relaytrial` opens **Trial A — streaming Pi voice**: local STT → the same
 full-access Pi/DeepSeek Relay → sentence-streamed **ZONOS3-Mini** only. It begins
-speaking while Pi is still generating. Its saved choice (`acb-relay-trial-engine`)
-and session (`acb-relay-trial-stream-session`) are independent of normal Relay.
-Retired engine arguments such as `/relaytrial kokoro` are rejected without
-opening a session, and any saved retired trial engine (`kokoro`, `lfm-tts`,
-`server4`, etc.) migrates to `zonos3` on opening without changing either chat ID.
-
-The speech path renders Markdown before sentence splitting, so headings, list
-markers, emphasis and link destinations are not read as formatting characters,
-while the chat log renders the formatted Markdown. Incomplete formatting is
-buffered; large code blocks use the existing spoken cue. If later Markdown
-revises already-emitted text, speech stops explicitly rather than replaying it;
-Pi work continues.
+speaking while Pi is still generating. Its saved settings and session are
+independent of normal Relay. Retired engine arguments are rejected; old saved
+engine preferences migrate without changing either chat ID. The trial handles
+[formatted replies](#formatted-replies-and-speech) the same way as Relay.
 
 Interrupt, barge-in and hiding the tab stop speech, not Pi work. **Stop current
 Pi turn** is the explicit coordinator abort; **Cancel work job** remains separate.
 After an interruption, further output from that ongoing turn stays muted until
 a new owner turn. Restored history is never replayed as speech.
 
-Both `/relaytrial` and `/voicetest` now use `/api/tts/zonos-relay-stream`
-(ZONOS3-Mini synthesis-aligned 44.1 kHz PCM16). The Kokoro proxies
-(`/api/tts/kokoro-stream` and aligned `/api/tts/relay-stream` with
-`X-Kokoro-Alignment: kokoro-pred-dur-v1`) remain in `src/server/tts.ts` for
-backend verification (`pi-voice-server`'s consumer verifier) and external
-compatibility, not as selectable engines in any ACB drawer. The opt-in
-`KOKORO_LIVE=1` test uses `/api/tts/relay-stream` with a simulated output clock
-and verifies saved Pi context.
+Kokoro endpoints in [`src/server/tts.ts`](../../src/server/tts.ts) are for
+external compatibility and backend verification, not selectable engines. The
+`KOKORO_LIVE=1` check opts in to a live backend.
 
 ## Ownership and persistence
 
