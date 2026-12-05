@@ -512,6 +512,20 @@ type SendPromptHook = (
 let sendPromptHook: SendPromptHook = () => false;
 let abortPiHook: () => void = () => {};
 let reconnectHook: () => void = () => {};
+/**
+ * Pi streams an assistant message as fragments after its message_start, so
+ * a fragment for a message this page never saw start cannot be rebuilt
+ * here. Reconnect once to take the server's replay instead of silently
+ * dropping the rest of the reply. Cleared by the next message_start, so a
+ * persistent fault cannot cause a reconnect loop.
+ */
+let streamGapResync = false;
+function resyncAfterStreamGap(): void {
+	if (streamGapResync) return;
+	streamGapResync = true;
+	console.warn("ACB: streamed reply arrived without its start; reconnecting to catch up");
+	reconnectHook();
+}
 /** Closure over `chatClient.getSessionStats`, wired in boot(). onEvent is
  *  module-scoped but `chatClient` is a boot()-local const, so the event
  *  handlers reach it through this hook. */
@@ -553,7 +567,7 @@ function finishTool(id: string, name: string, result: string | undefined, isErro
 		row.isError = isError;
 		finalizeToolCall(id, result, isError);
 	} else if (name && result !== undefined) {
-		// The start event can be missing from a bounded reconnect buffer.
+		// Defensive: show a result whose start event this page never received.
 		const completed = { kind: "tool" as const, name, args: "(unavailable)", result, isError };
 		state.messages.push(completed);
 		appendNode(renderMessageNode(completed), { pin: true });
@@ -930,6 +944,7 @@ function onEvent(event: Record<string, unknown>): void {
 				liveMessageSeq++;
 			}
 			if (e.message.role === "assistant") {
+				streamGapResync = false;
 				// New assistant message — defer mounting into state.messages and DOM
 				// until first real content arrives (ensureLiveAssistantMounted).
 				startTokenSpeed();
@@ -1088,6 +1103,10 @@ function onEvent(event: Record<string, unknown>): void {
 			break;
 
 		case "message_update": {
+			if (!lastAssistant) {
+				resyncAfterStreamGap();
+				break;
+			}
 			const m = e.message as AssistantMessage | undefined;
 			const update = e.assistantMessageEvent as { type?: unknown; delta?: unknown } | undefined;
 			if (update?.type === "text_delta" || update?.type === "thinking_delta") {
@@ -1167,6 +1186,10 @@ function onEvent(event: Record<string, unknown>): void {
 			// before this case finalizes the row.
 			flushStreamDom();
 			const m = e.message as AssistantMessage;
+			if (m.role === "assistant" && !lastAssistant) {
+				resyncAfterStreamGap();
+				break;
+			}
 			if (m.role === "assistant") finishTokenSpeed(m);
 			let finalText = "";
 			let finalThinking = "";

@@ -38,7 +38,6 @@ import { refreshSearchIndex } from "./search/index.js";
 import { randomUUID } from "node:crypto";
 import type { Message } from "@earendil-works/pi-ai";
 import type { WebSocket } from "ws";
-import { extractText } from "../shared/content.js";
 import {
 	EXTERNAL_RUNNER_ACTIVITY_KEY,
 	EXTERNAL_RUNNER_STATE_KEY,
@@ -73,15 +72,6 @@ import { safeUnref } from "./util.js";
  * AGENTCHATBOX_IDLE_GRACE_MS env var.
  */
 const IDLE_GRACE_MS = Number(process.env.AGENTCHATBOX_IDLE_GRACE_MS ?? 5 * 60_000);
-
-/**
- * Maximum number of events buffered for the current (in-flight) turn.
- * Bounds memory if a turn runs very long; the buffer is a sliding
- * window so the most recent events (the ones needed to reconstruct
- * streaming state on reattach) are always kept.
- */
-const CURRENT_TURN_BUFFER_MAX = 2000;
-const CURRENT_TURN_BUFFER_MAX_BYTES = 8 * 1024 * 1024;
 
 /**
  * Per-send WS output backpressure guard. `ws.bufferedAmount` is the
@@ -131,10 +121,13 @@ export interface PiSocket extends WebSocket {
  *   - `busy` is true between `turn_start` and `turn_end`; `streaming`
  *     is true for the broader `agent_start` to `agent_end` run. Either
  *     state makes the session immune to idle reaping.
- *   - `currentTurn` holds the raw events of the in-flight turn, replayed
- *     on reattach so a mid-stream reconnect reconstructs the partial
- *     assistant message (whose `message_start` the client otherwise
- *     missed while disconnected).
+ *   - `currentTurn` holds the events of the in-flight turn, replayed on
+ *     reattach so a mid-stream reconnect reconstructs the partial
+ *     assistant message. Pi's RPC `message_update` carries only the new
+ *     fragment, so the buffer must never drop an event: losing the
+ *     `message_start` (or any delta) makes the message unrecoverable.
+ *     `appendTurnEvent` folds deltas so it grows with the content, not
+ *     the token count, and the replay skips messages already on disk.
  *   - `idleTimer` is the pending reap timer for an idle+detached
  *     session, or null.
  */
@@ -178,7 +171,6 @@ export interface LiveSession {
 	} | null;
 	idleTimer: ReturnType<typeof setTimeout> | null;
 	currentTurn: Record<string, unknown>[];
-	currentTurnBytes: number;
 	/** Browser-safe on-disk replay cached for this live child. Reconnects are
 	 * common on mobile and the JSONL may contain hundreds of megabytes of image
 	 * blocks; invalidate on every completed message rather than reparsing an
@@ -537,7 +529,6 @@ class SessionRegistry {
 			lastCompaction: null,
 			idleTimer: null,
 			currentTurn: [],
-			currentTurnBytes: 0,
 			replayMessages: null,
 			queueFrame: null,
 			statusFrames: new Map(),
@@ -1196,40 +1187,21 @@ class SessionRegistry {
 		if (line.type === "turn_start") {
 			session.busy = true;
 			session.currentTurn = [line];
-			session.currentTurnBytes = eventBytes(line);
 			// Work started — cancel any pending reap. A busy session is
 			// never reaped, even if detached.
 			if (session.idleTimer) {
 				clearTimeout(session.idleTimer);
 				session.idleTimer = null;
 			}
-		} else if (session.busy && line.type !== "turn_end") {
-			session.currentTurn.push(line);
-			session.currentTurnBytes += eventBytes(line);
-			while (
-				session.currentTurn.length > CURRENT_TURN_BUFFER_MAX ||
-				session.currentTurnBytes > CURRENT_TURN_BUFFER_MAX_BYTES
-			) {
-				const removed = session.currentTurn.shift();
-				if (removed) session.currentTurnBytes -= eventBytes(removed);
+		} else {
+			if (session.busy) appendTurnEvent(session.currentTurn, line);
+			if (line.type === "turn_end") {
+				// In a multi-turn run, streaming remains true through the gap
+				// before the next turn; cleanup waits for agent_end rather than
+				// interrupting that gap.
+				session.busy = false;
+				if (!session.ws && !isWorking(session)) this.scheduleIdleReap(session);
 			}
-		} else if (line.type === "turn_end") {
-			// Keep the completed turn buffered until the next turn_start
-			// overwrites it — covers a reattach in the tiny window between
-			// turn_end and the JSONL flush. In a multi-turn run, streaming
-			// remains true through the gap before the next turn; cleanup waits
-			// for agent_end rather than interrupting that gap.
-			session.currentTurn.push(line);
-			session.currentTurnBytes += eventBytes(line);
-			while (
-				session.currentTurn.length > CURRENT_TURN_BUFFER_MAX ||
-				session.currentTurnBytes > CURRENT_TURN_BUFFER_MAX_BYTES
-			) {
-				const removed = session.currentTurn.shift();
-				if (removed) session.currentTurnBytes -= eventBytes(removed);
-			}
-			session.busy = false;
-			if (!session.ws && !isWorking(session)) this.scheduleIdleReap(session);
 		}
 
 		if (line.type === "session_info_changed") {
@@ -1262,10 +1234,9 @@ class SessionRegistry {
 	 * Send `ready`, then replay catch-up state to the attached view:
 	 *   1. the on-disk transcript — all completed messages so far (also
 	 *      covers the resume-from-disk case and a full page reload).
-	 *   2. if mid-turn, the buffered current-turn events — reconstructs
-	 *      the in-flight assistant message exactly (message_start,
-	 *      message_update deltas, tool calls). Transcript and buffer do
-	 *      not overlap: the in-flight message is not on disk yet.
+	 *   2. if mid-turn, the buffered current-turn events that are not on
+	 *      disk yet — reconstructs the in-flight assistant message exactly
+	 *      (message_start, joined deltas, tool calls).
 	 *
 	 * The client's onTranscript is already a no-op when the replayed
 	 * transcript matches what's on screen, so a silent same-session
@@ -1301,38 +1272,35 @@ class SessionRegistry {
 		// above already delivered it. Replaying a finished turn would
 		// double-render it.
 		if (session.busy) {
-			// The busy turn can already have written its user prompts to disk.
-			// RPC user events carry no entry ID; use the exact timestamp and text
-			// Pi also persisted, consuming occurrences rather than deduplicating
-			// legitimate repeats. Live prompts never go through this filter.
-			const saved = new Map<string, number>();
-			const key = (message: { timestamp: number; content: unknown }) =>
-				JSON.stringify([message.timestamp, extractText(message.content)]);
-			const bufferedUsers = new Set<number>();
+			// Pi saves each message as it ends, so the transcript above may
+			// already hold messages from this turn. Skip those (matched by role
+			// and timestamp, consuming occurrences so legitimate repeats still
+			// replay) and replay everything not yet on disk. A message that
+			// ended but is not on disk yet is replayed rather than lost.
+			const key = (message: Message | undefined) =>
+				typeof message?.timestamp === "number" ? `${message.role}:${message.timestamp}` : null;
+			const buffered = new Set<string>();
 			for (const event of session.currentTurn) {
-				const message = event.message as Message | undefined;
-				if (event.type === "message_start" && message?.role === "user")
-					bufferedUsers.add(message.timestamp);
+				const k = event.type === "message_start" ? key(event.message as Message) : null;
+				if (k) buffered.add(k);
 			}
+			const saved = new Map<string, number>();
 			for (const message of messages) {
-				if (
-					message.role !== "user" ||
-					message._acbInactiveBranch ||
-					!bufferedUsers.has(message.timestamp)
-				)
-					continue;
-				const k = key(message);
+				const k = key(message as Message);
+				if (!k || message._acbInactiveBranch || !buffered.has(k)) continue;
 				saved.set(k, (saved.get(k) ?? 0) + 1);
 			}
+			let skipping = false;
 			for (const event of session.currentTurn) {
-				const message = event.message as Message | undefined;
-				if (event.type === "message_start" && message?.role === "user") {
-					const k = key(message);
-					const copies = saved.get(k) ?? 0;
-					if (copies > 0) {
-						saved.set(k, copies - 1);
-						continue;
-					}
+				if (event.type === "message_start") {
+					const k = key(event.message as Message);
+					const copies = k ? (saved.get(k) ?? 0) : 0;
+					skipping = copies > 0;
+					if (k && skipping) saved.set(k, copies - 1);
+				}
+				if (skipping && MESSAGE_EVENTS.has(String(event.type))) {
+					if (event.type === "message_end") skipping = false;
+					continue;
 				}
 				deliver(ws, { type: "event", event: browserEvent(event) });
 			}
@@ -1465,12 +1433,50 @@ export function deliver(ws: PiSocket | null, msg: ServerMessage): void {
 	}
 }
 
-function eventBytes(event: unknown): number {
-	try {
-		return Buffer.byteLength(JSON.stringify(event));
-	} catch {
-		return 0;
+const MESSAGE_EVENTS = new Set(["message_start", "message_update", "message_end"]);
+const DELTA_EVENTS = new Set(["text_delta", "thinking_delta", "toolcall_delta"]);
+
+/**
+ * Add one event to a turn's replay buffer without ever dropping one. Pi's
+ * RPC `message_update` carries only the new fragment, so consecutive
+ * fragments of the same content block are joined into one update, and a
+ * tool's cumulative progress update replaces its previous one. The buffer
+ * therefore grows with the turn's content, not its token count.
+ */
+export function appendTurnEvent(
+	buffer: Record<string, unknown>[],
+	event: Record<string, unknown>,
+): void {
+	const last = buffer[buffer.length - 1];
+	if (event.type === "message_update" && last?.type === "message_update") {
+		const prev = last.assistantMessageEvent as Record<string, unknown> | undefined;
+		const next = event.assistantMessageEvent as Record<string, unknown> | undefined;
+		if (
+			prev &&
+			next &&
+			prev.type === next.type &&
+			prev.contentIndex === next.contentIndex &&
+			DELTA_EVENTS.has(String(next.type)) &&
+			typeof prev.delta === "string" &&
+			typeof next.delta === "string"
+		) {
+			buffer[buffer.length - 1] = {
+				...event,
+				assistantMessageEvent: { ...next, delta: prev.delta + next.delta },
+			};
+			return;
+		}
 	}
+	if (event.type === "tool_execution_update") {
+		for (let i = buffer.length - 1; i >= 0; i--) {
+			const prior = buffer[i];
+			if (prior?.type === "tool_execution_update" && prior.toolCallId === event.toolCallId) {
+				buffer[i] = event;
+				return;
+			}
+		}
+	}
+	buffer.push(event);
 }
 
 /** Convenience: deliver an error frame to the bound ws. */

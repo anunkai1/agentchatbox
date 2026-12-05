@@ -808,6 +808,57 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 		}
 	});
 
+	it("reconnects once to recover a streamed reply whose start it never saw", async () => {
+		const { page } = await openPage("/");
+		const inits: string[] = [];
+		await page.routeWebSocket(/\/api\/chat$/, (ws) => {
+			ws.onMessage((raw) => {
+				const message = JSON.parse(String(raw));
+				if (message.type !== "init") return;
+				inits.push(message.sessionId);
+				const send = (frame: unknown) => ws.send(JSON.stringify(frame));
+				send({
+					type: "ready",
+					sessionId: SEEDED_ID,
+					provider: "zai",
+					modelId: "glm-5.2",
+					thinkingLevel: "off",
+					isStreaming: true,
+				});
+				const reply = inits.length === 1 ? [] : [
+					{ role: "assistant", content: [{ type: "text", text: "Recovered full reply" }], timestamp: 9 },
+				];
+				send({
+					type: "transcript",
+					sessionId: SEEDED_ID,
+					messages: [
+						{ role: "user", content: [{ type: "text", text: "stored question" }], timestamp: 1 },
+						...reply,
+					],
+				});
+				// A fragment with no message_start before it, as a lossy replay would send.
+				send({
+					type: "event",
+					event: {
+						type: "message_update",
+						assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "orphan" },
+					},
+				});
+			});
+		});
+		try {
+			await page.goto(`${base}/s/${SEEDED_ID}`);
+			await expect.poll(() => inits).toEqual([SEEDED_ID, SEEDED_ID]);
+			await expect.poll(() => messages(page).innerText()).toContain("Recovered full reply");
+			// The second socket's orphan fragment must not start a reconnect loop.
+			await page.waitForTimeout(1500);
+			expect(inits).toHaveLength(2);
+			expect(await messages(page).innerText()).not.toContain("orphan");
+		} finally {
+			await page.close();
+		}
+	});
+
 	it("opens an ask link as a new-session draft without submitting it", async () => {
 		const question = "Tell me more about this";
 		const { page } = await openPage(`/?ask=${encodeURIComponent(question)}`);

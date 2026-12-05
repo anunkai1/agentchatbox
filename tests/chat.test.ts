@@ -1057,6 +1057,143 @@ createInterface({ input: process.stdin }).on('line', (line) => {
 		}
 	});
 
+	it("rebuilds a long in-flight reply on reattach and skips messages already on disk", async () => {
+		// Pi's RPC message_update carries only the new fragment. A replay that
+		// drops the oldest events loses message_start, and with it the whole
+		// reply (the 06/12/2026 phone incident: 2,000-event window, ~2,250
+		// fragments). Stream far more than that, then reconnect.
+		const dir = join(sessionsRoot!, "--tmp--");
+		mkdirSync(dir, { recursive: true });
+		const file = join(dir, "long-reply-session.jsonl");
+		writeFileSync(
+			fakePiPath!,
+			`#!${process.execPath}
+const { createInterface } = require('node:readline');
+const send = (event) => console.log(JSON.stringify(event));
+const user = { role: 'user', content: [{ type: 'text', text: 'question' }], timestamp: 400 };
+const thinking = 't'.repeat(3000);
+const text = 'w'.repeat(2500);
+const assistant = {
+  role: 'assistant',
+  content: [{ type: 'thinking', thinking }, { type: 'text', text }, { type: 'toolCall', id: 'call-9', name: 'bash', arguments: {} }],
+  stopReason: 'toolUse',
+  timestamp: 500,
+};
+const file = ${JSON.stringify(file)};
+let aborts = 0;
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const command = JSON.parse(line);
+  if (command.type === 'get_state') {
+    send({ type: 'response', command: 'get_state', success: true, data: { sessionId: 'long-reply-session', messageCount: 0 } });
+  } else if (command.type === 'prompt') {
+    send({ type: 'agent_start' });
+    send({ type: 'turn_start' });
+    send({ type: 'message_start', message: user });
+    send({ type: 'message_end', message: user });
+    send({ type: 'message_start', message: { ...assistant, content: [] } });
+    send({ type: 'message_update', assistantMessageEvent: { type: 'thinking_start', contentIndex: 0 } });
+    for (const ch of thinking) send({ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: ch } });
+    send({ type: 'message_update', assistantMessageEvent: { type: 'thinking_end', contentIndex: 0 } });
+    for (const ch of text) send({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 1, delta: ch } });
+  } else if (command.type === 'abort' && ++aborts === 1) {
+    send({ type: 'message_end', message: assistant });
+    require('node:fs').writeFileSync(file, [
+      { type: 'session', version: 3, id: 'long-reply-session', cwd: '/tmp' },
+      { type: 'message', id: 'u', parentId: null, message: user },
+      { type: 'message', id: 'a', parentId: 'u', message: assistant },
+    ].map((row) => JSON.stringify(row)).join('\\n') + '\\n');
+    send({ type: 'tool_execution_start', toolCallId: 'call-9', toolName: 'bash', args: {} });
+    send({ type: 'tool_execution_update', toolCallId: 'call-9', partialResult: { content: [{ type: 'text', text: 'a' }] } });
+    send({ type: 'tool_execution_update', toolCallId: 'call-9', partialResult: { content: [{ type: 'text', text: 'ab' }] } });
+  } else if (command.type === 'abort') {
+    send({ type: 'turn_end', message: assistant, toolResults: [] });
+    send({ type: 'agent_end', messages: [user, assistant] });
+  }
+});
+`,
+		);
+		const { mountChatWs } = await import("../src/server/chat.js");
+		mountChatWs(server!);
+		const init = { type: "init", provider: "deepseek", modelId: "m1", thinkingLevel: "off" };
+		const events = (inbox: Inbox) =>
+			inbox
+				.all()
+				.filter((m) => m.type === "event")
+				.map((m) => m.event as AnyMsg);
+		const reattach = async () => {
+			const client = await connectClient();
+			client.ws.send(JSON.stringify({ ...init, sessionId: "long-reply-session" }));
+			expect(await waitForType(client.inbox, "ready", 1)).toHaveLength(1);
+			return client;
+		};
+		const closeClient = async (client: Awaited<ReturnType<typeof connectClient>>) => {
+			const closed = new Promise<void>((resolve) => client.ws.once("close", () => resolve()));
+			client.close();
+			await closed;
+		};
+		const first = await connectClient();
+		const clients = [first];
+		try {
+			first.ws.send(JSON.stringify(init));
+			expect(await waitForType(first.inbox, "ready", 1)).toHaveLength(1);
+			first.ws.send(JSON.stringify({ type: "prompt", text: "question" }));
+			await expect
+				.poll(() => events(first.inbox).filter((e) => e.type === "message_update").length, {
+					timeout: 10_000,
+				})
+				.toBe(5502);
+			await closeClient(first);
+
+			// Mid-reply: the whole partial reply comes back in a handful of frames.
+			const second = await reattach();
+			clients.push(second);
+			await expect
+				.poll(() => events(second.inbox).filter((e) => e.type === "message_update").length)
+				.toBe(4);
+			const replay = events(second.inbox);
+			expect(
+				replay.filter((e) => e.type === "message_start").map((e) => (e.message as AnyMsg).role),
+			).toEqual(["user", "assistant"]); // neither is on disk yet
+			const deltas = (kind: string) =>
+				replay
+					.filter((e) => (e.assistantMessageEvent as AnyMsg | undefined)?.type === kind)
+					.map((e) => (e.assistantMessageEvent as AnyMsg).delta)
+					.join("");
+			expect(deltas("thinking_delta")).toBe("t".repeat(3000));
+			expect(deltas("text_delta")).toBe("w".repeat(2500));
+
+			// After the reply ended and was saved, a reattach during the tool
+			// gets it from the transcript only, plus the running tool's latest state.
+			second.ws.send(JSON.stringify({ type: "abort" }));
+			expect(await waitForEventOfType(second.inbox, "tool_execution_update", 0, 3000)).not.toHaveLength(
+				0,
+			);
+			await expect
+				.poll(() => events(second.inbox).filter((e) => e.type === "tool_execution_update").length)
+				.toBe(2);
+			await closeClient(second);
+			const third = await reattach();
+			clients.push(third);
+			expect(await waitForEventOfType(third.inbox, "tool_execution_update", 0, 3000)).toHaveLength(1);
+			const afterSave = events(third.inbox);
+			expect(afterSave.filter((e) => e.type === "message_start")).toHaveLength(0);
+			expect(afterSave.filter((e) => e.type === "message_update")).toHaveLength(0);
+			expect(afterSave.find((e) => e.type === "tool_execution_update")?.partialResult).toEqual({
+				content: [{ type: "text", text: "ab" }],
+			});
+			expect(afterSave.filter((e) => e.type === "tool_execution_start")).toHaveLength(1);
+			expect(
+				(third.inbox.all().find((m) => m.type === "transcript")?.messages as AnyMsg[]).map(
+					(m) => m.role,
+				),
+			).toEqual(["user", "assistant"]);
+			third.ws.send(JSON.stringify({ type: "abort" }));
+			expect(await waitForEventOfType(third.inbox, "agent_end", 0, 3000)).toHaveLength(1);
+		} finally {
+			for (const client of clients) client.close();
+		}
+	});
+
 	it("replays an extension's latest status to a browser that reattaches", async () => {
 		writeFileSync(
 			fakePiPath!,
