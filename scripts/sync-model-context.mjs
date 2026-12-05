@@ -21,6 +21,10 @@ const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MODELS_JSON = join(homedir(), ".pi", "agent", "models.json");
 const AUTH_JSON = join(homedir(), ".pi", "agent", "auth.json");
 
+// Venice's catalogue advertises 262144 for this model, but chat completions
+// rejects max_completion_tokens above 131072. Still honour lower catalogue limits.
+const COMPLETION_CAPS = new Map([["deepseek-v4-1-flash-1017", 131072]]);
+
 /** Load optional env files the same way the server does. */
 function loadEnv(path) {
 	try {
@@ -118,9 +122,13 @@ async function veniceCatalog() {
 		const spec = x.model_spec ?? {};
 		const caps = spec.capabilities ?? {};
 		const supportsReasoningEffort = caps.supportsReasoningEffort;
+		const completionCap = COMPLETION_CAPS.get(x.id);
 		out[x.id] = {
 			context: x.context_length,
-			maxTokens: spec.maxCompletionTokens,
+			maxTokens:
+				completionCap !== undefined && typeof spec.maxCompletionTokens === "number"
+					? Math.min(spec.maxCompletionTokens, completionCap)
+					: spec.maxCompletionTokens,
 			reasoning: caps.supportsReasoning,
 			supportsReasoningEffort,
 			thinkingLevelMap: supportsReasoningEffort
@@ -237,7 +245,7 @@ async function main() {
 
 	console.log(`\n=== Venice sync (${Object.keys(venice).length} models from API) ===`);
 	if (changes.length === 0) {
-		console.log("✓ all Venice models already match the API — no changes");
+		console.log("✓ all listed Venice models already match the synced values — no changes");
 	} else {
 		for (const c of changes) {
 			if (c.kind === "MISSING") console.log(`  ? ${c.id}: ${c.detail}`);
