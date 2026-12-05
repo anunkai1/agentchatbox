@@ -17,6 +17,7 @@
 		"plan-usage",
 		"session-recovery",
 		"colab",
-		"openai-models"
+		"openai-models",
+		"poker-watch"
 	]
 }
