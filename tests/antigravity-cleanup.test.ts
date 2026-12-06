@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { cleanAntigravityLogs } from "../extensions/antigravity-account-pool/cleanup-logs.mjs";
+import { cleanAntigravityLogs } from "../scripts/antigravity-log-retention.mjs";
 
 const DAY_MS = 86_400_000;
 let dir: string;

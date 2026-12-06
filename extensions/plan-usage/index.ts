@@ -15,14 +15,13 @@
  *                     its own error without hiding the others.
  *
  * Each command is one note, so nothing extra reaches the model. To add a
- * provider, add one entry to PROVIDERS below.
+ * provider, add one entry to usageProviders below.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { AccountPool } from "../antigravity-account-pool/pool.js";
 import { KeyPool } from "../venice-key-pool/pool.js";
 import { loadVeniceUsage } from "../venice-key-pool/usage.js";
 import { loadClaudeUsage } from "./claude.js";
-import { fetchQuota, formatQuota } from "./gemini.js";
+import { formatQuota, requestQuota } from "./gemini.js";
 import { fetchFirstUsage, formatUsage } from "./gpt.js";
 
 interface UsageProvider {
@@ -32,50 +31,30 @@ interface UsageProvider {
 	load: () => Promise<string[]>;
 }
 
-async function loadGemini(): Promise<string[]> {
-	const pool = new AccountPool();
-	const accounts = pool.orderedAccounts();
-	if (accounts.length <= 1) {
-		return formatQuota(await fetchQuota(accounts[0]?.tokenFile));
-	}
-	const active = pool.activeAccount();
-	const sections = await Promise.all(
-		accounts.map(async (account) => {
-			const tag = account.label === active?.label ? " (in use)" : "";
-			try {
-				const lines = formatQuota(await fetchQuota(account.tokenFile));
-				lines[0] = `**${account.label}${tag}** — ${lines[0]!.replace(/^\*\*📊 \/usage-gemini\*\*\s*—\s*/, "")}`;
-				return lines.join("\n\n");
-			} catch (error) {
-				return `**${account.label}${tag}** — ${(error as Error).message}`;
-			}
-		}),
-	);
-	return ["**📊 /usage-gemini**", ...sections];
+function usageProviders(pi: ExtensionAPI): UsageProvider[] {
+	return [
+		{
+			name: "gpt",
+			description: "Show ChatGPT (GPT/Codex) plan usage: 5-hour and weekly allowance, credits",
+			load: async () => formatUsage(await fetchFirstUsage()),
+		},
+		{
+			name: "gemini",
+			description: "Show Antigravity (Gemini) usage: 5-hour and weekly allowance",
+			load: async () => formatQuota(await requestQuota(pi.events)),
+		},
+		{
+			name: "claude",
+			description: "Show Claude Code subscription usage: 5-hour and weekly allowance",
+			load: loadClaudeUsage,
+		},
+		{
+			name: "venice",
+			description: "Show live Venice balance for every pooled key",
+			load: () => loadVeniceUsage(new KeyPool()),
+		},
+	];
 }
-
-const PROVIDERS: UsageProvider[] = [
-	{
-		name: "gpt",
-		description: "Show ChatGPT (GPT/Codex) plan usage: 5-hour and weekly allowance, credits",
-		load: async () => formatUsage(await fetchFirstUsage()),
-	},
-	{
-		name: "gemini",
-		description: "Show Antigravity (Gemini) usage: 5-hour and weekly allowance",
-		load: loadGemini,
-	},
-	{
-		name: "claude",
-		description: "Show Claude Code subscription usage: 5-hour and weekly allowance",
-		load: loadClaudeUsage,
-	},
-	{
-		name: "venice",
-		description: "Show live Venice balance for every pooled key",
-		load: () => loadVeniceUsage(new KeyPool()),
-	},
-];
 
 /** One provider's note text: its lines, or its heading and the reason it failed. */
 async function section(provider: UsageProvider): Promise<string> {
@@ -90,7 +69,8 @@ export default function registerPlanUsage(pi: ExtensionAPI): void {
 	const note = (content: string) =>
 		pi.sendMessage({ customType: "note", content, display: true }, { triggerTurn: false });
 
-	for (const provider of PROVIDERS) {
+	const providers = usageProviders(pi);
+	for (const provider of providers) {
 		pi.registerCommand(`usage-${provider.name}`, {
 			description: provider.description,
 			handler: async () => note(await section(provider)),
@@ -100,7 +80,7 @@ export default function registerPlanUsage(pi: ExtensionAPI): void {
 	pi.registerCommand("usage-all", {
 		description: "Show usage for every configured provider",
 		handler: async () => {
-			const sections = await Promise.all(PROVIDERS.map(section));
+			const sections = await Promise.all(providers.map(section));
 			note(sections.join("\n\n---\n\n"));
 		},
 	});

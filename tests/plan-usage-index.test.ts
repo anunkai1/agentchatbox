@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const gpt = vi.hoisted(() => ({ fetch: vi.fn(), format: vi.fn() }));
 const claude = vi.hoisted(() => ({ load: vi.fn() }));
-const gemini = vi.hoisted(() => ({ fetch: vi.fn(), format: vi.fn() }));
+const gemini = vi.hoisted(() => ({ request: vi.fn(), format: vi.fn() }));
 const venice = vi.hoisted(() => ({ load: vi.fn() }));
 
 vi.mock("../extensions/plan-usage/gpt.js", () => ({
@@ -11,21 +11,10 @@ vi.mock("../extensions/plan-usage/gpt.js", () => ({
 }));
 vi.mock("../extensions/plan-usage/claude.js", () => ({ loadClaudeUsage: claude.load }));
 vi.mock("../extensions/plan-usage/gemini.js", () => ({
-	fetchQuota: gemini.fetch,
+	requestQuota: gemini.request,
 	formatQuota: gemini.format,
 }));
 vi.mock("../extensions/venice-key-pool/usage.js", () => ({ loadVeniceUsage: venice.load }));
-vi.mock("../extensions/antigravity-account-pool/pool.js", () => ({
-	AccountPool: class {
-		orderedAccounts() {
-			return [{ label: "main", tokenFile: "t.json" }];
-		}
-		activeAccount() {
-			return undefined;
-		}
-	},
-}));
-
 import registerPlanUsage from "../extensions/plan-usage/index.js";
 
 function harness() {
@@ -35,6 +24,7 @@ function harness() {
 		registerCommand(name: string, options: { handler: () => Promise<void> }) {
 			handlers.set(name, options.handler);
 		},
+		events: { emit() {} },
 		sendMessage(message: { content: string }) {
 			notes.push(message.content);
 		},
@@ -47,7 +37,7 @@ describe("plan-usage commands", () => {
 		gpt.fetch.mockResolvedValue({});
 		gpt.format.mockReturnValue(["**📊 /usage-gpt** — ChatGPT Plus", "5-hour: 10% used"]);
 		claude.load.mockResolvedValue(["**📊 /usage-claude** — Claude Code", "5-hour window: 3% used"]);
-		gemini.fetch.mockResolvedValue({});
+		gemini.request.mockResolvedValue({ groups: [] });
 		gemini.format.mockReturnValue(["**📊 /usage-gemini** — Antigravity", "Weekly: 90% left"]);
 		venice.load.mockResolvedValue(["**💰 /usage-venice**\n\n- venice: USD 5.00 · usable"]);
 	});

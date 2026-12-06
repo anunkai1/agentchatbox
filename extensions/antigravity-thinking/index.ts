@@ -1,16 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
-	type AcpConfigOption,
-	type AcpModelInfo,
-	type AcpSessionLike,
-	ANTIGRAVITY_SHARED_RUNTIME_SYMBOL,
-	type AntigravityRuntimeLike,
-	type AntigravitySharedSlot,
-	getSharedAntigravitySlot,
-	registerAntigravityRuntimePlugin,
-} from "../shared/antigravity-runtime.js";
-import {
 	ANTIGRAVITY_PROVIDER_ID,
 	readAntigravityModelsCache,
 	resolveModelsCachePath,
@@ -18,6 +8,16 @@ import {
 	writeAntigravityModelsCache,
 } from "./models-cache.js";
 import { type CcpaThinkingProxy, startCcpaThinkingProxy } from "./proxy.js";
+import {
+	type AcpConfigOption,
+	type AcpModelInfo,
+	type AcpSessionLike,
+	ANTIGRAVITY_SHARED_RUNTIME_SYMBOL,
+	type AntigravityConnectionLike,
+	type AntigravityRuntimeLike,
+	type AntigravitySharedSlot,
+	getSharedAntigravitySlot,
+} from "./runtime.js";
 
 export const CCPA_BASE_URL_ENV = "AGY_ACP_CCPA_BASE_URL";
 export const CCPA_PROXY_MANAGED_ENV = "AGY_ACP_CCPA_PROXY_MANAGED";
@@ -74,10 +74,12 @@ export {
 	type AcpModelInfo,
 	type AcpSessionLike,
 	ANTIGRAVITY_SHARED_RUNTIME_SYMBOL,
+	type AntigravityConnectionLike,
 	type AntigravityRuntimeLike,
 };
 
 const WRAPPED_NATIVE_MARKER = Symbol.for("acb:antigravity-thinking:wrapped-native");
+const PATCHED_RUNTIME_MARKER = Symbol.for("acb:antigravity-thinking:patched-runtime");
 
 const discoverySessionStore = new AsyncLocalStorage<{ session?: AcpSessionLike }>();
 
@@ -163,46 +165,56 @@ export function patchAntigravityRuntime(runtime: AntigravityRuntimeLike | undefi
 	) {
 		return false;
 	}
-	return registerAntigravityRuntimePlugin(runtime, {
-		id: "antigravity-thinking",
-		onConnectionCreated(connection) {
-			if (typeof connection.newSession === "function") {
-				const origNewSession = connection.newSession.bind(connection);
-				connection.newSession = async (...args: unknown[]) => {
-					const session = await origNewSession(...args);
-					const store = discoverySessionStore.getStore();
-					if (store) store.session = session;
-					return session;
-				};
+	const patched = runtime as AntigravityRuntimeLike & { [PATCHED_RUNTIME_MARKER]?: true };
+	if (patched[PATCHED_RUNTIME_MARKER]) return false;
+	patched[PATCHED_RUNTIME_MARKER] = true;
+
+	const baseFactory = runtime.connectionFactory.bind(runtime);
+	runtime.connectionFactory = (options) => {
+		const connection = baseFactory(options);
+		if (connection) wrapConnection(connection);
+		return connection;
+	};
+	const baseDiscover = runtime.discoverModels.bind(runtime);
+	runtime.discoverModels = async (apiKey, signal) => {
+		const box: { session?: AcpSessionLike } = {};
+		const fallback = await discoverySessionStore.run(box, () => baseDiscover(apiKey, signal));
+		return selectAuthoritativeAcpModels(box.session, fallback);
+	};
+	return true;
+}
+
+function wrapConnection(connection: AntigravityConnectionLike): void {
+	if (typeof connection.newSession === "function") {
+		const origNewSession = connection.newSession.bind(connection);
+		connection.newSession = async (...args: unknown[]) => {
+			const session = await origNewSession(...args);
+			const store = discoverySessionStore.getStore();
+			if (store) store.session = session;
+			return session;
+		};
+	}
+	if (typeof connection.setModel === "function") {
+		const origSetModel = connection.setModel.bind(connection);
+		connection.setModel = async (sessionId, modelId, signal) => {
+			const state = connection.getSessionState?.(sessionId);
+			const modelSel = findSelectValues(state?.configOptions, "model");
+			const thoughtSel = findSelectValues(state?.configOptions, "thought_level");
+			if (modelSel && thoughtSel) {
+				const split = splitAgainstModelSelector(modelSel.values, modelId);
+				if (
+					split &&
+					modelSel.currentValue !== split.base &&
+					!thoughtSel.values.includes(split.effort)
+				) {
+					// Switch to the base model first so ACP refreshes `thought_level`
+					// options for that model (exposing `xhigh` for Neon/Hydrogen).
+					await origSetModel(sessionId, split.base, signal);
+				}
 			}
-			if (typeof connection.setModel === "function") {
-				const origSetModel = connection.setModel.bind(connection);
-				connection.setModel = async (sessionId, modelId, signal) => {
-					const state = connection.getSessionState?.(sessionId);
-					const modelSel = findSelectValues(state?.configOptions, "model");
-					const thoughtSel = findSelectValues(state?.configOptions, "thought_level");
-					if (modelSel && thoughtSel) {
-						const split = splitAgainstModelSelector(modelSel.values, modelId);
-						if (
-							split &&
-							modelSel.currentValue !== split.base &&
-							!thoughtSel.values.includes(split.effort)
-						) {
-							// Switch to the base model first so ACP refreshes `thought_level`
-							// options for that model (exposing `xhigh` for Neon/Hydrogen).
-							await origSetModel(sessionId, split.base, signal);
-						}
-					}
-					return origSetModel(sessionId, modelId, signal);
-				};
-			}
-		},
-		wrapDiscoverModels: (next) => async (apiKey, signal) => {
-			const box: { session?: AcpSessionLike } = {};
-			const fallback = await discoverySessionStore.run(box, () => next(apiKey, signal));
-			return selectAuthoritativeAcpModels(box.session, fallback);
-		},
-	});
+			return origSetModel(sessionId, modelId, signal);
+		};
+	}
 }
 
 function wrapNativeProviderWithCachedModels(
