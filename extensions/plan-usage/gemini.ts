@@ -57,13 +57,13 @@ const WINDOWS: Record<string, { label: string; seconds: number }> = {
 };
 const PLACEHOLDER_TOLERANCE_SECONDS = 120;
 
-/** A full bucket whose reset is exactly one window away has not started yet. */
+/** A full bucket with no reset, or one exactly a window away, has not started yet. */
 function notStarted(bucket: QuotaBucket, left: number, resetSec: number | undefined, now: number) {
+	if (left < 100) return false;
+	if (resetSec === undefined) return true;
 	const window = WINDOWS[bucket.window];
 	return (
-		left >= 100 &&
 		window !== undefined &&
-		resetSec !== undefined &&
 		Math.abs(resetSec - now - window.seconds) <= PLACEHOLDER_TOLERANCE_SECONDS
 	);
 }

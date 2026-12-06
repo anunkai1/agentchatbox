@@ -54,7 +54,10 @@ describe("formatQuota", () => {
 				},
 				{
 					displayName: "Claude and GPT models",
-					buckets: [{ window: "5h", resetTime: "2026-11-15T08:20:00Z", remainingFraction: 1 }],
+					buckets: [
+						{ window: "weekly", remainingFraction: 1 },
+						{ window: "5h", resetTime: "2026-11-15T08:20:00Z", remainingFraction: 1 },
+					],
 				},
 				{
 					displayName: "Gemini 4 Argon",
@@ -75,6 +78,7 @@ describe("formatQuota", () => {
 			"Weekly window: 90% left · resets 21/11 10:14 AEST (in 5d 20h)",
 			"5-hour window: 15% left ⚠️ · resets 15/11 16:18 AEST (in 2h 58m)",
 			"_Claude and GPT models_",
+			"Weekly window: 100% left · window starts on use",
 			"5-hour window: 100% left · window starts on use",
 			"_Gemini 4 Argon_",
 			"Argon Weekly Limit: 0% left 🚫 · resets 21/11 22:00 AEST (in 6d 8h)",
