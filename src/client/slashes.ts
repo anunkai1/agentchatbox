@@ -1665,19 +1665,6 @@ export function openModelsPanel(): void {
 		);
 	}
 
-	box.append(
-		svcRow(
-			"Multimodal / vision",
-			"Reading images in chat. Routed by pi-multimodal-proxy.",
-			modelLine(
-				pill("session", "implicit"),
-				// The extension reports its own resolved model and mode for this session.
-				state.extensionStatusLabels["multimodal-proxy"] ?? "(loads with the session)",
-			),
-			hint("switch → ", kbd("/multimodal-proxy")),
-		),
-	);
-
 	// ── Web ───────────────────────────────────────────────────────
 	box.append(svcSection("Web & research"));
 

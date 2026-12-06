@@ -1055,18 +1055,10 @@ const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|svg|avif|heic|heif|tiff?)$/i;
  * pi's `read` tool treats the path literally and fails with ENOENT
  * because /uploads/ is a web route, not a filesystem path.
  *
- * Images are a special case: their bytes are ALSO delivered as a
- * structured `images` attachment. Leaving a readable filesystem path in
- * the text on top of that makes pi's multimodal-proxy (which gathers
- * images from BOTH `event.images` AND paths it detects in the prompt)
- * re-read the same file from disk and analyze it twice — one attachment
- * shows up as "Analyzing 2 images". So when structured image bytes are
- * present, the image link becomes `[image: name](upload:<filename>)`: the
- * proxy only detects paths starting with `/`, `~`, `./` or a drive letter,
- * and the browser maps `upload:` back to /uploads/ so the picture still
- * renders when the transcript is replayed. Non-image files have no
- * structured equivalent, so their links are still rewritten to the real
- * path for pi's `read` tool.
+ * When image bytes are already sent as a structured attachment for native
+ * vision, keep an `upload:` reference rather than a second path to read.
+ * The browser maps it back to /uploads/ to render the transcript. Files
+ * without structured attachments keep a real path for Pi's `read` tool.
  */
 export function rewriteUploadUrls(text: string, hasStructuredImages: boolean): string {
 	return text.replace(

@@ -1,13 +1,8 @@
 /**
  * rewriteUploadUrls — rewrites /uploads/<file> web URLs in prompt text.
  *
- * The image case is load-bearing: an attached image is delivered BOTH as a
- * structured `images` block (base64) AND as a markdown link in the text.
- * Leaving the link as a readable on-disk path makes pi's multimodal-proxy
- * re-read the same file and analyze it twice ("Analyzing 2 images" for one
- * attachment). When structured bytes are present, the image link must
- * collapse to a bare label with no path. Non-image files keep the path
- * rewrite so pi's `read` tool can open them.
+ * Structured images keep a browser-replayable upload reference. Other
+ * files keep a filesystem path so Pi's `read` tool can open them.
  */
 import { describe, expect, it } from "vitest";
 import { rewriteUploadUrls } from "../src/server/chat.js";
@@ -23,17 +18,11 @@ describe("rewriteUploadUrls", () => {
 	it("keeps only an upload: reference for an image when structured bytes are present", () => {
 		const out = rewriteUploadUrls("[image: photo.png](/uploads/abc.png)", true);
 		expect(out).toBe("[image: photo.png](upload:abc.png)");
-		// No readable path survives — the proxy must not re-read the file.
-		// This is pi-multimodal-proxy's absolute/home path detector.
-		const proxyPath = /(?:^|[\s"'(])((?:[a-zA-Z]:[/\\]|\/|~)[\w./\\+-]*[/\\][\w.+-]+\.(?:png))\b/;
-		expect(out).not.toMatch(proxyPath);
-		expect(out).not.toContain("/uploads/");
 	});
 
 	it("still rewrites an image link to a path when NO structured bytes are present (manual/quoted URL)", () => {
 		// Edge case: user types an old /uploads/ image URL with no fresh
-		// attachment. There are no structured bytes, so the path must stay
-		// readable so the proxy (or read tool) can still load it.
+		// attachment. Keep a path that the built-in read tool can open.
 		const out = rewriteUploadUrls("[image: photo.png](/uploads/abc.png)", false);
 		expect(out).toMatch(/\[image: photo\.png\]\(.+\/abc\.png\)$/);
 	});
