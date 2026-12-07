@@ -169,7 +169,16 @@ export function mountChatWs(
 		server,
 		path: "/api/chat",
 		maxPayload: config.wsMaxPayloadBytes,
-		perMessageDeflate: false,
+		// Compress only big frames: the sidebar list (hundreds of KB with a few
+		// thousand chats) and reattach replays shrink ~4x for a few ms of CPU at
+		// level 1, while streaming deltas stay uncompressed. No context takeover
+		// keeps each frame independent, so no memory is held between messages.
+		perMessageDeflate: {
+			threshold: 16 * 1024,
+			zlibDeflateOptions: { level: 1 },
+			serverNoContextTakeover: true,
+			clientNoContextTakeover: true,
+		},
 		verifyClient: (
 			info: { origin: string; req: IncomingMessage },
 			done: (result: boolean, code?: number, message?: string) => void,

@@ -967,6 +967,41 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 		}
 	});
 
+	it("compresses the large sidebar list on the wire", async () => {
+		const { mountChatWs } = await import("../src/server/chat.js");
+		const { config } = await import("../src/server/config.js");
+		const { sessionsDirFor } = await import("../src/server/session-list.js");
+		const dir = sessionsDirFor(config.piCwd);
+		mkdirSync(dir, { recursive: true });
+		for (let i = 0; i < 300; i++) {
+			const id = `compress-session-${String(i).padStart(4, "0")}`;
+			writeFileSync(
+				join(dir, `2026-11-18T00-00-00-000Z_${id}.jsonl`),
+				`${JSON.stringify({ type: "session", version: 3, id, cwd: config.piCwd })}\n`,
+			);
+		}
+		mountChatWs(server!);
+		const { ws, inbox, close } = await connectClient();
+		try {
+			expect(ws.extensions).toContain("permessage-deflate");
+			ws.send(
+				JSON.stringify({ type: "init", provider: "deepseek", modelId: "m1", thinkingLevel: "off" }),
+			);
+			await waitForType(inbox, "ready", 1);
+			const tcp = (ws as unknown as { _socket: import("node:net").Socket })._socket;
+			const earlier = inbox.all().filter((m) => m.type === "sessions").length;
+			const wireBefore = tcp.bytesRead;
+			ws.send(JSON.stringify({ type: "listSessions" }));
+			const sessions = (await waitForType(inbox, "sessions", earlier + 1)).at(-1);
+			expect((sessions as { sessions: unknown[] }).sessions.length).toBeGreaterThanOrEqual(300);
+			const jsonBytes = Buffer.byteLength(JSON.stringify(sessions));
+			expect(jsonBytes).toBeGreaterThan(16 * 1024);
+			expect(tcp.bytesRead - wireBefore).toBeLessThan(jsonBytes / 2);
+		} finally {
+			close();
+		}
+	});
+
 	it("strips image payloads and replays each in-flight user prompt only once", async () => {
 		const dir = join(sessionsRoot!, "--tmp--");
 		mkdirSync(dir, { recursive: true });
