@@ -2,7 +2,7 @@
 	"name": "acb-openai-models",
 	"version": "0.1.0",
 	"private": true,
-	"description": "Trims pi's OpenAI catalogue to the GPT-6 generation a ChatGPT login can use.",
+	"description": "Keeps GPT-6 and newer on OpenAI and only MiniMax M4 on the Server2 chat providers.",
 	"type": "module",
 	"keywords": [
 		"pi-package"
