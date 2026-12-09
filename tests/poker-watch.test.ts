@@ -89,6 +89,26 @@ describe("poker watcher", () => {
 		h.shutdown();
 	});
 
+	it("tags flagged bot-like opponents in the live advice note", async () => {
+		const h = harness();
+		await h.command("start");
+		h.frame({
+			...turn,
+			spot: {
+				toCallCents: 100,
+				seats: [
+					{ position: "BB", hero: true, botLike: true },
+					{ position: "BTN", hero: false, botLike: true },
+					{ position: "CO", hero: false },
+				],
+			},
+		});
+		h.replies[0].send("CALL\nGood price in position.");
+		await Promise.resolve();
+		expect(h.notes).toEqual(["**CALL.** Q♠3♣ [BTN Bot?] — Good price in position."]);
+		h.shutdown();
+	});
+
 	it("skips stale snapshots and discards unfinished advice when the turn changes", async () => {
 		const h = harness();
 		await h.command("start");

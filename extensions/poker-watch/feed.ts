@@ -26,6 +26,7 @@ while (true) {
           seats: l.seats.filter(s => s.inHand).map(s => ({position: s.pos, hero: s.isHero,
             remainingCents: s.stackCents, streetBetCents: s.streetBetCents, allIn: s.allIn,
             stats: s.stats && {hands: s.stats.hands, vpip: s.stats.vpip, pfr: s.stats.pfr},
+            ...(s.timing?.botLike ? {botLike: true} : {}),
             range: s.nowRange && {airPct: s.nowRange.airPct, twoPairPlusPct: s.nowRange.twoPairPlusPct}}))}
       }));
     console.log(JSON.stringify({state: fresh.length ? 'live' : 'waiting', turns}));
@@ -41,7 +42,10 @@ export interface Turn {
 	id: string;
 	age: number;
 	cards: [string, string];
-	spot: Record<string, unknown> & { toCallCents: number };
+	spot: Record<string, unknown> & {
+		toCallCents: number;
+		seats?: Array<{ position?: string; hero?: boolean; botLike?: boolean }>;
+	};
 }
 
 export interface Frame {

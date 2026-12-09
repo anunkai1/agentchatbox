@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type Frame, type StartFeed, startSshFeed, type Turn } from "./feed.js";
 
-const PROMPT = `You are a concise No-Limit Hold'em coach reviewing the current private HUD snapshot. Give an advisory suggestion only. Amounts in the snapshot are in cents; when sizing, output the total in dollars. The action line columns are street, position, action, cents added, and total cents on that street. Use position, effective stacks, board and prior action; treat HUD equity and small samples as estimates, not ground truth. Do not invent cards or table history.
+const PROMPT = `You are a concise No-Limit Hold'em coach reviewing the current private HUD snapshot. Give an advisory suggestion only. Amounts in the snapshot are in cents; when sizing, output the total in dollars. The action line columns are street, position, action, cents added, and total cents on that street. Use position, effective stacks, board and prior action; treat HUD equity and small samples as estimates, not ground truth. Seats with botLike: true show robotic response timing (a clue, not proof). Do not invent cards or table history.
 Return exactly two plain-text lines. Line 1: FOLD, CHECK, CALL, ALL-IN, BET $<amount>, or RAISE TO $<amount>. Line 2: one short reason, no heading, no card or hand recap. No tools.`;
 
 function formatAdvice(text: string, turn: Turn): string | undefined {
@@ -17,7 +17,11 @@ function formatAdvice(text: string, turn: Turn): string | undefined {
 	if (action === "CALL" && turn.spot.toCallCents === 0) return;
 	const suits: Record<string, string> = { s: "♠", h: "♥", c: "♣", d: "♦" };
 	const cards = turn.cards.map((card) => `${card[0]}${suits[card[1]] ?? ""}`).join("");
-	return `**${action}.** ${cards} — ${reason}`;
+	const bots = (turn.spot.seats ?? [])
+		.filter((seat) => !seat.hero && seat.botLike)
+		.map((seat) => (seat.position ? `${seat.position} Bot?` : "Bot?"));
+	const botTag = bots.length ? ` [${bots.join(", ")}]` : "";
+	return `**${action}.** ${cards}${botTag} — ${reason}`;
 }
 
 export default function pokerWatch(pi: ExtensionAPI): void {
