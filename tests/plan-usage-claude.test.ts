@@ -31,6 +31,53 @@ Usage credits are off · /usage-credits to turn them on
 		]);
 	});
 
+	it("parses reset lines with elapsed-time progress suffixes", () => {
+		const screen = `
+Current session
+25% used
+Resets 1:40pm (Australia/Brisbane) · 1h 17m of 5h
+Current week (all models)
+23% used
+Resets Dec 14, 2pm (Australia/Brisbane) · day 2 of 7
+`;
+		expect(parseClaudeUsage(screen)).toEqual([
+			"**📊 /usage-claude** — Claude Code",
+			"5-hour window: 25% used · resets 13:40 AEST",
+			"Weekly window: 23% used · resets 14/12 14:00 AEST",
+		]);
+	});
+
+	it("waits while Claude Code is still refreshing cached usage", () => {
+		const screen = `
+Current session
+0% used
+Resets 1:40pm (Australia/Brisbane) · 48m of 5h
+Current week (all models)
+21% used
+Resets Dec 14, 2pm (Australia/Brisbane) · day 2 of 7
+Refreshing usage…
+`;
+		expect(parseClaudeUsage(screen)).toBeUndefined();
+	});
+
+	it("marks cached fallback output when live refresh fails", () => {
+		const screen = `
+Current session
+0% used
+Resets 1:40pm (Australia/Brisbane) · 48m of 5h
+Current week (all models)
+21% used
+Resets Dec 14, 2pm (Australia/Brisbane) · day 2 of 7
+Showing last-known usage as of 9:27am (couldn't refresh)
+`;
+		expect(parseClaudeUsage(screen)).toEqual([
+			"**📊 /usage-claude** — Claude Code",
+			"5-hour window: 0% used · resets 13:40 AEST",
+			"Weekly window: 21% used · resets 14/12 14:00 AEST",
+			"_Cached snapshot — Claude Code could not refresh live usage._",
+		]);
+	});
+
 	it("does not treat insights, absent or malformed quota data as a successful lookup", () => {
 		expect(
 			parseClaudeUsage("Session\nEstimated cost: $0.0000\nUsage: 0 input, 0 output"),

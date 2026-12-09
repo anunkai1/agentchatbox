@@ -12,7 +12,7 @@ const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
 
 function resetText(line: string | undefined): string {
 	const reset = line?.match(
-		/^Resets (?:(\w{3}) (\d{1,2}), )?(\d{1,2})(?::(\d{2}))?(am|pm) \(Australia\/Brisbane\)$/,
+		/^Resets (?:(\w{3}) (\d{1,2}), )?(\d{1,2})(?::(\d{2}))?(am|pm) \(Australia\/Brisbane\)(?:\s+·.*)?$/,
 	);
 	if (!reset) return "";
 	const [, month, day, hour, minute, meridiem] = reset;
@@ -29,6 +29,8 @@ export function parseClaudeUsage(screen: string): string[] | undefined {
 		.split("\n")
 		.map((line) => line.trim())
 		.filter(Boolean);
+	// Claude Code paints its persisted cache first while fetching live quota in the background.
+	if (rows.some((row) => /^Refreshing usage(?:\.\.\.|…)$/.test(row))) return undefined;
 	const lines = ["**📊 /usage-claude** — Claude Code"];
 	let hasSession = false;
 	let hasWeek = false;
@@ -47,7 +49,13 @@ export function parseClaudeUsage(screen: string): string[] | undefined {
 			`${label}: ${percent}% used${remainingFlag(100 - Number(percent))}${resetText(rows[i + 2])}`,
 		);
 	}
-	return hasSession && hasWeek ? lines : undefined;
+	if (!hasSession || !hasWeek) return undefined;
+	if (
+		rows.some((row) => /^(?:Showing last-known usage\b|Couldn't refresh usage data$)/.test(row))
+	) {
+		lines.push("_Cached snapshot — Claude Code could not refresh live usage._");
+	}
+	return lines;
 }
 
 /** Open only the official CLI's /usage panel in a disposable, private terminal. */
@@ -81,7 +89,7 @@ export async function loadClaudeUsage(): Promise<string[]> {
 			"-x",
 			"120",
 			"-y",
-			"44",
+			"60",
 			"-c",
 			home,
 			"--",
@@ -117,7 +125,13 @@ export async function loadClaudeUsage(): Promise<string[]> {
 			} else if (sentUsage) {
 				const result = parseClaudeUsage(screen);
 				if (result) return result;
-				if (/failed to load usage/i.test(screen)) break;
+				if (
+					/failed to load usage|couldn't load usage data|limiting requests to the usage page|usage page is rate limited/i.test(
+						screen,
+					)
+				) {
+					break;
+				}
 			}
 			await delay(250);
 		}
