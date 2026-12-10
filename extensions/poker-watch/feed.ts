@@ -20,6 +20,7 @@ while (true) {
         age: now - updatedAt,
         cards: l.heroCards,
         spot: {street: l.street, position: l.heroPos, board: l.board, bigBlindCents: l.bblind,
+          smallBlindCents: l.sblind,
           potCents: l.potCents, toCallCents: l.toCallCents, equityPct: l.heroEquityPct,
           hud: l.advice && {action: l.advice.action, needPct: l.advice.needPct},
           actionLine: l.actions.slice(-32).map(a => [a.street, a.pos, a.action, a.addedCents, a.toCents]),
@@ -43,8 +44,24 @@ export interface Turn {
 	age: number;
 	cards: [string, string];
 	spot: Record<string, unknown> & {
+		street?: string;
+		position?: string;
+		board?: string[];
+		bigBlindCents?: number;
+		smallBlindCents?: number;
+		potCents?: number;
 		toCallCents: number;
-		seats?: Array<{ position?: string; hero?: boolean; botLike?: boolean }>;
+		actionLine?: Array<
+			[street: string, position: string, action: string, added: number, total: number]
+		>;
+		// Only seats still in the hand are included.
+		seats?: Array<{
+			position?: string;
+			hero?: boolean;
+			botLike?: boolean;
+			remainingCents?: number | null;
+			streetBetCents?: number;
+		}>;
 	};
 }
 

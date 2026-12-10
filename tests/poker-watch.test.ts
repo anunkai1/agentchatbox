@@ -2,6 +2,11 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-c
 import { describe, expect, it, vi } from "vitest";
 import type { Frame, StartFeed, Turn } from "../extensions/poker-watch/feed.js";
 import { registerPokerWatch } from "../extensions/poker-watch/index.js";
+import {
+	buildPokerBenchPrompt,
+	formatPokerBenchAdvice,
+	POKERBENCH_SYSTEM,
+} from "../extensions/poker-watch/pokerbench.js";
 
 const turn: Turn = {
 	table: "3",
@@ -11,7 +16,40 @@ const turn: Turn = {
 	spot: { toCallCents: 100 },
 };
 
-function harness() {
+const turnSpot: Turn = {
+	...turn,
+	cards: ["Qs", "Ac"],
+	spot: {
+		street: "turn",
+		position: "BTN",
+		board: ["5c", "Td", "2h", "Ks"],
+		bigBlindCents: 40,
+		smallBlindCents: 20,
+		potCents: 662,
+		toCallCents: 160,
+		equityPct: 55,
+		seats: [
+			{ position: "BTN", hero: true, remainingCents: 500, streetBetCents: 80 },
+			{ position: "BB", remainingCents: 3430, botLike: true },
+			{ position: "SB", remainingCents: 4200 },
+		],
+		actionLine: [
+			["preflop", "BTN", "RAISE", 100, 100],
+			["preflop", "SB", "CALL", 80, 100],
+			["preflop", "BB", "CALL", 60, 100],
+			["flop", "SB", "BET", 47, 47],
+			["flop", "BB", "CALL", 47, 47],
+			["flop", "BTN", "CALL", 47, 47],
+			["turn", "SB", "CHECK", 0, 0],
+			["turn", "BB", "BET", 80, 80],
+			["turn", "BTN", "CALL", 80, 80],
+			["turn", "SB", "RAISE", 240, 240],
+			["turn", "BB", "CALL", 160, 240],
+		],
+	},
+};
+
+function harness(model = { id: "test-model", provider: "cloud" }) {
 	let handler!: (args: string, ctx: ExtensionCommandContext) => Promise<void>;
 	let shutdown!: () => void;
 	let readFrame!: (frame: Frame) => void;
@@ -23,18 +61,29 @@ function harness() {
 		endFeed = onEnd;
 		return close;
 	};
-	const replies: Array<{ signal: AbortSignal; send: (text: string) => void }> = [];
+	const replies: Array<{
+		context: unknown;
+		options: { signal: AbortSignal; maxTokens: number };
+		signal: AbortSignal;
+		send: (text: string) => void;
+	}> = [];
 	const ctx = {
-		model: { id: "test-model" },
+		model,
 		ui: { notify: vi.fn() },
 		modelRegistry: {
 			hasConfiguredAuth: () => true,
-			streamSimple(_model: unknown, _context: unknown, { signal }: { signal: AbortSignal }) {
+			streamSimple(
+				_model: unknown,
+				context: unknown,
+				options: { signal: AbortSignal; maxTokens: number },
+			) {
 				return {
 					result: () =>
 						new Promise((resolve) =>
 							replies.push({
-								signal,
+								context,
+								options,
+								signal: options.signal,
 								send: (text) => resolve({ stopReason: "stop", content: [{ type: "text", text }] }),
 							}),
 						),
@@ -68,7 +117,111 @@ function harness() {
 
 const suggestion = "FOLD\nToo weak to call the raise.";
 
+describe("PokerBench prompt and advice", () => {
+	it("serialises chronological streets, card words, raise-to totals and BB units without HUD stats", () => {
+		const prompt = buildPokerBenchPrompt(turnSpot);
+		expect(prompt).toContain("The effective stack is 85.75 chips.");
+		expect(prompt).toContain(
+			"your position is BTN, and your holding is [Queen of Spade and Ace of Club]",
+		);
+		expect(prompt).toContain(
+			"Before the flop, BTN raise 2.5 chips, SB call, and BB call. Assume that all other players not mentioned folded.",
+		);
+		expect(prompt).toContain(
+			"The flop comes Five Of Club, Ten Of Diamond, and Two Of Heart, then SB bet 1.18 chips, BB call, and BTN call.",
+		);
+		expect(prompt).toContain(
+			"The turn comes King Of Spade, then SB check, BB bet 2.0 chips, BTN call, SB raise 6.0 chips, and BB call.",
+		);
+		expect(prompt).toContain("the current pot size is 16.55 chips");
+		expect(prompt).not.toMatch(/equity|botLike|vpip|short stack|river/);
+		expect(prompt?.endsWith("Do not explain your answer.\nYour optimal action is:")).toBe(true);
+	});
+
+	it("calls out short opponents and does not invent folds for players yet to act", () => {
+		const prompt = buildPokerBenchPrompt({
+			...turnSpot,
+			spot: {
+				...turnSpot.spot,
+				street: "preflop",
+				board: [],
+				actionLine: [],
+				smallBlindCents: 16,
+				seats: [{ position: "BB", remainingCents: 400 }],
+			},
+		});
+		expect(prompt).toContain("The small blind is 0.4 chips");
+		expect(prompt).toContain("The effective stack is 10.0 chips. This is a short stack");
+		expect(prompt).toContain(
+			"Before the flop, there has been no action yet. BB is still in the hand.",
+		);
+		expect(prompt).not.toContain("The flop comes");
+	});
+
+	it("formats raise-to and bet totals without adding the hero's earlier bet", () => {
+		expect(formatPokerBenchAdvice('```json\n{"action":"raise","size":12.5}\n```', turnSpot)).toBe(
+			"**RAISE TO $5.00.** Q♠A♣",
+		);
+		const free = { ...turnSpot, spot: { ...turnSpot.spot, toCallCents: 0, seats: [] } };
+		expect(formatPokerBenchAdvice('{"action":"bet","size":2.75}', free)).toBe(
+			"**BET $1.10.** Q♠A♣",
+		);
+		expect(formatPokerBenchAdvice('{"action":"check"}', free)).toBe("**CHECK.** Q♠A♣");
+		expect(formatPokerBenchAdvice('{"action":"call"}', turnSpot)).toBe("**CALL.** Q♠A♣");
+		expect(formatPokerBenchAdvice('{"action":"call"}', free)).toBeUndefined();
+	});
+
+	it("takes the first object and appends additional model output as-is", () => {
+		const raw =
+			'Decision: {"action":"fold","detail":{"text":"Nothing } extra"}}\n{"action":"call"}';
+		expect(formatPokerBenchAdvice(raw, turnSpot)).toBe(`**FOLD.** Q♠A♣\n\n${raw}`);
+	});
+
+	it.each([
+		"not JSON",
+		'{junk} {"action":"fold"}',
+		'{"action":"all-in"}',
+		'{"action":"raise"}',
+		'{"action":"raise","size":"12.5"}',
+		'{"action":"raise","size":1e999}',
+		'{"action":"bet","size":-2}',
+		'{"action":"raise","size":5.9}',
+		'{"action":"bet","size":3}',
+		'{"action":"check"}',
+	])("rejects junk or impossible advice: %s", (text) => {
+		expect(formatPokerBenchAdvice(text, turnSpot)).toBeUndefined();
+	});
+});
+
 describe("poker watcher", () => {
+	it("uses the PokerBench builder and parser only for the exact local model", async () => {
+		const model = { id: "qwen4-35b-a3b-ud-q3", provider: "local" };
+		const local = harness(model);
+		const cloud = harness({ ...model, provider: "cloud" });
+		for (const h of [local, cloud]) {
+			await h.command("start");
+			h.frame(turnSpot);
+		}
+		expect(local.replies[0].context).toMatchObject({
+			systemPrompt: POKERBENCH_SYSTEM,
+			messages: [{ role: "user", content: buildPokerBenchPrompt(turnSpot) }],
+		});
+		expect(local.replies[0].options).toMatchObject({
+			maxTokens: 48,
+			temperature: 0,
+		});
+		expect(cloud.replies[0].context).toMatchObject({
+			systemPrompt: expect.stringContaining("two plain-text lines"),
+		});
+		expect(cloud.replies[0].options.maxTokens).toBe(160);
+		local.replies[0].send('{"action":"fold"}');
+		cloud.replies[0].send(suggestion);
+		await Promise.resolve();
+		expect(local.notes).toEqual(["**FOLD.** Q♠A♣"]);
+		expect(cloud.notes[0]).toContain("Too weak to call the raise.");
+		local.shutdown();
+		cloud.shutdown();
+	});
 	it("advises once per decision with the action first, including simultaneous tables", async () => {
 		const h = harness();
 		await h.command("start");

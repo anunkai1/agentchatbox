@@ -1,10 +1,16 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type Frame, type StartFeed, startSshFeed, type Turn } from "./feed.js";
+import {
+	buildPokerBenchPrompt,
+	displayCards,
+	formatPokerBenchAdvice,
+	POKERBENCH_SYSTEM,
+} from "./pokerbench.js";
 
-const PROMPT = `You are a concise No-Limit Hold'em coach reviewing the current private HUD snapshot. Give an advisory suggestion only. Amounts in the snapshot are in cents; when sizing, output the total in dollars. The action line columns are street, position, action, cents added, and total cents on that street. Use position, effective stacks, board and prior action; treat HUD equity and small samples as estimates, not ground truth. Seats with botLike: true show robotic response timing (a clue, not proof). Do not invent cards or table history.
+const COACH_PROMPT = `You are a concise No-Limit Hold'em coach reviewing the current private HUD snapshot. Give an advisory suggestion only. Amounts in the snapshot are in cents; when sizing, output the total in dollars. The action line columns are street, position, action, cents added, and total cents on that street. Use position, effective stacks, board and prior action; treat HUD equity and small samples as estimates, not ground truth. Seats with botLike: true show robotic response timing (a clue, not proof). Do not invent cards or table history.
 Return exactly two plain-text lines. Line 1: FOLD, CHECK, CALL, ALL-IN, BET $<amount>, or RAISE TO $<amount>. Line 2: one short reason, no heading, no card or hand recap. No tools.`;
 
-function formatAdvice(text: string, turn: Turn): string | undefined {
+function formatCoachAdvice(text: string, turn: Turn): string | undefined {
 	const [rawAction, reason, ...rest] = text
 		.trim()
 		.split(/\r?\n/)
@@ -15,8 +21,7 @@ function formatAdvice(text: string, turn: Turn): string | undefined {
 	if (!reason || reason.length > 220 || rest.length > 0) return;
 	if (action === "CHECK" && turn.spot.toCallCents > 0) return;
 	if (action === "CALL" && turn.spot.toCallCents === 0) return;
-	const suits: Record<string, string> = { s: "♠", h: "♥", c: "♣", d: "♦" };
-	const cards = turn.cards.map((card) => `${card[0]}${suits[card[1]] ?? ""}`).join("");
+	const cards = displayCards(turn.cards);
 	const bots = (turn.spot.seats ?? [])
 		.filter((seat) => !seat.hero && seat.botLike)
 		.map((seat) => (seat.position ? `${seat.position} Bot?` : "Bot?"));
@@ -63,6 +68,7 @@ export function registerPokerWatch(pi: ExtensionAPI, startFeed: StartFeed): void
 				return;
 			}
 
+			const pokerBench = model.provider === "local" && model.id === "qwen4-35b-a3b-ud-q3";
 			state = "connecting";
 			let closed = false;
 			let warned = false;
@@ -72,20 +78,25 @@ export function registerPokerWatch(pi: ExtensionAPI, startFeed: StartFeed): void
 			const requestAdvice = async (turn: Turn, controller: AbortController) => {
 				const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(6500)]);
 				try {
+					const prompt = pokerBench
+						? buildPokerBenchPrompt(turn)
+						: JSON.stringify({ cards: turn.cards, ...turn.spot });
+					if (!prompt) return;
 					const reply = await ctx.modelRegistry
 						.streamSimple(
 							model,
 							{
-								systemPrompt: PROMPT,
-								messages: [
-									{
-										role: "user",
-										content: JSON.stringify({ cards: turn.cards, ...turn.spot }),
-										timestamp: Date.now(),
-									},
-								],
+								systemPrompt: pokerBench ? POKERBENCH_SYSTEM : COACH_PROMPT,
+								messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
 							},
-							{ signal, maxTokens: 160, maxRetries: 0, cacheRetention: "none" },
+							{
+								signal,
+								maxTokens: pokerBench ? 48 : 160,
+								maxRetries: 0,
+								cacheRetention: "none",
+								// Omit reasoning: Pi's streamSimple sends thinking disabled.
+								...(pokerBench ? { temperature: 0 } : {}),
+							},
 						)
 						.result();
 					if (closed || signal.aborted || Date.now() - lastFrameAt > 2300) return;
@@ -94,7 +105,9 @@ export function registerPokerWatch(pi: ExtensionAPI, startFeed: StartFeed): void
 					const text = reply.content
 						.map((part) => (part.type === "text" ? part.text : ""))
 						.join("");
-					const content = formatAdvice(text, turn);
+					const content = pokerBench
+						? formatPokerBenchAdvice(text, turn)
+						: formatCoachAdvice(text, turn);
 					if (!content) return;
 					pi.sendMessage(
 						{ customType: "note", content, display: true, details: { source: "poker-watch" } },
