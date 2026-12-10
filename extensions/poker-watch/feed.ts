@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
+export const WATCH_LIMIT_HOURS = 2;
+
 // One SSH connection for the whole watch. GET only; the logger stays on Server4 loopback.
 // Age is calculated on Server4 (the same clock that timestamps the feed).
 const poll = `
@@ -89,7 +91,7 @@ export const startSshFeed: StartFeed = (onFrame, onEnd) => {
 			"-o",
 			"ServerAliveCountMax=2",
 			"server4",
-			"timeout 30m node --input-type=module",
+			`timeout ${WATCH_LIMIT_HOURS}h node --input-type=module`,
 		],
 		{ stdio: ["pipe", "pipe", "ignore"] },
 	);
@@ -115,7 +117,7 @@ export const startSshFeed: StartFeed = (onFrame, onEnd) => {
 	}
 	child.once("error", () => ended("could not start SSH"));
 	child.once("close", (code) =>
-		ended(code === 124 ? "30-minute limit reached" : "Server4 feed disconnected"),
+		ended(code === 124 ? `${WATCH_LIMIT_HOURS}-hour limit reached` : "Server4 feed disconnected"),
 	);
 	return () => {
 		if (stopped) return;

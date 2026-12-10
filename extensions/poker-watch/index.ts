@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { type Frame, type StartFeed, startSshFeed, type Turn } from "./feed.js";
+import { type Frame, type StartFeed, startSshFeed, type Turn, WATCH_LIMIT_HOURS } from "./feed.js";
 import {
 	buildPokerBenchPrompt,
 	displayCards,
@@ -160,7 +160,7 @@ export function registerPokerWatch(pi: ExtensionAPI, startFeed: StartFeed): void
 				pending.clear();
 			};
 			ctx.ui.notify(
-				`Poker watcher on for up to 30 minutes · ${model.id}. Stop with /pokerwatch stop.`,
+				`Poker watcher on for up to ${WATCH_LIMIT_HOURS} hours · ${model.id}. Stop with /pokerwatch stop.`,
 				"info",
 			);
 		},
