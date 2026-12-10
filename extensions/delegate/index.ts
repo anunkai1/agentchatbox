@@ -9,6 +9,7 @@ import { transportStoppedSince } from "../../src/shared/transport-state.js";
 import { parseDelegationMode } from "../claude-delegate/lib.js";
 import {
 	AcbSessions,
+	ago,
 	BRIEF_GUIDANCE,
 	buildBrief,
 	chatLink,
@@ -32,6 +33,8 @@ import {
 	readDelivered,
 	resolveModelToken,
 	resolveOneLiner,
+	STATUS_ICONS,
+	STATUS_LABELS,
 	STATUS_NOTE,
 	STATUSES,
 	startWorker,
@@ -104,9 +107,11 @@ export default function registerDelegate(
 	const onTerminate = () => {
 		shuttingDown = true;
 	};
-	pi.on("session_start", () => {
+	pi.on("session_start", (_event, ctx) => {
 		shuttingDown = false;
 		process.prependListener("SIGTERM", onTerminate);
+		const record = ctx ? self(ctx) : null;
+		if (record) ctx.ui.setStatus("delegation", record.status);
 	});
 	pi.on("session_shutdown", () => {
 		shuttingDown = true;
@@ -536,14 +541,88 @@ export default function registerDelegate(
 		});
 	});
 
+	async function closeWorker(
+		ctx: ExtensionContext,
+		targetStatus: "done" | "stopped",
+		explicitId?: string,
+	): Promise<void> {
+		let record: Delegation | null = null;
+		if (explicitId) {
+			record = readDelegation(explicitId);
+			if (!record) {
+				ctx.ui.notify(`No delegated worker found for "${explicitId}".`, "warning");
+				return;
+			}
+		} else {
+			record = self(ctx);
+			if (!record) {
+				const open = listDelegations(Infinity)
+					.filter((r) => r.status === "needs_input" || r.status === "working")
+					.sort(
+						(a, b) =>
+							Number(a.status !== "needs_input") - Number(b.status !== "needs_input") ||
+							b.updatedAt.localeCompare(a.updatedAt),
+					);
+				if (open.length === 0) {
+					ctx.ui.notify(`No open delegated workers to mark as ${targetStatus}.`, "info");
+					return;
+				}
+				const byLabel = new Map<string, Delegation>();
+				const options: string[] = [];
+				for (const item of open) {
+					const base = `${STATUS_ICONS[item.status]} ${item.title} · ${STATUS_LABELS[item.status]} · ${ago(item.updatedAt)}`;
+					let label = base;
+					if (byLabel.has(label)) label = `${base} (${item.id.slice(0, 8)})`;
+					if (byLabel.has(label)) label = `${base} (${item.id})`;
+					byLabel.set(label, item);
+					options.push(label);
+				}
+				const chosen = await ctx.ui.select(`Mark worker as ${targetStatus}`, options);
+				if (!chosen) return;
+				const picked = byLabel.get(chosen);
+				if (!picked) return;
+				record = readDelegation(picked.id);
+				if (!record) {
+					ctx.ui.notify(`Delegated worker "${picked.title}" no longer exists.`, "warning");
+					return;
+				}
+			}
+		}
+
+		const isCurrent = record.id === sessionId(ctx);
+		if (isCurrent && (!ctx.isIdle() || publishedThisRun)) {
+			ctx.ui.notify(
+				"This worker is still running. Wait for it to finish or press Stop first.",
+				"warning",
+			);
+			return;
+		}
+		if (record.status === targetStatus) {
+			if (isCurrent) ctx.ui.setStatus("delegation", record.status);
+			ctx.ui.notify(`Worker "${record.title}" is already ${targetStatus}.`, "info");
+			return;
+		}
+		record.status = targetStatus;
+		record.updatedAt = new Date().toISOString();
+		if (record.recovery) delete record.recovery.waitingForInput;
+		writeDelegation(record);
+		if (isCurrent) {
+			publish(ctx, record);
+		} else {
+			// Ping ACB's session-info listener so every open sidebar reloads the updated file.
+			ctx.ui.setStatus("delegation", self(ctx)?.status);
+		}
+		ctx.ui.notify(`Marked "${record.title}" as ${targetStatus}.`, "info");
+	}
+
 	const delegateCommand: Parameters<ExtensionAPI["registerCommand"]>[1] = {
 		description:
-			"/delegate (or /d) [model] <task> hands a task to a worker chat; /delegate status lists the last 10",
+			"/delegate (or /d) [model] <task> hands a task to a worker chat; /d status lists recent; /d done|stop [id] closes a worker",
 		handler: async (rawArgs, ctx) => {
 			const args = parseDelegateArgs(rawArgs);
 			switch (args.kind) {
 				case "usage":
-					ctx.ui.notify("Usage: /d [model] <task>, or /d status", "warning");
+					ctx.ui.notify("Usage: /d [model] <task>, /d status, or /d done|stop [id]", "warning");
 					return;
 				case "status":
 					pi.sendMessage({
@@ -551,6 +630,9 @@ export default function registerDelegate(
 						content: formatStatusList(listDelegations(10)),
 						display: true,
 					});
+					return;
+				case "close":
+					await closeWorker(ctx, args.status, args.id);
 					return;
 				case "report": {
 					// Sent by a worker through ACB. Deliver each report once, only

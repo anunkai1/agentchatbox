@@ -34,8 +34,8 @@ export interface ClientServices {
 		onMessage(message: Record<string, unknown>): void;
 		onDisconnect(): void;
 	}): RelayChatBinding;
-	/** Send a slash command / prompt with no local echo (voice-reply button). */
-	sendSlashCommand(text: string): void;
+	/** Send a slash command / prompt with no local echo (voice-reply / worker actions). */
+	sendSlashCommand(text: string): boolean;
 	/** Send the composer's contents exactly as pressing Enter would (voice-mode auto-send). */
 	submitComposer(): void;
 	/** Send a normal user prompt from an inline response action. */

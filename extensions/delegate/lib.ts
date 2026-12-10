@@ -265,6 +265,7 @@ export function workerTelegramNote(record: Delegation): string {
 
 export type DelegateArgs =
 	| { kind: "status" }
+	| { kind: "close"; status: "done" | "stopped"; id?: string }
 	| { kind: "report"; id: string }
 	| { kind: "start"; id: string }
 	| { kind: "recover"; id: string }
@@ -276,6 +277,14 @@ export function parseDelegateArgs(raw: string): DelegateArgs {
 	const args = raw.trim();
 	if (!args) return { kind: "usage" };
 	if (args === "status") return { kind: "status" };
+	const close = args.match(/^(done|stop|stopped)(?:\s+(\S+))?$/);
+	if (close) {
+		return {
+			kind: "close",
+			status: close[1] === "done" ? "done" : "stopped",
+			...(close[2] ? { id: close[2] } : {}),
+		};
+	}
 	const report = args.match(/^report\s+(\S+)$/);
 	if (report) return { kind: "report", id: report[1] };
 	const recover = args.match(/^recover\s+(\S+)$/);

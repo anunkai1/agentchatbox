@@ -1750,11 +1750,115 @@ export function toggleCapabilitiesPopover(): void {
 	mountModal(overlay, box, { label: "Loaded capabilities" });
 }
 
+/** Pending manual close action for the open worker chat (prevents double-submits). */
+let workerClosePending: {
+	sessionId: string;
+	action: "done" | "stopped";
+	timer: ReturnType<typeof setTimeout>;
+} | null = null;
+
+function clearWorkerClosePending(): void {
+	if (!workerClosePending) return;
+	clearTimeout(workerClosePending.timer);
+	workerClosePending = null;
+}
+
+function closeCurrentWorker(action: "done" | "stopped"): void {
+	const sessionId = state.sessionId;
+	if (!sessionId) return;
+	const sent = services.sendSlashCommand?.(`/delegate ${action}`) ?? false;
+	if (!sent) {
+		showToast("Not connected to server.", "warning");
+		return;
+	}
+	clearWorkerClosePending();
+	const timer = setTimeout(() => {
+		if (workerClosePending?.sessionId === sessionId) {
+			workerClosePending = null;
+			refreshWorkerStatusBar();
+		}
+	}, 5_000);
+	workerClosePending = { sessionId, action, timer };
+	refreshWorkerStatusBar();
+}
+
+function createWorkerStatusBar(): HTMLElement {
+	const bar = el("div", {
+		class: "worker-status-bar",
+		id: "worker-status-bar",
+		role: "region",
+		"aria-label": "Worker status",
+		hidden: true,
+	});
+	const label = el("span", { class: "worker-status-label" }, "❓ Worker needs your input");
+	const actions = el("div", { class: "worker-status-actions" });
+	const doneBtn = el(
+		"button",
+		{
+			type: "button",
+			class: "worker-status-btn",
+			"data-worker-action": "done",
+			onclick: () => closeCurrentWorker("done"),
+		},
+		"Mark done",
+	);
+	const stopBtn = el(
+		"button",
+		{
+			type: "button",
+			class: "worker-status-btn",
+			"data-worker-action": "stopped",
+			onclick: () => closeCurrentWorker("stopped"),
+		},
+		"Mark stopped",
+	);
+	actions.append(doneBtn, stopBtn);
+	bar.append(label, actions);
+	return bar;
+}
+
+function currentWorkerStatus(): string | undefined {
+	if (!state.sessionId) return undefined;
+	return (
+		state.extensionStatusLabels.delegation ??
+		lastSessions.find((s) => s.id === state.sessionId)?.delegation?.status
+	);
+}
+
+/** Show one-click close buttons above the composer when viewing a needs_input worker. */
+export function refreshWorkerStatusBar(): void {
+	const bar = document.getElementById("worker-status-bar");
+	const status = currentWorkerStatus();
+	const visible =
+		Boolean(state.sessionId) &&
+		status === "needs_input" &&
+		!state.isStreaming &&
+		!externalRunner()?.progress;
+	if (!visible || workerClosePending?.sessionId !== state.sessionId) {
+		clearWorkerClosePending();
+	}
+	if (!bar) return;
+	bar.hidden = !visible;
+	if (!visible) return;
+	const pending = workerClosePending;
+	const doneBtn = bar.querySelector<HTMLButtonElement>('[data-worker-action="done"]');
+	const stopBtn = bar.querySelector<HTMLButtonElement>('[data-worker-action="stopped"]');
+	if (doneBtn) {
+		doneBtn.disabled = Boolean(pending);
+		doneBtn.textContent = pending?.action === "done" ? "Saving…" : "Mark done";
+	}
+	if (stopBtn) {
+		stopBtn.disabled = Boolean(pending);
+		stopBtn.textContent = pending?.action === "stopped" ? "Saving…" : "Mark stopped";
+	}
+}
+
 /** Last markup written to each voice slot, so refreshStatus skips no-op rebuilds. */
 const voiceSlotHtml = new WeakMap<HTMLElement, string>();
 
 export function refreshStatus(): void {
 	refreshNotices();
+	refreshWorkerStatusBar();
 	const runner = externalRunner();
 	const usingClaudeCode = Boolean(runner?.active);
 	const modelLabel = activeChatModelLabel();
@@ -2905,6 +3009,7 @@ export function renderShell(): void {
 	});
 	composerWrap.append(notices);
 	mountNotices(notices);
+	composerWrap.append(createWorkerStatusBar());
 	// A textarea cannot paint an inline image. Keep each attached image as a
 	// removable thumbnail just above the composer; its transport reference is
 	// kept out of the visible draft.
@@ -3541,6 +3646,7 @@ export function renderSidebarSessions(sessions: SessionSummary[]): void {
 	if (!wrap) return;
 	// Cache the full list so the search box can restore it when cleared.
 	lastSessions = sessions;
+	refreshWorkerStatusBar();
 	// If the user is mid-search, don't clobber the search results.
 	if (state.searchActive) return;
 	// Don't tear down the DOM under an active pointer drag; flush on release.

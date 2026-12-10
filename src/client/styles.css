@@ -2234,6 +2234,54 @@ body.sidebar-resizing iframe {
 	border-color: currentColor;
 }
 
+/* One-click close bar above the composer for delegated workers waiting on input. */
+.worker-status-bar {
+	max-width: var(--chat-max);
+	margin: 0 auto 8px;
+	padding: 8px 12px;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 8px 12px;
+	border: 1px solid var(--c-warn);
+	border-left-width: 3px;
+	border-radius: var(--radius-sm);
+	background: var(--surface);
+	font-size: 12.5px;
+	line-height: 1.4;
+}
+.worker-status-bar[hidden] {
+	display: none;
+}
+.worker-status-label {
+	color: var(--c-warn);
+	font-weight: 600;
+}
+.worker-status-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.worker-status-btn {
+	min-height: 32px;
+	padding: 4px 10px;
+	border: 1px solid var(--border-strong);
+	border-radius: var(--radius-sm);
+	background: var(--surface-hover);
+	color: var(--text);
+	font: inherit;
+	font-weight: 500;
+	cursor: pointer;
+}
+.worker-status-btn:hover:not(:disabled) {
+	border-color: var(--text-muted);
+}
+.worker-status-btn:disabled {
+	opacity: 0.6;
+	cursor: wait;
+}
+
 /* Slash-command autocomplete. It is anchored to the composer so it stays
    attached to the input on desktop and mobile, without taking over the
    conversation like a modal would. */

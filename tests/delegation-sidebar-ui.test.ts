@@ -32,16 +32,36 @@ beforeAll(async () => {
 		stdin: {
 			resolveDir: root,
 			contents: `
-			import { renderSidebarSessions, registerShellHandlers } from './src/client/render.ts';
+			import { renderSidebarSessions, renderShell, refreshStatus, registerShellHandlers } from './src/client/render.ts';
+			import { setServices } from './src/client/services.ts';
 			import { state } from './src/client/state.ts';
 			state.projects = [
 				{ id: 'global', name: 'Global', cwd: '/repo/parent', icon: '' },
 				{ id: 'backend', name: 'Backend', cwd: '/workspace/backend', icon: '' }
 			];
 			registerShellHandlers({handleSlash: (cmd) => { window.lastCommand = cmd; }});
+			window.slashCommands = [];
+			setServices({
+				sendSlashCommand: (cmd) => {
+					window.slashCommands.push(cmd);
+					return true;
+				},
+			});
 			window.render = (sessions, active = null) => {
 				state.sessionId = active;
 				renderSidebarSessions(sessions);
+			};
+			window.mountShell = (sessions, active = null, delegationStatus = null) => {
+				state.sessionId = active;
+				state.extensionStatusLabels = delegationStatus ? { delegation: delegationStatus } : {};
+				renderShell();
+				renderSidebarSessions(sessions);
+				refreshStatus();
+			};
+			window.setDelegationStatus = (status) => {
+				if (status) state.extensionStatusLabels.delegation = status;
+				else delete state.extensionStatusLabels.delegation;
+				refreshStatus();
 			};
 		`,
 		},
@@ -245,4 +265,41 @@ describe("delegation sidebar browser", { timeout: 30_000 }, () => {
 			await page.close();
 		}
 	});
+
+	it("shows Mark done / Mark stopped bar for a needs_input worker and hides it once closed", async () => {
+		const page = await open(390);
+		try {
+			await page.evaluate(
+				({ sessions }) => (window as any).mountShell(sessions, "child", "needs_input"),
+				{ sessions: [parent, child] },
+			);
+			const bar = page.locator("#worker-status-bar");
+			await expect.poll(() => bar.isVisible()).toBe(true);
+			await bar.getByRole("button", { name: "Mark done" }).click();
+			expect(await page.evaluate(() => (window as any).slashCommands)).toEqual(["/delegate done"]);
+			expect(await bar.getByRole("button", { name: "Saving…" }).isDisabled()).toBe(true);
+
+			// Once the extension publishes the new status, the bar disappears.
+			await page.evaluate(() => (window as any).setDelegationStatus("done"));
+			await expect.poll(() => bar.isVisible()).toBe(false);
+
+			// Re-entering needs_input restores enabled buttons and supports Mark stopped.
+			await page.evaluate(() => (window as any).setDelegationStatus("needs_input"));
+			await expect.poll(() => bar.isVisible()).toBe(true);
+			await bar.getByRole("button", { name: "Mark stopped" }).click();
+			expect(await page.evaluate(() => (window as any).slashCommands)).toEqual([
+				"/delegate done",
+				"/delegate stopped",
+			]);
+
+			// Regular non-worker chat never shows the bar.
+			await page.evaluate(({ sessions }) => (window as any).mountShell(sessions, "parent", null), {
+				sessions: [parent, child],
+			});
+			await expect.poll(() => bar.isVisible()).toBe(false);
+		} finally {
+			await page.close();
+		}
+	});
 });
+

@@ -84,7 +84,7 @@ function harness(defaultModel?: { provider: string; modelId: string; thinkingLev
 			find: (p: string, id: string) => MODELS.find((m) => m.provider === p && m.id === id),
 			getAvailable: () => MODELS,
 		},
-		ui: { notify: vi.fn(), setStatus: vi.fn() },
+		ui: { notify: vi.fn(), setStatus: vi.fn(), select: vi.fn() },
 		isIdle: () => true,
 	});
 	return { pi, acb, telegram, tools, events, commands, ctx };
@@ -1180,3 +1180,135 @@ describe("worker recovery lifecycle", () => {
 		expect(readDelegation("worker-1")?.recovery?.waitingForInput).toBe(true);
 	});
 });
+
+describe("manual worker close (/d done and /d stop)", () => {
+	it("parses done/stop/stopped with optional id while leaving multi-word tasks as tasks", () => {
+		expect(parseDelegateArgs("done")).toEqual({ kind: "close", status: "done" });
+		expect(parseDelegateArgs("stop")).toEqual({ kind: "close", status: "stopped" });
+		expect(parseDelegateArgs("stopped")).toEqual({ kind: "close", status: "stopped" });
+		expect(parseDelegateArgs("done worker-1")).toEqual({
+			kind: "close",
+			status: "done",
+			id: "worker-1",
+		});
+		expect(parseDelegateArgs("stop worker-2")).toEqual({
+			kind: "close",
+			status: "stopped",
+			id: "worker-2",
+		});
+		expect(parseDelegateArgs("stop the water heater")).toMatchObject({
+			kind: "task",
+			task: "stop the water heater",
+		});
+		expect(parseDelegateArgs("done with tests, deploy now")).toMatchObject({
+			kind: "task",
+			task: "done with tests, deploy now",
+		});
+	});
+
+	it("publishes recorded status on session_start for workers only", async () => {
+		saveWorker("worker-1", { status: "needs_input" });
+		const h = harness();
+		const workerCtx = h.ctx("worker-1");
+		await h.events.get("session_start")!({}, workerCtx);
+		expect(workerCtx.ui.setStatus).toHaveBeenCalledWith("delegation", "needs_input");
+
+		const plainCtx = h.ctx("parent-1");
+		await h.events.get("session_start")!({}, plainCtx);
+		expect(plainCtx.ui.setStatus).not.toHaveBeenCalled();
+	});
+
+	it("quietly closes the current worker with /d done or /d stop without waking AI or parent", async () => {
+		saveWorker("worker-1", {
+			status: "needs_input",
+			recovery: {
+				version: 1,
+				origin: "http://127.0.0.1:3500",
+				bootId: "boot-1",
+				startedAt: 1,
+				waitingForInput: true,
+			},
+		});
+		const h = harness();
+		const ctx = h.ctx("worker-1");
+		await h.commands.get("d")!("done", ctx);
+		const updated = readDelegation("worker-1")!;
+		expect(updated.status).toBe("done");
+		expect(updated.recovery?.waitingForInput).toBeUndefined();
+		expect(h.pi.appendEntry).toHaveBeenCalledWith("delegation", { status: "done" });
+		expect(ctx.ui.setStatus).toHaveBeenCalledWith("delegation", "done");
+		expect(h.pi.sendUserMessage).not.toHaveBeenCalled();
+		expect(h.acb.prompt).not.toHaveBeenCalled();
+		expect(h.telegram).not.toHaveBeenCalled();
+
+		await h.commands.get("delegate")!("stop", ctx);
+		expect(readDelegation("worker-1")?.status).toBe("stopped");
+		expect(ctx.ui.setStatus).toHaveBeenCalledWith("delegation", "stopped");
+	});
+
+	it("refuses to manually close the current worker while it is still running", async () => {
+		saveWorker("worker-1", { status: "working" });
+		const h = harness();
+		const ctx = { ...h.ctx("worker-1"), isIdle: () => false };
+		await h.commands.get("d")!("done", ctx);
+		expect(readDelegation("worker-1")?.status).toBe("working");
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("still running"), "warning");
+	});
+
+	it("closes another worker by id from a non-worker chat and refreshes the sidebar", async () => {
+		saveWorker("worker-1", { status: "needs_input", title: "Audit infra" });
+		const h = harness();
+		const parentCtx = h.ctx("parent-1");
+		await h.commands.get("d")!("stop worker-1", parentCtx);
+		expect(readDelegation("worker-1")?.status).toBe("stopped");
+		expect(parentCtx.ui.setStatus).toHaveBeenCalledWith("delegation", undefined);
+		expect(h.pi.appendEntry).not.toHaveBeenCalled();
+		expect(h.acb.prompt).not.toHaveBeenCalled();
+		expect(h.telegram).not.toHaveBeenCalled();
+
+		await h.commands.get("d")!("done missing-id", parentCtx);
+		expect(parentCtx.ui.notify).toHaveBeenCalledWith(
+			expect.stringContaining("No delegated worker found"),
+			"warning",
+		);
+	});
+
+	it("opens a picker of open workers when /d done is run outside a worker without an id", async () => {
+		saveWorker("w-done", { status: "done", title: "Already finished" });
+		saveWorker("w-wait", {
+			status: "needs_input",
+			title: "Clinic audit",
+			updatedAt: "2026-12-02T05:00:00.000Z",
+		});
+		saveWorker("w-work", {
+			status: "working",
+			title: "Old running",
+			updatedAt: "2026-12-03T05:00:00.000Z",
+		});
+		const h = harness();
+		const parentCtx = h.ctx("parent-1");
+		parentCtx.ui.select.mockImplementationOnce(async (_title: string, options: string[]) => {
+			expect(options).toHaveLength(2);
+			expect(options[0]).toContain("Clinic audit");
+			expect(options[1]).toContain("Old running");
+			return options[0];
+		});
+		await h.commands.get("d")!("done", parentCtx);
+		expect(readDelegation("w-wait")?.status).toBe("done");
+		expect(readDelegation("w-work")?.status).toBe("working");
+		expect(parentCtx.ui.setStatus).toHaveBeenCalledWith("delegation", undefined);
+	});
+
+	it("notifies when no open workers exist for the picker", async () => {
+		saveWorker("w-done", { status: "done" });
+		const h = harness();
+		const parentCtx = h.ctx("parent-1");
+		await h.commands.get("d")!("stop", parentCtx);
+		expect(parentCtx.ui.select).not.toHaveBeenCalled();
+		expect(parentCtx.ui.notify).toHaveBeenCalledWith(
+			expect.stringContaining("No open delegated workers"),
+			"info",
+		);
+	});
+});
+

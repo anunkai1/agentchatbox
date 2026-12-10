@@ -3,7 +3,10 @@
 Pi owns the delegation workflow; ACB only transports ordinary worker chats and
 reports. `/delegate [model] <task>` and `/d` request delegation. `/d status` lists
 the last ten delegations across chats, newest-created first, with their recorded
-status, full folder path, last update and parent/worker links.
+status, full folder path, last update and parent/worker links. `/d done [id]` and
+`/d stop [id]` quietly mark a worker `done` or `stopped` without starting an AI
+turn or sending Telegram/parent notes (omitting `id` closes the current worker
+chat, or opens a picker of open workers from any other chat).
 
 ## Dispatching and retaining context
 

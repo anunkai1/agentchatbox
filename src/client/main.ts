@@ -2092,6 +2092,14 @@ async function boot(): Promise<void> {
 		saveSidebarCache();
 		renderSessionsIntoPicker(sessions);
 		renderSidebarSessions(sessions);
+		const current = state.sessionId ? sessions.find((s) => s.id === state.sessionId) : undefined;
+		if (
+			current?.delegation?.status &&
+			state.extensionStatusLabels.delegation !== current.delegation.status
+		) {
+			state.extensionStatusLabels.delegation = current.delegation.status;
+			refreshStatus();
+		}
 	});
 	chatClient.onProjectsUpdated((projects) => {
 		state.projects = projects;
@@ -2348,9 +2356,7 @@ async function boot(): Promise<void> {
 				},
 			};
 		},
-		sendSlashCommand: (text) => {
-			sendPromptHook(text);
-		},
+		sendSlashCommand: (text) => sendPromptHook(text),
 		submitComposer: handleSend,
 		sendPrompt: (text) => sendAsUser(text),
 		copyText,
