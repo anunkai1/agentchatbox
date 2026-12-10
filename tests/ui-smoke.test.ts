@@ -3527,6 +3527,112 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 		}
 	});
 
+	it("shows one live Server4 Qwen entry and keeps build switching in Settings", async () => {
+		const { page } = await openPage("/");
+		try {
+			const qwen = {
+				id: "qwen4-35b-a3b-ud-q3",
+				provider: "local",
+				name: "Qwen4",
+				reasoning: false,
+			};
+			await page.route("**/api/models", (route) =>
+				route.fulfill({ json: { models: [MODELS[0], qwen] } }),
+			);
+			let chip = "Qwen4 35B · Poker";
+			let summary = "Poker selected · Ready";
+			const selections: object[] = [];
+			const menuReplies: string[] = [];
+			const prompts: string[] = [];
+			await page.routeWebSocket(/\/api\/chat$/, (ws) => {
+				const send = (frame: object) => ws.send(JSON.stringify(frame));
+				ws.onMessage((raw) => {
+					const message = JSON.parse(String(raw));
+					if (message.type === "init") {
+						send({
+							type: "ready",
+							sessionId: "local-ai-fixture",
+							modelId: MODELS[0].id,
+							provider: MODELS[0].provider,
+							thinkingLevel: "off",
+						});
+					} else if (message.type === "getCapabilities") {
+						send({ type: "capabilities", commands: [{ name: "localai", source: "extension" }] });
+					} else if (message.type === "setModel") {
+						selections.push({ modelId: message.modelId, provider: message.provider });
+						send({
+							type: "event",
+							event: { type: "modelState", provider: message.provider, modelId: message.modelId },
+						});
+					} else if (message.type === "prompt") {
+						prompts.push(message.text);
+						if (message.text === "/localai report") {
+							for (const [statusKey, statusText] of [
+								["local-ai", summary],
+								["local-ai-model", chip],
+							]) {
+								send({
+									type: "event",
+									event: {
+										type: "extension_ui_request",
+										method: "setStatus",
+										statusKey,
+										statusText,
+									},
+								});
+							}
+						} else if (message.text === "/localai menu") {
+							send({
+								type: "event",
+								event: {
+									type: "extension_ui_request",
+									id: "gpu-menu",
+									method: "select",
+									title: `Server4 GPU (shared) — ${summary}`,
+									options: ["Switch to Stock", "Switch to Poker", "Stop local AI"],
+								},
+							});
+						}
+					} else if (message.type === "extensionUiResponse") {
+						menuReplies.push(message.value);
+					}
+				});
+			});
+			await page.reload();
+			const header = page.locator("#model-picker");
+			await expect.poll(() => header.innerText()).toBe(MODELS[0].name);
+			await header.click();
+			const picker = page.getByRole("dialog", { name: "Choose model" });
+			await picker.getByRole("button", { name: "local models", exact: true }).click();
+			const row = picker.locator('.model-row[data-model-provider="local"]');
+			expect(await row.count()).toBe(1);
+			await expect.poll(() => row.innerText()).toContain(chip);
+			await row.locator(".model-row-info").click();
+			await expect.poll(() => selections).toEqual([{ modelId: qwen.id, provider: qwen.provider }]);
+			await expect.poll(() => page.locator("[data-status-model]").innerText()).toBe(chip);
+			expect(prompts.every((command) => command === "/localai report")).toBe(true);
+
+			await header.click();
+			chip = "Qwen4 35B · Stock (stopped)";
+			summary = "Stock selected · GPU stopped";
+			// Simulate coming back after a CLI switch, without re-opening the picker.
+			await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+			await expect.poll(() => row.innerText()).toContain(chip);
+			await picker.getByRole("button", { name: "Close", exact: true }).last().click();
+			await expect.poll(() => page.locator("[data-status-model]").innerText()).toBe(chip);
+
+			await page.getByRole("button", { name: "Open settings", exact: true }).click();
+			const settings = page.getByRole("dialog", { name: "Settings" });
+			await settings.getByRole("button", { name: `Server4 GPU ${summary}` }).click();
+			const controls = page.getByRole("dialog", { name: `Server4 GPU (shared) — ${summary}` });
+			await controls.getByRole("option", { name: "Switch to Poker", exact: true }).click({ timeout: 4_000 });
+			await expect.poll(() => menuReplies).toEqual(["Switch to Poker"]);
+			expect(selections).toHaveLength(1);
+		} finally {
+			await page.close();
+		}
+	});
+
 	it("uses one picker for Claude Code and Pi, and one Thinking setting", async () => {
 		const { page } = await openPage("/");
 		try {

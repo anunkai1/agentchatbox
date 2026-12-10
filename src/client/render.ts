@@ -1872,12 +1872,9 @@ export function refreshStatus(): void {
 	const coreEl = $<HTMLSpanElement>("#status-core");
 	if (coreEl) {
 		// Core slot — clickable chips: ♥ pinned model · think level · visual context meter (click to compact).
-		const modelTitle = usingClaudeCode
-			? `Choose model — current: ${modelLabel}`
-			: `Pinned (♥) models — click to switch quickly (current id: ${state.currentModelId ?? "…"})`;
-		const chooseLabel = usingClaudeCode ? "Choose model" : "Choose pinned model";
+		const chooseLabel = `${usingClaudeCode ? "Choose model" : "Choose pinned model"} — current: ${modelLabel}`;
 		const core = [
-			`<button type="button" class="status-core-btn status-model-chip" data-status-model="${usingClaudeCode ? "all" : "pinned"}" title="${esc(modelTitle)}" aria-label="${chooseLabel}">${esc(modelLabel)}</button>`,
+			`<button type="button" class="status-core-btn status-model-chip" data-status-model="${usingClaudeCode ? "all" : "pinned"}" title="${esc(chooseLabel)}" aria-label="${esc(chooseLabel)}">${esc(modelLabel)}</button>`,
 			// Thinking is selectable for Claude Code too (its effort); only the
 			// context meter is Pi-specific.
 			`<button type="button" class="status-core-btn status-think-chip" data-status-think title="Thinking level (/think)" aria-label="Choose thinking level">think: ${esc(runner?.active ? (runner.effort ?? "—") : state.currentThinking)}</button>`,

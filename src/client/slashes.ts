@@ -34,7 +34,10 @@ import {
 	defaultModelForNewChats,
 	externalRunner,
 	GLOBAL_PROJECT_ID,
+	hasLocalAiExtension,
 	isActivePiModel,
+	isServer4Qwen,
+	localAiModelLabel,
 	type ModelOption,
 	refreshCurrentModelLabel,
 	state,
@@ -735,6 +738,40 @@ function pickerDefault(): { id: string; provider: string } | null {
 	return defaultModelForNewChats();
 }
 
+function localAiSummary(): string {
+	return (
+		state.extensionStatusLabels["local-ai-activity"] ??
+		state.extensionStatusLabels["local-ai"] ??
+		"Checking…"
+	);
+}
+
+export function refreshLocalAiDisplay(): void {
+	for (const node of document.querySelectorAll<HTMLElement>("[data-local-ai-model]")) {
+		node.textContent = localAiModelLabel();
+	}
+	const summary = document.querySelector("[data-local-ai-summary]");
+	if (summary) summary.textContent = localAiSummary();
+}
+
+export function refreshVisibleLocalAi(): void {
+	if (document.hidden || state.connectionStatus !== "open" || !hasLocalAiExtension()) return;
+	if (
+		(!externalRunner()?.active && isServer4Qwen(state.currentProvider, state.currentModelId)) ||
+		document.querySelector("[data-local-ai-model], [data-local-ai-summary]")
+	) {
+		services.sendSlashCommand?.("/localai report");
+	}
+}
+
+function modelNameNode(tag: "div" | "span", className: string, model: ModelOption): HTMLElement {
+	const local = hasLocalAiExtension() && isServer4Qwen(model.provider, model.id);
+	const node = el(tag, { class: className });
+	if (local) node.append(el("span", { "data-local-ai-model": "" }, localAiModelLabel()));
+	else node.textContent = model.name ?? model.id;
+	return node;
+}
+
 export function openModelPicker(): void {
 	const runner = externalRunnerPickerOptions();
 	if (state.availableModels.length === 0 && runner.models.length === 0) {
@@ -803,9 +840,7 @@ export function openModelPicker(): void {
 			{ class: `model-group-title${isPinnedGroup ? " model-group-title-pinned" : ""}` },
 			`${isPinnedGroup ? "♥ Pinned" : provider} · ${models.length}`,
 		);
-		const activeTag = active
-			? el("span", { class: "model-group-active" }, active.name ?? active.id)
-			: null;
+		const activeTag = active ? modelNameNode("span", "model-group-active", active) : null;
 
 		const header = el("div", {
 			class: "model-group-header",
@@ -842,7 +877,7 @@ export function openModelPicker(): void {
 			row.addEventListener("click", (event) => {
 				if (event.target === row) choose();
 			});
-			const main = el("span", { class: "model-name" }, m.name ?? m.id);
+			const main = modelNameNode("span", "model-name", m);
 			if (m.reasoning) {
 				main.append(
 					el("span", { class: "model-badge", title: "Supports extended thinking" }, "thinking"),
@@ -947,7 +982,11 @@ export function openModelPicker(): void {
 			for (let i = 0; i < g.all.length; i++) {
 				const m = g.all[i];
 				const row = g.raw[i];
-				const name = (m.name ?? m.id).toLowerCase();
+				const name = (
+					row.querySelector("[data-local-ai-model]")?.textContent ??
+					m.name ??
+					m.id
+				).toLowerCase();
 				const id = m.id.toLowerCase();
 				const match =
 					!q || name.includes(q) || id.includes(q) || m.provider.toLowerCase().includes(q);
@@ -968,6 +1007,8 @@ export function openModelPicker(): void {
 	filterInput.addEventListener("input", applyFilter);
 	// Autofocus so you can just start typing.
 	setTimeout(() => filterInput.focus(), 0);
+
+	refreshVisibleLocalAi();
 
 	// Footer hint: explains the star affordance + names the current
 	// default so the user can see at a glance what new tabs will load.
@@ -1035,7 +1076,7 @@ export function openPinnedModelPicker(): void {
 		row.dataset.modelId = m.id;
 		row.dataset.modelProvider = m.provider;
 		const info = el("div", { class: "model-row-info" });
-		const main = el("div", { class: "model-name" }, m.name ?? m.id);
+		const main = modelNameNode("div", "model-name", m);
 		if (m.reasoning) {
 			main.append(
 				el("span", { class: "model-badge", title: "Supports extended thinking" }, "thinking"),
@@ -1086,6 +1127,7 @@ export function openPinnedModelPicker(): void {
 		}),
 	);
 	box.append(actions);
+	refreshVisibleLocalAi();
 }
 
 /**
@@ -1916,21 +1958,16 @@ export function openOverflowMenu(): void {
 
 	// Local AI lifecycle is extension-owned. This row is only a transport
 	// shortcut when a /localai extension is loaded.
-	const hasLocalAi = (state.capabilities ?? []).some(
-		(command) => command.name === "localai" && command.source !== "skill",
-	);
-	if (hasLocalAi) {
-		box.append(
-			section(
-				"Local AI",
-				actionRow(
-					"Local AI",
-					state.extensionStatusLabels["local-ai"] ?? "Checking…",
-					closeThen(() => services.sendSlashCommand?.("/localai menu")),
-					"Start, stop, or select the local AI model",
-				),
-			),
+	if (hasLocalAiExtension()) {
+		const row = actionRow(
+			"Server4 GPU",
+			localAiSummary(),
+			closeThen(() => services.sendSlashCommand?.("/localai menu")),
+			"Switch or stop the Qwen build shared across all local chats",
 		);
+		row.querySelector(".overflow-value")?.setAttribute("data-local-ai-summary", "");
+		box.append(section("Local AI", row));
+		refreshVisibleLocalAi();
 	}
 
 	const voiceModeRow = actionRow(

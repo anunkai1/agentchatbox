@@ -432,9 +432,26 @@ export function externalRunner(): ExternalRunnerState | null {
 	return parseExternalRunnerState(state.extensionStatusLabels[EXTERNAL_RUNNER_STATE_KEY]);
 }
 
+export function hasLocalAiExtension(): boolean {
+	return (state.capabilities ?? []).some(
+		(command) => command.name === "localai" && command.source !== "skill",
+	);
+}
+
+export function isServer4Qwen(provider: string | null, id: string | null): boolean {
+	return provider === "local" && id === "qwen4-35b-a3b-ud-q3";
+}
+
+export function localAiModelLabel(): string {
+	return state.extensionStatusLabels["local-ai-model"] ?? "Qwen4 35B · Checking…";
+}
+
 export function activeChatModelLabel(): string {
 	const runner = externalRunner();
-	return runner?.activeLabel ? `${runner.runner} · ${runner.activeLabel}` : state.currentModelLabel;
+	if (runner?.activeLabel) return `${runner.runner} · ${runner.activeLabel}`;
+	return hasLocalAiExtension() && isServer4Qwen(state.currentProvider, state.currentModelId)
+		? localAiModelLabel()
+		: state.currentModelLabel;
 }
 
 export function isActivePiModel(m: ModelOption): boolean {

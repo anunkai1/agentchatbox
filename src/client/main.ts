@@ -108,6 +108,8 @@ import {
 	openPinnedModelPicker,
 	openThemePicker,
 	openThinkPicker,
+	refreshLocalAiDisplay,
+	refreshVisibleLocalAi,
 	renderSessionsIntoPicker,
 	resetChatState,
 	selectModel,
@@ -1410,6 +1412,13 @@ function onEvent(event: Record<string, unknown>): void {
 					delete state.extensionStatusLabels[e.statusKey];
 				}
 				refreshStatus();
+				if (
+					e.statusKey === "local-ai" ||
+					e.statusKey === "local-ai-model" ||
+					e.statusKey === "local-ai-activity"
+				) {
+					refreshLocalAiDisplay();
+				}
 				if (e.statusKey === EXTERNAL_RUNNER_STATE_KEY) {
 					syncStopButton();
 					if (applyRunnerDefault && !sessionSwitch) {
@@ -1447,6 +1456,10 @@ function onEvent(event: Record<string, unknown>): void {
 			// if that click was rejected by pi). This is the only path
 			// the client has to learn the truth without a page refresh;
 			// `ready` only fires on attach/reattach.
+			const modelChanged =
+				state.pendingModelSet !== null ||
+				(e.provider !== undefined && e.provider !== state.currentProvider) ||
+				(e.modelId !== undefined && e.modelId !== state.currentModelId);
 			if (typeof e.provider === "string") state.currentProvider = e.provider;
 			if (typeof e.modelId === "string") state.currentModelId = e.modelId;
 			refreshCurrentModelLabel();
@@ -1461,6 +1474,7 @@ function onEvent(event: Record<string, unknown>): void {
 			// Clear the pending marker — the server has answered.
 			state.pendingModelSet = null;
 			refreshStatus();
+			if (modelChanged) refreshVisibleLocalAi();
 			// Different models have different context windows — re-fetch the
 			// context usage so the percent (and the meter) reflects the NEW
 			// model's limit rather than the old one's. Without this, switching
@@ -2120,10 +2134,12 @@ async function boot(): Promise<void> {
 		if (commands.some((command) => command.name === "fast" && command.source !== "skill")) {
 			services.sendSlashCommand?.("/fast report");
 		}
-		if (commands.some((command) => command.name === "localai" && command.source !== "skill")) {
-			services.sendSlashCommand?.("/localai report");
-		}
+		refreshVisibleLocalAi();
 	});
+	// The build can also be switched over SSH. Check only while a visible
+	// chat, picker or Settings sheet is showing it; never keep Server4 awake.
+	document.addEventListener("visibilitychange", refreshVisibleLocalAi);
+	window.setInterval(refreshVisibleLocalAi, 30_000);
 	// Context-window fill from pi's get_session_stats RPC. Updates the
 	// thin meter above the status bar. Fired after each run (agent_end),
 	// on resume (ready), and after a model switch (modelState — the
