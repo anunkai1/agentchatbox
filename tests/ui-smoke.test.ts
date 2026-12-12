@@ -3506,7 +3506,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 		await page.close();
 	});
 
-	it("exposes model selection and pin/default actions as separate keyboard buttons", async () => {
+	it("exposes model selection, pin, default and hide as separate keyboard buttons", async () => {
 		const { page } = await openPage("/");
 		try {
 			await expect.poll(() => page.locator("#model-picker").innerText()).toContain("Model");
@@ -3515,13 +3515,102 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await page.getByRole("searchbox", { name: "Filter models" }).fill(model.id);
 			const row = page.locator(`.model-row[data-model-id="${model.id}"]`).last();
 			expect(await row.getAttribute("role")).toBeNull();
-			expect(await row.locator(":scope > button").count()).toBe(3);
+			expect(await row.locator(":scope > button").count()).toBe(4);
 			const choose = row.locator("button.model-row-info");
 			expect(await choose.locator("button").count()).toBe(0);
 			await choose.focus();
 			await page.keyboard.press("Enter");
 			await expect.poll(() => page.locator(".model-picker-box").count()).toBe(0);
 			await expect.poll(() => page.locator("#model-picker").innerText()).toContain(model.name);
+		} finally {
+			await page.close();
+		}
+	});
+
+	it("hides a model across pickers without switching chats, and restores its pin", async () => {
+		const { page } = await openPage("/");
+		try {
+			const [model, other] = MODELS;
+			const alias = { ...model, provider: "local", name: "Same ID, different provider" };
+			await page.route("**/api/models", (route) =>
+				route.fulfill({ json: { models: [model, other, alias] } }),
+			);
+			await page.evaluate((pins) => {
+				localStorage.setItem("acb-pinned-models-v1", JSON.stringify(pins));
+			}, [model, other]);
+			await page.reload();
+			const header = page.locator("#model-picker");
+			await expect.poll(() => header.innerText()).toBe(model.name);
+			await header.click();
+			const picker = page.getByRole("dialog", { name: "Choose model" });
+			const filter = picker.getByRole("searchbox", { name: "Filter models" });
+			await filter.fill(model.id);
+			const option = picker.locator(`.model-row[data-model-id="${model.id}"][data-model-provider="zai"]`);
+			const hide = picker.getByRole("button", { name: `Hide ${model.name} from picker (zai)`, exact: true });
+			await hide.first().press("Enter");
+			const undo = picker.getByRole("button", { name: "Undo", exact: true });
+			expect(await undo.evaluate((node) => node === document.activeElement)).toBe(true);
+			expect(await option.first().isVisible()).toBe(false);
+			expect(await picker.getByRole("button", { name: /Same ID, different provider/ }).first().isVisible()).toBe(true);
+			await undo.press("Enter");
+			expect(await option.first().isVisible()).toBe(true);
+			await hide.first().press("Enter");
+			await picker.getByRole("button", { name: "Close", exact: true }).click();
+			expect(await header.innerText()).toBe(model.name);
+
+			await page.locator("#status-bar [data-status-model]").click();
+			const pinned = page.getByRole("dialog", { name: "Pinned models" });
+			expect(await pinned.locator(".model-row").count()).toBe(1);
+			expect(await pinned.locator(".model-name").innerText()).toContain(other.name);
+			await page.keyboard.press("Escape");
+			await page.keyboard.press("Control+k");
+			const switcher = page.locator("#quick-switcher-modal");
+			await switcher.locator(".quick-switcher-input").fill(model.id);
+			const results = switcher.locator(".quick-switcher-item");
+			expect(await results.count()).toBe(1);
+			expect(await results.first().innerText()).toContain(alias.name);
+
+			await page.reload();
+			await expect.poll(() => header.innerText()).toBe(model.name);
+			await header.click();
+			await picker.getByText("Hidden models (1)", { exact: true }).click();
+			await picker.getByRole("button", { name: `Restore ${model.name} (zai)`, exact: true }).click();
+			await filter.fill(model.id);
+			expect(await option.first().isVisible()).toBe(true);
+			expect(await option.first().locator(".model-pin-btn").innerText()).toBe("♥");
+		} finally {
+			await page.close();
+		}
+	});
+
+	it("can restore hidden models even if every model is unavailable or hidden", async () => {
+		const { page } = await openPage("/");
+		try {
+			const [model] = MODELS;
+			let models: typeof MODELS = [];
+			await page.route("**/api/models", (route) => route.fulfill({ json: { models } }));
+			await page.evaluate((entries) => {
+				localStorage.setItem("acb-hidden-models-v1", JSON.stringify(entries));
+			}, [model, { id: "retired", provider: "other", name: "Retired model" }]);
+			await page.reload();
+			const header = page.locator("#model-picker");
+			const picker = page.getByRole("dialog", { name: "Choose model" });
+			await header.click();
+			await picker.getByText("Hidden models (2)", { exact: true }).click();
+			expect(await picker.getByText(/· Unavailable/).count()).toBe(2);
+			await picker.getByRole("button", { name: "Restore Retired model (other)", exact: true }).click();
+			expect(await picker.getByText("Hidden models (1)", { exact: true }).count()).toBe(1);
+
+			models = [model];
+			await page.reload();
+			await expect.poll(() => header.innerText()).toBe(model.name);
+			await header.click();
+			await picker.getByText("All available models are hidden.", { exact: false }).waitFor();
+			await picker.getByText("Hidden models (1)", { exact: true }).click();
+			expect(await picker.getByText(/· Unavailable/).count()).toBe(0);
+			await picker.getByRole("button", { name: "Restore all", exact: true }).click();
+			expect(await picker.getByText("Hidden models (0)", { exact: true }).count()).toBe(1);
+			expect(await picker.locator(".model-row").first().isVisible()).toBe(true);
 		} finally {
 			await page.close();
 		}
@@ -3857,6 +3946,13 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await header.click();
 			const picker = page.getByRole("dialog", { name: "Choose model" });
 			const opusRow = picker.locator('.model-row[data-model-id="opus"]').first();
+			expect(await opusRow.locator(".model-default-btn").innerText()).toBe("★");
+			await opusRow.locator(".model-hide-btn").click();
+			expect(await picker.getByRole("status").innerText()).toContain("Still used as a default for new chats.");
+			expect(await opusRow.isVisible()).toBe(false);
+			expect(await header.innerText()).toBe("Claude Code · Opus 5.5 · high");
+			expect(requests.at(-1)).toBe("hello claude");
+			await picker.getByRole("button", { name: "Undo", exact: true }).click();
 			expect(await opusRow.locator(".model-default-btn").innerText()).toBe("★");
 			await picker.locator('.model-row[data-model-id="sonnet"] .model-default-btn').first().click();
 			await expect.poll(() => requests.at(-1)).toBe("/cc default sonnet");

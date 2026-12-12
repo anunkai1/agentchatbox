@@ -5,6 +5,7 @@
 
 import type { SessionSummary } from "../shared/protocol.js";
 import { el, mountModal } from "./dom.js";
+import { visibleModels } from "./model-visibility.js";
 import { isActivePiModel, state } from "./state.js";
 
 export interface QuickSwitcherCommand {
@@ -138,9 +139,9 @@ export function openQuickSwitcher(ctx: QuickSwitcherContext, initialQuery = ""):
 		},
 		{
 			section: "Actions",
-			label: "All models",
-			meta: "Browse every configured provider & model",
-			searchText: "all models picker switch model",
+			label: "Browse models",
+			meta: "Choose a model or restore hidden models",
+			searchText: "browse all models picker switch hide restore model",
 			run: ctx.onOpenAllModels,
 		},
 	];
@@ -159,7 +160,7 @@ export function openQuickSwitcher(ctx: QuickSwitcherContext, initialQuery = ""):
 		};
 	});
 
-	const modelItems: QuickItem[] = state.availableModels.map((m) => {
+	const modelItems: QuickItem[] = visibleModels(state.availableModels).map((m) => {
 		const label = m.name ?? m.id;
 		return {
 			section: "Models",

@@ -16,6 +16,8 @@ import { THINKING_LEVELS } from "../shared/thinking.js";
 import { openChatFind } from "./chat-find.js";
 import { copyText } from "./clipboard.js";
 import { $, el, escapeHtml, mountModal } from "./dom.js";
+import { EYE_OFF_ICON } from "./icons.js";
+import { modelKey, readHiddenModels, saveHiddenModels, visibleModels } from "./model-visibility.js";
 import { effectiveEnterToSend, savePlaybackSpeed, saveSessionPrefs } from "./prefs.js";
 import {
 	appendError,
@@ -774,10 +776,11 @@ function modelNameNode(tag: "div" | "span", className: string, model: ModelOptio
 
 export function openModelPicker(): void {
 	const runner = externalRunnerPickerOptions();
-	if (state.availableModels.length === 0 && runner.models.length === 0) {
-		appendError("No models available (server has no provider keys configured).");
-		return;
-	}
+	const catalogue = new Map(
+		[...runner.models, ...state.availableModels].map((m) => [modelKey(m), m]),
+	);
+	let hidden = readHiddenModels();
+	let lastHidden: string | undefined;
 	// Pinned models are shortcuts at the top, not replacements for their
 	// entries in the complete, alphabetically sorted provider lists.
 	const groups = new Map<string, (ModelOption & { note?: string })[]>();
@@ -811,17 +814,35 @@ export function openModelPicker(): void {
 		"aria-label": "Filter models",
 		autocomplete: "off",
 	}) as HTMLInputElement;
-	box.append(filterInput);
+	const status = el("span", { role: "status", "aria-atomic": "true" });
+	const undo = el(
+		"button",
+		{ class: "model-visibility-btn", type: "button", hidden: true },
+		"Undo",
+	);
+	const hiddenSummary = el("summary");
+	const hiddenList = el("div");
+	const hiddenPanel = el("details", { class: "model-hidden-panel" }, hiddenSummary, hiddenList);
+	box.append(
+		filterInput,
+		el("div", { class: "model-visibility-notice" }, status, undo),
+		hiddenPanel,
+	);
 
 	// Build one <div class="model-group"> per provider: a clickable
 	// header (toggles the rows below it) followed by a rows container.
 	// We keep references so the filter handler can show/hide rows and
 	// expand/collapse groups.
 	type GroupRefs = {
+		group: HTMLElement;
 		header: HTMLElement;
+		title: HTMLElement;
+		label: string;
+		activeTag: HTMLElement | null;
 		rows: HTMLElement;
 		all: ModelOption[];
 		raw: HTMLElement[];
+		expanded?: boolean;
 	};
 	const groupRefs: GroupRefs[] = [];
 
@@ -834,12 +855,10 @@ export function openModelPicker(): void {
 	for (const [provider, models] of groups) {
 		const isPinnedGroup = provider === "__pinned__";
 		const active = models.find(isActive);
-
-		const headerLabel = el(
-			"span",
-			{ class: `model-group-title${isPinnedGroup ? " model-group-title-pinned" : ""}` },
-			`${isPinnedGroup ? "♥ Pinned" : provider} · ${models.length}`,
-		);
+		const label = isPinnedGroup ? "♥ Pinned" : provider;
+		const headerLabel = el("span", {
+			class: `model-group-title${isPinnedGroup ? " model-group-title-pinned" : ""}`,
+		});
 		const activeTag = active ? modelNameNode("span", "model-group-active", active) : null;
 
 		const header = el("div", {
@@ -947,63 +966,188 @@ export function openModelPicker(): void {
 				ev.stopPropagation();
 				togglePinnedModel(box, m);
 			});
-			row.append(heart);
+			const hide = el("button", {
+				class: "model-hide-btn",
+				type: "button",
+				title: "Hide from picker",
+				"aria-label": `Hide ${m.name ?? m.id} from picker (${m.provider})`,
+				html: EYE_OFF_ICON,
+			});
+			hide.addEventListener("click", () => hideModel(m));
+			row.append(heart, hide);
 		}
 
 		const group = el("div", { class: "model-group" });
 		group.append(header, rows);
 		box.append(group);
 
-		const refs: GroupRefs = { header, rows, all: models, raw };
+		const refs: GroupRefs = {
+			group,
+			header,
+			title: headerLabel,
+			label,
+			activeTag,
+			rows,
+			all: models,
+			raw,
+		};
 		groupRefs.push(refs);
-
-		// Default state: collapsed, EXCEPT the group holding the
-		// currently selected model so you can see what's active.
-		setExpanded(refs, Boolean(active));
-
 		makeKeyboardClickable(header, () => {
-			// When a filter is active, the filter handler drives
-			// expansion, so header clicks are a no-op to avoid
-			// fighting it.
 			if (filterInput.value.trim()) return;
-			const expanded = !header.classList.contains("collapsed");
-			setExpanded(refs, !expanded);
+			refs.expanded = header.classList.contains("collapsed");
+			setExpanded(refs, refs.expanded);
 		});
 	}
 
-	// Filter handler: hide rows that don't match, hide groups with no
-	// survivors, and force-expand groups that do survive. Clearing the
-	// filter restores each group to its default collapsed/expanded
-	// state (active group expanded).
+	const empty = el("p", { class: "modal-hint" });
+	box.append(empty);
 	const applyFilter = () => {
 		const q = filterInput.value.trim().toLowerCase();
+		let anyOffered = false;
+		let anyMatch = false;
 		for (const g of groupRefs) {
-			let visible = 0;
+			let offered = 0;
+			let matches = 0;
 			for (let i = 0; i < g.all.length; i++) {
 				const m = g.all[i];
 				const row = g.raw[i];
+				const shown = !hidden.has(modelKey(m));
+				if (shown) offered++;
+				if (g.activeTag && isActive(m)) g.activeTag.hidden = !shown;
 				const name = (
 					row.querySelector("[data-local-ai-model]")?.textContent ??
 					m.name ??
 					m.id
 				).toLowerCase();
-				const id = m.id.toLowerCase();
 				const match =
-					!q || name.includes(q) || id.includes(q) || m.provider.toLowerCase().includes(q);
+					shown &&
+					(!q ||
+						name.includes(q) ||
+						m.id.toLowerCase().includes(q) ||
+						m.provider.toLowerCase().includes(q));
 				row.classList.toggle("hidden", !match);
-				if (match) visible++;
+				if (match) matches++;
 			}
-			const groupEl = g.header.parentElement as HTMLElement | null;
-			if (groupEl) groupEl.classList.toggle("hidden", q !== "" && visible === 0);
-			if (q) {
-				// While filtering, expand any group with survivors so
-				// matches are visible without an extra click.
-				setExpanded(g, visible > 0);
-			} else {
-				setExpanded(g, g.all.some(isActive));
-			}
+			g.title.textContent = `${g.label} · ${offered}`;
+			g.group.classList.toggle("hidden", matches === 0);
+			setExpanded(g, q ? matches > 0 : (g.expanded ?? Boolean(g.activeTag && !g.activeTag.hidden)));
+			anyOffered ||= offered > 0;
+			anyMatch ||= matches > 0;
 		}
+		empty.hidden = anyMatch;
+		empty.textContent = !catalogue.size
+			? "No models are available right now."
+			: !anyOffered
+				? "All available models are hidden. Restore them under Hidden models."
+				: "No models match your search.";
 	};
+
+	function refreshHiddenList(): void {
+		hiddenSummary.textContent = `Hidden models (${hidden.size})`;
+		hiddenList.replaceChildren(
+			el(
+				"p",
+				{ class: "modal-hint" },
+				hidden.size
+					? "Hidden in this browser only. Restoring an unavailable model won’t make it available."
+					: "Nothing hidden. Use the crossed-out eye next to a model to hide it in this browser.",
+			),
+		);
+		if (!hidden.size) return;
+		const list = el("ul", { class: "model-hidden-list", role: "list" });
+		for (const [key, entry] of hidden) {
+			const model = catalogue.get(key);
+			const name = model?.name ?? entry.name ?? entry.id;
+			const restore = el(
+				"button",
+				{
+					class: "model-visibility-btn",
+					type: "button",
+					"aria-label": `Restore ${name} (${entry.provider})`,
+				},
+				"Restore",
+			);
+			restore.addEventListener("click", () => {
+				const index = [...list.querySelectorAll("button")].indexOf(restore);
+				if (restoreModels(key)) {
+					const buttons = hiddenList.querySelectorAll<HTMLButtonElement>("li button");
+					(buttons[Math.min(index, buttons.length - 1)] ?? hiddenSummary).focus();
+				}
+			});
+			list.append(
+				el(
+					"li",
+					{ class: "model-hidden-row" },
+					el(
+						"div",
+						{},
+						el("div", { class: "model-name" }, name),
+						el(
+							"div",
+							{ class: "model-provider" },
+							`${entry.provider} · ${entry.id}${model ? "" : " · Unavailable"}`,
+						),
+					),
+					restore,
+				),
+			);
+		}
+		hiddenList.append(
+			list,
+			el("button", {
+				class: "model-visibility-btn",
+				type: "button",
+				text: "Restore all",
+				onclick: () => {
+					if (restoreModels()) hiddenSummary.focus();
+				},
+			}),
+		);
+	}
+
+	function saveVisibility(next: typeof hidden, message: string, undoKey?: string): boolean {
+		if (!saveHiddenModels(next)) {
+			status.textContent = "Could not save model visibility in this browser.";
+			return false;
+		}
+		hidden = next;
+		lastHidden = undoKey;
+		undo.hidden = !undoKey;
+		status.textContent = message;
+		refreshHiddenList();
+		applyFilter();
+		return true;
+	}
+
+	function hideModel(m: ModelOption): void {
+		const next = readHiddenModels();
+		const { provider, id, name } = m;
+		const key = modelKey(m);
+		next.set(key, { provider, id, name });
+		const d = pickerDefault();
+		const isDefault =
+			(d && modelKey(d) === key) ||
+			state.projects.some((p) => p.defaultProvider === provider && p.defaultModelId === id);
+		const message = `${name ?? id} hidden from picker.${isDefault ? " Still used as a default for new chats." : ""}`;
+		if (saveVisibility(next, message, key)) undo.focus();
+	}
+
+	function restoreModels(key?: string): boolean {
+		const next = readHiddenModels();
+		const model = key ? (next.get(key) ?? hidden.get(key)) : undefined;
+		if (key) next.delete(key);
+		else next.clear();
+		const message = model
+			? `${model.name ?? model.id} is no longer hidden.`
+			: "No models are hidden now.";
+		return saveVisibility(next, message);
+	}
+
+	undo.addEventListener("click", () => {
+		if (lastHidden && restoreModels(lastHidden)) filterInput.focus();
+	});
+	refreshHiddenList();
+	applyFilter();
 	filterInput.addEventListener("input", applyFilter);
 	// Autofocus so you can just start typing.
 	setTimeout(() => filterInput.focus(), 0);
@@ -1049,14 +1193,14 @@ export function selectModel(m: ModelOption): boolean {
 /**
  * Quick picker for pinned models (opened from the status-bar model button).
  * Falls back to the full model picker when no models are pinned yet, and
- * offers an "All models…" action to jump to the full picker.
+ * offers a "Browse models…" action to jump to the full picker.
  */
 export function openPinnedModelPicker(): void {
 	if (externalRunner()?.active || state.availableModels.length === 0) {
 		openModelPicker();
 		return;
 	}
-	const pinned = [...runnerModelOptions(), ...state.availableModels]
+	const pinned = visibleModels([...runnerModelOptions(), ...state.availableModels])
 		.filter(isPinnedModel)
 		.sort((a, b) => (a.name ?? a.id).localeCompare(b.name ?? b.id));
 	if (pinned.length === 0) {
@@ -1067,7 +1211,7 @@ export function openPinnedModelPicker(): void {
 	box.append(
 		el("p", {
 			class: "modal-hint",
-			text: "Quick-pick models you hearted (♥) in All models.",
+			text: "Quick-pick models you hearted (♥) in the model picker.",
 		}),
 	);
 	const currentDefault = pickerDefault();
@@ -1113,7 +1257,7 @@ export function openPinnedModelPicker(): void {
 		el("button", {
 			class: "btn",
 			type: "button",
-			text: "All models…",
+			text: "Browse models…",
 			onclick: () => {
 				overlay.remove();
 				openModelPicker();

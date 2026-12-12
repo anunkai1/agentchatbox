@@ -3284,6 +3284,54 @@ body.modal-open {
 	cursor: pointer;
 }
 
+.model-visibility-notice {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 13px;
+	color: var(--text-secondary);
+}
+.model-hidden-panel {
+	margin: 4px 0 10px;
+	padding: 4px 8px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+}
+.model-hidden-panel summary {
+	padding: 4px;
+	font-size: 13px;
+	cursor: pointer;
+}
+.model-hidden-list {
+	list-style: none;
+	margin: 0 0 6px;
+	padding: 0;
+}
+.model-hidden-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 6px 0;
+	border-top: 1px solid var(--border);
+	overflow-wrap: anywhere;
+}
+.model-visibility-btn {
+	flex: none;
+	min-height: 28px;
+	padding: 3px 8px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--surface-hover);
+	color: var(--text);
+	font: inherit;
+	font-size: 12px;
+	cursor: pointer;
+}
+.model-visibility-btn:hover {
+	background: var(--surface-active);
+}
+
 /* Collapsible provider group inside the model picker. */
 .model-group {
 	margin-bottom: 2px;
@@ -3359,9 +3407,7 @@ body.modal-open {
 	text-transform: lowercase;
 }
 
-/* Model picker row layout: [info column .... star button]. The star
-   sets / clears the Global default model for new tabs (see
-   slashes.ts openModelPicker). */
+/* Model picker row layout: model info followed by default, pin and hide controls. */
 .model-row {
 	display: flex;
 	align-items: center;
@@ -3384,7 +3430,8 @@ button.model-row-info .model-provider {
 	display: block;
 }
 .model-default-btn,
-.model-pin-btn {
+.model-pin-btn,
+.model-hide-btn {
 	flex: 0 0 auto;
 	align-self: center;
 	background: transparent;
@@ -3401,7 +3448,8 @@ button.model-row-info .model-provider {
 		border-color 0.12s;
 }
 .model-default-btn:hover,
-.model-pin-btn:hover {
+.model-pin-btn:hover,
+.model-hide-btn:hover {
 	color: var(--text);
 	background: var(--surface-active);
 }
@@ -3421,6 +3469,16 @@ button.model-row-info .model-provider {
 }
 .model-pin-btn.is-pinned {
 	color: #ff7080;
+}
+.model-hide-btn {
+	min-width: 28px;
+	min-height: 28px;
+	padding: 4px;
+	vertical-align: middle;
+}
+.model-hide-btn .icon {
+	display: block;
+	margin: auto;
 }
 /* The "default" pill on the model name — gold to match the star and
    stay distinct from the green "thinking" badge. */

@@ -119,6 +119,9 @@ const STAR_PATH =
 export const STAR_ICON = svg(STAR_PATH);
 export const STAR_FILLED_ICON = svg(STAR_PATH, true);
 export const PENCIL_ICON = svg('<path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"/>');
+export const EYE_OFF_ICON = svg(
+	'<path d="M10.7 5.1A11 11 0 0 1 12 5c6.4 0 10 7 10 7a16 16 0 0 1-2.1 2.8M6.7 6.7A17 17 0 0 0 2 12s3.6 7 10 7a10 10 0 0 0 5.3-1.7M10 10a3 3 0 0 0 4 4M3 3l18 18"/>',
+);
 export const TRASH_ICON = svg(
 	'<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6"/>',
 );
