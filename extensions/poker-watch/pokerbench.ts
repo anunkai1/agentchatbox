@@ -32,6 +32,12 @@ function isAmount(amount: unknown): amount is number {
 	return typeof amount === "number" && Number.isFinite(amount) && amount >= 0;
 }
 
+export function displayBigBlinds(cents: number, bigBlindCents?: number): string | undefined {
+	if (!Number.isSafeInteger(cents) || cents <= 0 || !bigBlindCents || !isAmount(bigBlindCents))
+		return;
+	return `${Number((cents / bigBlindCents).toFixed(2))} BB`;
+}
+
 export function buildPokerBenchPrompt({ cards, spot }: Turn): string | undefined {
 	const { bigBlindCents, smallBlindCents, potCents, street, position } = spot;
 	if (!bigBlindCents || !isAmount(bigBlindCents) || !isAmount(potCents) || !position || !street)
@@ -152,13 +158,14 @@ export function formatPokerBenchAdvice(text: string, { cards, spot }: Turn): str
 		case "bet":
 		case "raise": {
 			const bb = spot.bigBlindCents;
-			if (!bb || !isAmount(bb) || !size || !isAmount(size)) return;
+			if (!bb || !size || !isAmount(size)) return;
 			const totalCents = Math.round(size * bb);
 			const heroBet = spot.seats?.find((seat) => seat.hero)?.streetBetCents ?? 0;
 			// toCall is the extra amount owed; the model sizes to a street total.
 			const callTo = spot.toCallCents + heroBet;
-			if (!Number.isSafeInteger(totalCents) || totalCents <= 0 || totalCents < callTo) return;
-			formatted = `${action === "bet" ? "BET" : "RAISE TO"} $${(totalCents / 100).toFixed(2)}`;
+			const total = displayBigBlinds(totalCents, bb);
+			if (!total || totalCents < callTo) return;
+			formatted = `${action === "bet" ? "BET" : "RAISE TO"} ${total}`;
 			bareKeys = 2;
 			break;
 		}

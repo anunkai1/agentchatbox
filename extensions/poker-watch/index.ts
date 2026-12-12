@@ -2,13 +2,14 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type Frame, type StartFeed, startSshFeed, type Turn, WATCH_LIMIT_HOURS } from "./feed.js";
 import {
 	buildPokerBenchPrompt,
+	displayBigBlinds,
 	displayCards,
 	formatPokerBenchAdvice,
 	POKERBENCH_SYSTEM,
 } from "./pokerbench.js";
 
 const COACH_PROMPT = `You are a concise No-Limit Hold'em coach reviewing the current private HUD snapshot. Give an advisory suggestion only. Amounts in the snapshot are in cents; when sizing, output the total in dollars. The action line columns are street, position, action, cents added, and total cents on that street. Use position, effective stacks, board and prior action; treat HUD equity and small samples as estimates, not ground truth. Seats with botLike: true show robotic response timing (a clue, not proof). Do not invent cards or table history.
-Return exactly two plain-text lines. Line 1: FOLD, CHECK, CALL, ALL-IN, BET $<amount>, or RAISE TO $<amount>. Line 2: one short reason, no heading, no card or hand recap. No tools.`;
+Return exactly two plain-text lines. Line 1: FOLD, CHECK, CALL, ALL-IN, BET $<amount>, or RAISE TO $<amount>. Line 2: one short reason, no heading, no card or hand recap. Use big blinds (BB) for any amounts on this line. No tools.`;
 
 function formatCoachAdvice(text: string, turn: Turn): string | undefined {
 	const [rawAction, reason, ...rest] = text
@@ -16,17 +17,23 @@ function formatCoachAdvice(text: string, turn: Turn): string | undefined {
 		.split(/\r?\n/)
 		.map((line) => line.trim());
 	const action = rawAction?.toUpperCase();
-	if (!action || !/^(FOLD|CHECK|CALL|ALL-IN|(?:BET|RAISE TO) \$\d+(?:\.\d{1,2})?)$/.test(action))
-		return;
+	const sized = action?.match(/^(BET|RAISE TO) \$(\d+(?:\.\d{1,2})?)$/);
+	if (!action || (!sized && !/^(FOLD|CHECK|CALL|ALL-IN)$/.test(action))) return;
 	if (!reason || reason.length > 220 || rest.length > 0) return;
 	if (action === "CHECK" && turn.spot.toCallCents > 0) return;
 	if (action === "CALL" && turn.spot.toCallCents === 0) return;
+	let formatted = action;
+	if (sized) {
+		const size = displayBigBlinds(Math.round(Number(sized[2]) * 100), turn.spot.bigBlindCents);
+		if (!size) return;
+		formatted = `${sized[1]} ${size}`;
+	}
 	const cards = displayCards(turn.cards);
 	const bots = (turn.spot.seats ?? [])
 		.filter((seat) => !seat.hero && seat.botLike)
 		.map((seat) => (seat.position ? `${seat.position} Bot?` : "Bot?"));
 	const botTag = bots.length ? ` [${bots.join(", ")}]` : "";
-	return `**${action}.** ${cards}${botTag} — ${reason}`;
+	return `**${formatted}.** ${cards}${botTag} — ${reason}`;
 }
 
 export default function pokerWatch(pi: ExtensionAPI): void {

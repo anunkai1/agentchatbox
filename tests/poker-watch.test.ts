@@ -160,11 +160,11 @@ describe("PokerBench prompt and advice", () => {
 
 	it("formats raise-to and bet totals without adding the hero's earlier bet", () => {
 		expect(formatPokerBenchAdvice('```json\n{"action":"raise","size":12.5}\n```', turnSpot)).toBe(
-			"**RAISE TO $5.00.** Q♠A♣",
+			"**RAISE TO 12.5 BB.** Q♠A♣",
 		);
 		const free = { ...turnSpot, spot: { ...turnSpot.spot, toCallCents: 0, seats: [] } };
 		expect(formatPokerBenchAdvice('{"action":"bet","size":2.75}', free)).toBe(
-			"**BET $1.10.** Q♠A♣",
+			"**BET 2.75 BB.** Q♠A♣",
 		);
 		expect(formatPokerBenchAdvice('{"action":"check"}', free)).toBe("**CHECK.** Q♠A♣");
 		expect(formatPokerBenchAdvice('{"action":"call"}', turnSpot)).toBe("**CALL.** Q♠A♣");
@@ -226,19 +226,29 @@ describe("poker watcher", () => {
 		const h = harness();
 		await h.command("start");
 		await h.command("start");
-		const other = { ...turn, table: "4" };
-		h.frame(turn, other);
-		h.frame(turn, other);
+		const nl50 = { ...turn, spot: { ...turn.spot, bigBlindCents: 50 } };
+		const nl100 = { ...turn, table: "4", spot: { ...turn.spot, bigBlindCents: 100 } };
+		h.frame(nl50, nl100);
+		h.frame(nl50, nl100);
 		expect(h.replies).toHaveLength(2);
-		h.replies[0].send(suggestion);
-		h.replies[1].send("RAISE TO $3.50\nYou have position.");
+		for (const reply of h.replies) reply.send("RAISE TO $3.50\nYou have position.");
 		await Promise.resolve();
 		expect(h.notes).toEqual([
-			"**FOLD.** Q♠3♣ — Too weak to call the raise.",
-			"**RAISE TO $3.50.** Q♠3♣ — You have position.",
+			"**RAISE TO 7 BB.** Q♠3♣ — You have position.",
+			"**RAISE TO 3.5 BB.** Q♠3♣ — You have position.",
 		]);
-		h.frame(turn, { ...other, id: "125:preflop:4:200" });
+		h.frame(nl50, { ...nl100, id: "125:preflop:4:200" });
 		expect(h.replies).toHaveLength(3);
+		h.shutdown();
+	});
+
+	it("skips sized advice when the table's blind is missing", async () => {
+		const h = harness();
+		await h.command("start");
+		h.frame(turn);
+		h.replies[0].send("RAISE TO $3.50\nYou have position.");
+		await Promise.resolve();
+		expect(h.notes).toEqual([]);
 		h.shutdown();
 	});
 
