@@ -6,10 +6,17 @@ import {
 	displayCards,
 	formatPokerBenchAdvice,
 	POKERBENCH_SYSTEM,
+	parsePokerBenchAdvice,
 } from "./pokerbench.js";
 
 const COACH_PROMPT = `You are a concise No-Limit Hold'em coach reviewing the current private HUD snapshot. Give an advisory suggestion only. Amounts in the snapshot are in cents; when sizing, output the total in dollars. The action line columns are street, position, action, cents added, and total cents on that street. Use position, effective stacks, board and prior action; treat HUD equity and small samples as estimates, not ground truth. Seats with botLike: true show robotic response timing (a clue, not proof). Do not invent cards or table history.
 Return exactly two plain-text lines. Line 1: FOLD, CHECK, CALL, ALL-IN, BET $<amount>, or RAISE TO $<amount>. Line 2: one short reason, no heading, no card or hand recap. Use big blinds (BB) for any amounts on this line. No tools.`;
+
+const HYBRID_PROMPT = `${COACH_PROMPT}\nThe qwenRecommendation field is a local poker model's suggested action, with any size stated as a total in BB. Weigh it against the snapshot; agree or override it based on the hand. Give your own single final action and the main reason for it. Do not repeat the other recommendation.`;
+const POKER_PROVIDER = "local";
+const POKER_MODEL = "qwen4-35b-a3b-ud-q3";
+const ADVICE_BUDGET_MS = 6500;
+const WATCH_COMMANDS = ["start", "start hybrid", "stop", "status"];
 
 function formatCoachAdvice(text: string, turn: Turn): string | undefined {
 	const [rawAction, reason, ...rest] = text
@@ -43,23 +50,33 @@ export default function pokerWatch(pi: ExtensionAPI): void {
 export function registerPokerWatch(pi: ExtensionAPI, startFeed: StartFeed): void {
 	let stop: (() => void) | undefined;
 	let state: Frame["state"] | "connecting" = "connecting";
+	let route = "";
 	pi.on("session_shutdown", () => stop?.());
 
 	pi.registerCommand("pokerwatch", {
-		description: "Watch the read-only Ignition HUD and post live advice: start | stop | status",
+		description: "Live poker advice: start | start hybrid (Qwen then cloud) | stop | status",
+		getArgumentCompletions: (prefix) =>
+			WATCH_COMMANDS.filter((command) => command.startsWith(prefix)).map((command) => ({
+				value: command,
+				label: command,
+			})),
 		async handler(args, ctx) {
-			const action = args.trim().toLowerCase();
+			const action = args.trim().toLowerCase().replace(/\s+/g, " ");
 			if (action === "stop") {
 				stop?.();
 				ctx.ui.notify("Poker watcher stopped.", "info");
 				return;
 			}
 			if (action === "status") {
-				ctx.ui.notify(stop ? `Poker watcher on · ${state}` : "Poker watcher off.", "info");
+				ctx.ui.notify(
+					stop ? `Poker watcher on · ${state} · ${route}` : "Poker watcher off.",
+					"info",
+				);
 				return;
 			}
-			if (action !== "start") {
-				ctx.ui.notify("Use /pokerwatch start, /pokerwatch stop, or /pokerwatch status.", "info");
+			const hybrid = action === "start hybrid";
+			if (action !== "start" && !hybrid) {
+				ctx.ui.notify("Use /pokerwatch start, start hybrid, stop, or status.", "info");
 				return;
 			}
 			if (stop) {
@@ -75,61 +92,115 @@ export function registerPokerWatch(pi: ExtensionAPI, startFeed: StartFeed): void
 				return;
 			}
 
-			const pokerBench = model.provider === "local" && model.id === "qwen4-35b-a3b-ud-q3";
+			if (hybrid && model.provider === POKER_PROVIDER) {
+				ctx.ui.notify("Select a cloud model before starting /pokerwatch start hybrid.", "warning");
+				return;
+			}
+			const primary = hybrid ? ctx.modelRegistry.find(POKER_PROVIDER, POKER_MODEL) : model;
+			if (!primary || (hybrid && !ctx.modelRegistry.hasConfiguredAuth(primary))) {
+				ctx.ui.notify("Hybrid mode needs the configured Server4 Qwen poker model.", "warning");
+				return;
+			}
+			const pokerBench = primary.provider === POKER_PROVIDER && primary.id === POKER_MODEL;
+			route = hybrid ? `Hybrid: Qwen Poker → ${model.id}` : model.id;
 			state = "connecting";
 			let closed = false;
 			let warned = false;
 			let lastFrameAt = 0;
 			const seen = new Set<string>();
 			const pending = new Map<string, AbortController>();
+			const ask = async (
+				target: typeof primary,
+				turn: Turn,
+				signal: AbortSignal,
+				local: boolean,
+				qwenRecommendation?: string,
+			) => {
+				const prompt = local
+					? buildPokerBenchPrompt(turn)
+					: JSON.stringify({ cards: turn.cards, ...turn.spot, qwenRecommendation });
+				if (!prompt) return;
+				const reply = await ctx.modelRegistry
+					.streamSimple(
+						target,
+						{
+							systemPrompt: local
+								? POKERBENCH_SYSTEM
+								: qwenRecommendation
+									? HYBRID_PROMPT
+									: COACH_PROMPT,
+							messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
+						},
+						{
+							signal,
+							maxTokens: local ? 48 : 160,
+							maxRetries: 0,
+							cacheRetention: "none",
+							// Omit reasoning: Pi's streamSimple sends thinking disabled.
+							...(local ? { temperature: 0 } : {}),
+						},
+					)
+					.result();
+				if (signal.aborted) return;
+				if (reply.stopReason === "error") throw new Error("Poker advice generation failed");
+				if (reply.stopReason !== "stop") return;
+				return reply.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+			};
 			const requestAdvice = async (turn: Turn, controller: AbortController) => {
-				const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(6500)]);
-				try {
-					const prompt = pokerBench
-						? buildPokerBenchPrompt(turn)
-						: JSON.stringify({ cards: turn.cards, ...turn.spot });
-					if (!prompt) return;
-					const reply = await ctx.modelRegistry
-						.streamSimple(
-							model,
-							{
-								systemPrompt: pokerBench ? POKERBENCH_SYSTEM : COACH_PROMPT,
-								messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
-							},
-							{
-								signal,
-								maxTokens: pokerBench ? 48 : 160,
-								maxRetries: 0,
-								cacheRetention: "none",
-								// Omit reasoning: Pi's streamSimple sends thinking disabled.
-								...(pokerBench ? { temperature: 0 } : {}),
-							},
-						)
-						.result();
-					if (closed || signal.aborted || Date.now() - lastFrameAt > 2300) return;
-					if (reply.stopReason === "error") throw new Error("Poker advice generation failed");
-					if (reply.stopReason !== "stop") return;
-					const text = reply.content
-						.map((part) => (part.type === "text" ? part.text : ""))
-						.join("");
-					const content = pokerBench
-						? formatPokerBenchAdvice(text, turn)
-						: formatCoachAdvice(text, turn);
-					if (!content) return;
+				const key = `${turn.table}:${turn.id}`;
+				const deadline = new AbortController();
+				const signal = AbortSignal.any([controller.signal, deadline.signal]);
+				const relevant = () =>
+					!closed &&
+					!controller.signal.aborted &&
+					pending.get(key) === controller &&
+					Date.now() - lastFrameAt <= 2300;
+				const publish = (content?: string) => {
+					if (!content || !relevant()) return;
+					pending.delete(key);
 					pi.sendMessage(
 						{ customType: "note", content, display: true, details: { source: "poker-watch" } },
 						{ triggerTurn: false },
 					);
-				} catch {
-					if (!closed && !signal.aborted && !warned) {
-						warned = true;
-						ctx.ui.notify(
-							"Poker watcher could not get advice from the selected model. Skipping that turn.",
-							"warning",
+				};
+				let fallback: string | undefined;
+				// One deadline for both requests. Send the fallback even if the provider is slow to abort.
+				const timer = setTimeout(() => {
+					deadline.abort();
+					publish(fallback);
+					if (pending.get(key) === controller) pending.delete(key);
+				}, ADVICE_BUDGET_MS);
+				timer.unref();
+				try {
+					const text = await ask(primary, turn, signal, pokerBench);
+					if (!text || signal.aborted || !relevant()) return;
+					if (hybrid) {
+						const local = parsePokerBenchAdvice(text, turn);
+						if (!local) return;
+						fallback = `**${local.action}.** ${displayCards(turn.cards)} — Qwen only`;
+						const reviewed = await ask(model, turn, signal, false, local.action);
+						if (!signal.aborted)
+							publish((reviewed && formatCoachAdvice(reviewed, turn)) || fallback);
+					} else {
+						publish(
+							pokerBench ? formatPokerBenchAdvice(text, turn) : formatCoachAdvice(text, turn),
 						);
 					}
+				} catch {
+					if (!signal.aborted && relevant()) {
+						if (fallback) publish(fallback);
+						else if (!warned) {
+							warned = true;
+							ctx.ui.notify(
+								hybrid
+									? "Poker watcher could not get Qwen advice. Check that Server4 is running the poker model."
+									: "Poker watcher could not get advice from the selected model. Skipping that turn.",
+								"warning",
+							);
+						}
+					}
 				} finally {
-					const key = `${turn.table}:${turn.id}`;
+					clearTimeout(timer);
 					if (pending.get(key) === controller) pending.delete(key);
 				}
 			};
@@ -167,7 +238,7 @@ export function registerPokerWatch(pi: ExtensionAPI, startFeed: StartFeed): void
 				pending.clear();
 			};
 			ctx.ui.notify(
-				`Poker watcher on for up to ${WATCH_LIMIT_HOURS} hours · ${model.id}. Stop with /pokerwatch stop.`,
+				`Poker watcher on for up to ${WATCH_LIMIT_HOURS} hours · ${route}. Stop with /pokerwatch stop.`,
 				"info",
 			);
 		},

@@ -49,42 +49,55 @@ const turnSpot: Turn = {
 	},
 };
 
-function harness(model = { id: "test-model", provider: "cloud" }) {
+const pokerModel = { id: "qwen4-35b-a3b-ud-q3", provider: "local" };
+const cloudModel = { id: "test-model", provider: "cloud" };
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+function harness(model = cloudModel, qwenAvailable = true) {
 	let handler!: (args: string, ctx: ExtensionCommandContext) => Promise<void>;
 	let shutdown!: () => void;
 	let readFrame!: (frame: Frame) => void;
 	let endFeed!: (reason: string) => void;
 	const notes: string[] = [];
 	const close = vi.fn();
+	const notify = vi.fn();
 	const start: StartFeed = (onFrame, onEnd) => {
 		readFrame = onFrame;
 		endFeed = onEnd;
 		return close;
 	};
 	const replies: Array<{
-		context: unknown;
+		model: unknown;
+		context: { systemPrompt: string; messages: [{ content: string }] };
 		options: { signal: AbortSignal; maxTokens: number };
 		signal: AbortSignal;
 		send: (text: string) => void;
+		fail: () => void;
 	}> = [];
 	const ctx = {
 		model,
-		ui: { notify: vi.fn() },
+		ui: { notify },
 		modelRegistry: {
 			hasConfiguredAuth: () => true,
+			find: (provider: string, id: string) =>
+				qwenAvailable && provider === pokerModel.provider && id === pokerModel.id
+					? pokerModel
+					: undefined,
 			streamSimple(
-				_model: unknown,
-				context: unknown,
+				model: unknown,
+				context: (typeof replies)[number]["context"],
 				options: { signal: AbortSignal; maxTokens: number },
 			) {
 				return {
 					result: () =>
-						new Promise((resolve) =>
+						new Promise((resolve, reject) =>
 							replies.push({
+								model,
 								context,
 								options,
 								signal: options.signal,
 								send: (text) => resolve({ stopReason: "stop", content: [{ type: "text", text }] }),
+								fail: () => reject(new Error("provider unavailable")),
 							}),
 						),
 				};
@@ -110,6 +123,7 @@ function harness(model = { id: "test-model", provider: "cloud" }) {
 		disconnect: () => endFeed("disconnected"),
 		shutdown: () => shutdown(),
 		close,
+		notify,
 		notes,
 		replies,
 	};
@@ -195,9 +209,8 @@ describe("PokerBench prompt and advice", () => {
 
 describe("poker watcher", () => {
 	it("uses the PokerBench builder and parser only for the exact local model", async () => {
-		const model = { id: "qwen4-35b-a3b-ud-q3", provider: "local" };
-		const local = harness(model);
-		const cloud = harness({ ...model, provider: "cloud" });
+		const local = harness(pokerModel);
+		const cloud = harness({ ...pokerModel, provider: "cloud" });
 		for (const h of [local, cloud]) {
 			await h.command("start");
 			h.frame(turnSpot);
@@ -216,7 +229,7 @@ describe("poker watcher", () => {
 		expect(cloud.replies[0].options.maxTokens).toBe(160);
 		local.replies[0].send('{"action":"fold"}');
 		cloud.replies[0].send(suggestion);
-		await Promise.resolve();
+		await settle();
 		expect(local.notes).toEqual(["**FOLD.** Q♠A♣"]);
 		expect(cloud.notes[0]).toContain("Too weak to call the raise.");
 		local.shutdown();
@@ -232,7 +245,7 @@ describe("poker watcher", () => {
 		h.frame(nl50, nl100);
 		expect(h.replies).toHaveLength(2);
 		for (const reply of h.replies) reply.send("RAISE TO $3.50\nYou have position.");
-		await Promise.resolve();
+		await settle();
 		expect(h.notes).toEqual([
 			"**RAISE TO 7 BB.** Q♠3♣ — You have position.",
 			"**RAISE TO 3.5 BB.** Q♠3♣ — You have position.",
@@ -247,7 +260,7 @@ describe("poker watcher", () => {
 		await h.command("start");
 		h.frame(turn);
 		h.replies[0].send("RAISE TO $3.50\nYou have position.");
-		await Promise.resolve();
+		await settle();
 		expect(h.notes).toEqual([]);
 		h.shutdown();
 	});
@@ -267,7 +280,7 @@ describe("poker watcher", () => {
 			},
 		});
 		h.replies[0].send("CALL\nGood price in position.");
-		await Promise.resolve();
+		await settle();
 		expect(h.notes).toEqual(["**CALL.** Q♠3♣ [BTN Bot?] — Good price in position."]);
 		h.shutdown();
 	});
@@ -281,7 +294,7 @@ describe("poker watcher", () => {
 		h.frame();
 		expect(h.replies[0].signal.aborted).toBe(true);
 		h.replies[0].send(suggestion);
-		await Promise.resolve();
+		await settle();
 		expect(h.notes).toEqual([]);
 		h.shutdown();
 	});
@@ -292,7 +305,7 @@ describe("poker watcher", () => {
 		h.frame(turn, { ...turn, table: "4" });
 		h.replies[0].send("CHECK\nSee a free flop.");
 		h.replies[1].send("Consider either calling or folding.");
-		await Promise.resolve();
+		await settle();
 		expect(h.notes).toEqual([]);
 		h.shutdown();
 	});
@@ -310,7 +323,107 @@ describe("poker watcher", () => {
 		expect(h.close).toHaveBeenCalledOnce();
 		expect(h.replies[0].signal.aborted).toBe(true);
 		h.replies[0].send(suggestion);
-		await Promise.resolve();
+		await settle();
 		expect(h.notes).toEqual([]);
+	});
+});
+
+describe("hybrid poker watcher", () => {
+	it("sends the cloud a clean Qwen action and the same spot, and publishes only the final pick", async () => {
+		const h = harness();
+		await h.command("start hybrid");
+		await h.command("status");
+		expect(h.notify).toHaveBeenLastCalledWith(
+			expect.stringContaining("Hybrid: Qwen Poker → test-model"),
+			"info",
+		);
+		h.frame(turnSpot);
+		expect(h.replies).toHaveLength(1);
+		expect(h.replies[0].model).toBe(pokerModel);
+		h.replies[0].send('Extra raw text {"action":"raise","size":12.5,"private":"not sent"}');
+		await settle();
+		expect(h.notes).toEqual([]);
+		const review = h.replies[1];
+		expect(review.model).toBe(cloudModel);
+		expect(review.context.systemPrompt).toContain("agree or override");
+		expect(JSON.parse(review.context.messages[0].content)).toEqual({
+			cards: turnSpot.cards,
+			...turnSpot.spot,
+			qwenRecommendation: "RAISE TO 12.5 BB",
+		});
+		review.send("CALL\nRaising folds out worse hands.");
+		await settle();
+		expect(h.notes).toEqual(["**CALL.** Q♠A♣ [BB Bot?] — Raising folds out worse hands."]);
+		h.shutdown();
+	});
+
+	it.each(["error", "invalid"])("falls back to Qwen on %s cloud advice", async (failure) => {
+		const h = harness();
+		await h.command("start hybrid");
+		h.frame(turnSpot);
+		h.replies[0].send('{"action":"call"}');
+		await settle();
+		if (failure === "error") h.replies[1].fail();
+		else h.replies[1].send("CHECK\nSee a free card.");
+		await settle();
+		expect(h.notes).toEqual(["**CALL.** Q♠A♣ — Qwen only"]);
+		h.shutdown();
+	});
+
+	it("uses one 6.5-second budget even if the cloud ignores the abort", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		try {
+			const h = harness();
+			await h.command("start hybrid");
+			h.frame(turnSpot);
+			vi.advanceTimersByTime(1700);
+			h.frame(turnSpot);
+			h.replies[0].send('{"action":"fold"}');
+			await settle();
+			vi.advanceTimersByTime(4600);
+			h.frame(turnSpot);
+			expect(h.notes).toEqual([]);
+			vi.advanceTimersByTime(200);
+			expect(h.replies[1].signal.aborted).toBe(true);
+			expect(h.notes).toEqual(["**FOLD.** Q♠A♣ — Qwen only"]);
+			h.replies[1].send("CALL\nGetting a good price.");
+			await settle();
+			expect(h.notes).toHaveLength(1);
+			h.shutdown();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("cancels both stages for overtaken decisions without posting a fallback", async () => {
+		const h = harness();
+		await h.command("start hybrid");
+		const other = { ...turnSpot, table: "5" };
+		h.frame(turnSpot, other);
+		h.replies[0].send('{"action":"fold"}');
+		await settle();
+		h.frame();
+		expect(h.replies.every((reply) => reply.signal.aborted)).toBe(true);
+		h.replies[1].send('{"action":"call"}');
+		h.replies[2].send(suggestion);
+		await settle();
+		expect(h.replies).toHaveLength(3);
+		expect(h.notes).toEqual([]);
+		h.shutdown();
+	});
+
+	it("requires both a configured Qwen and a selected cloud model", async () => {
+		const local = harness(pokerModel);
+		await local.command("start hybrid");
+		expect(local.notify).toHaveBeenCalledWith(
+			expect.stringContaining("Select a cloud model"),
+			"warning",
+		);
+		const missing = harness(cloudModel, false);
+		await missing.command("start hybrid");
+		expect(missing.notify).toHaveBeenCalledWith(
+			expect.stringContaining("configured Server4 Qwen"),
+			"warning",
+		);
 	});
 });

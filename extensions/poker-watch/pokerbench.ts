@@ -133,7 +133,10 @@ function firstObject(text: string): string | undefined {
 	}
 }
 
-export function formatPokerBenchAdvice(text: string, { cards, spot }: Turn): string | undefined {
+export function parsePokerBenchAdvice(
+	text: string,
+	{ spot }: Turn,
+): { action: string; extra?: string } | undefined {
 	const raw = text.trim();
 	const unfenced = (raw.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1] ?? raw).trim();
 	const object = firstObject(unfenced);
@@ -173,5 +176,11 @@ export function formatPokerBenchAdvice(text: string, { cards, spot }: Turn): str
 			return;
 	}
 	const extra = unfenced !== object || Object.keys(reply).length > bareKeys;
-	return `**${formatted}.** ${displayCards(cards)}${extra ? `\n\n${raw}` : ""}`;
+	return { action: formatted, ...(extra ? { extra: raw } : {}) };
+}
+
+export function formatPokerBenchAdvice(text: string, turn: Turn): string | undefined {
+	const advice = parsePokerBenchAdvice(text, turn);
+	if (!advice) return;
+	return `**${advice.action}.** ${displayCards(turn.cards)}${advice.extra ? `\n\n${advice.extra}` : ""}`;
 }
