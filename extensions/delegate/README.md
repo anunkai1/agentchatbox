@@ -54,10 +54,12 @@ Existing server instructions for commits, pushes and deployment still apply.
 
 ## Reports
 
-Workers keep their full report at the bottom of their own chat (`/s/<worker id>`)
-and send only a quiet one-line note (outcome + any critical/medium/low issues +
-link back to the worker session) to the main chat, without waking the main chat
-AI (except Relay voice chats, which still wake to speak the outcome aloud).
+Workers keep their full report in their own chat (`/s/<worker id>`). A one-line
+note (outcome, issues and link) wakes the chat that delegated the task, including
+when that chat is itself a worker. If the parent is busy, the note is handled as
+a follow-up instead of interrupting its current work. It is not a new owner
+request. Duplicate deliveries don't start another turn. A stopped parent gets a
+quiet note instead; Relay voice chats still speak outcomes on active tasks.
 
 Call `delegation_report` with a short `oneLiner` for the main chat and the full
 report in `summary` (normally under 300 words, in this order), then end the turn:
@@ -74,13 +76,15 @@ closing `Status: done`, `Status: needs_input`, `Status: stopped` or
 `Status: failed` line. This also works when a worker is switched from Claude
 Code to Pi. A structured `delegation_report` takes precedence; provider errors
 keep their existing handling.
-Without either explicit report format, the conservative fallback remains
+A parent worker can finish its turn without a report while a child is still
+working or its report is in flight. It shows as `waiting` rather than asking
+the owner for input. Otherwise, without an explicit report the fallback is
 `needs_input`; completion is never inferred from ordinary prose.
 
 `stopped` means the owner cancelled or dropped the work: it is not a failure and
 never shows as one. Like a transport stop, it is recorded, published and kept quiet
 (no Telegram, no main chat note). `failed` is reserved for work that broke.
-Statuses (`done`, `needs_input`, `stopped`, `failed`), sequence-based
+Report statuses (`done`, `needs_input`, `stopped`, `failed`), sequence-based
 deduplication and Telegram notification behaviour are otherwise unchanged.
 
 ## Factual status and topic search
@@ -156,7 +160,7 @@ semantic progress monitoring are not part of this version.
 
 A main chat in Claude Code mode (`/cc on`) gets Claude Code workers on the same Claude model, unless the owner names another. The worker chat switches itself on with `/delegate start <id>`, so the owner's messages in it also go to Claude Code.
 
-- Claude Code cannot call pi tools, so the worker writes its full report in its final reply and ends with `One-liner: ...` and `Status: done`, `Status: needs_input`, `Status: stopped` or `Status: failed`. Without that `Status:` line the worker counts as needing the owner.
-- Claude Code workers use the same reports and notifications described above. In a Claude Code main chat, a report does not start a Claude Code review turn.
+- Claude Code cannot call Pi tools, so the worker writes its full report in its final reply and ends with `One-liner: ...` and `Status: done`, `Status: needs_input`, `Status: stopped` or `Status: failed`. If it is waiting for a child, it can end the turn without a final report as described above.
+- In `/cc on` mode, a report resumes the parent through Claude Code rather than the underlying Pi model.
 - Claude Code can delegate, message and list workers with `node /absolute/path/to/agentchatbox/extensions/delegate/cli.mjs help`.
 - Claude Code starts in the browser-harness workspace, so the brief tells it to work in the task's folder and read that folder's `AGENTS.md` first.

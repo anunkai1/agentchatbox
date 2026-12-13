@@ -12,10 +12,10 @@ import {
 	ago,
 	BRIEF_GUIDANCE,
 	buildBrief,
+	CHILD_WAIT_GUIDANCE,
 	chatLink,
 	cwdGuidance,
 	type Delegation,
-	type DelegationStatus,
 	DISPATCH_GUIDANCE,
 	delegatePrompt,
 	delegationsDir,
@@ -28,7 +28,9 @@ import {
 	ONE_LINER_GUIDANCE,
 	parseDelegateArgs,
 	parseStatusLine,
+	REPORT_FOLLOW_UP,
 	REPORT_GUIDANCE,
+	type ReportStatus,
 	readDelegation,
 	readDelivered,
 	resolveModelToken,
@@ -57,6 +59,7 @@ interface ClaudeRunEvent {
 	text?: string;
 	error?: string;
 	cancelled?: boolean;
+	workerReportPending?: boolean;
 }
 
 /** Keep status pages small; the saved record remains available for full context. */
@@ -97,7 +100,7 @@ export default function registerDelegate(
 	acb = new AcbSessions(),
 	notifyOwner?: (text: string) => void,
 ): void {
-	let pendingReport: { status: DelegationStatus; summary: string; oneLiner?: string } | null = null;
+	let pendingReport: { status: ReportStatus; summary: string; oneLiner?: string } | null = null;
 	let publishedThisRun = false;
 	/** auto-continue announced it is resuming a reply cut off at the output limit. */
 	let resuming = false;
@@ -175,6 +178,15 @@ export default function registerDelegate(
 			.some((entry) => (entry as { customType?: string }).customType === "acb-relay-state");
 	}
 
+	function pendingChild(id: string): boolean {
+		return listDelegations(Infinity, undefined, { parentSessionId: id }).some(
+			(child) =>
+				child.status === "working" ||
+				child.status === "waiting" ||
+				(child.status !== "stopped" && child.reportSeq > readDelivered(child.id)),
+		);
+	}
+
 	/** Save the worker's status in its JSONL (the sidebar reads it) and tell ACB. */
 	function publish(ctx: ExtensionContext, record: Delegation): void {
 		pi.appendEntry("delegation", { status: record.status });
@@ -188,7 +200,7 @@ export default function registerDelegate(
 		description: [
 			"Start a worker: a separate ACB chat that does a task in the background while this chat stays free.",
 			cwdGuidance(),
-			"The worker's full report stays in its own chat; a one-line summary with a link arrives here. Omit model and thinkingLevel unless the owner specified one; workers use ACB's default model (or this chat's model if unset).",
+			"The worker's full report stays in its own chat; a one-line summary with a link resumes this chat. Omit model and thinkingLevel unless the owner specified one; workers use ACB's default model (or this chat's model if unset).",
 		].join(" "),
 		promptGuidelines: [...DISPATCH_GUIDANCE, BRIEF_GUIDANCE],
 		parameters: Type.Object({
@@ -371,22 +383,33 @@ export default function registerDelegate(
 		},
 	});
 
-	pi.on("before_agent_start", async (_event, ctx) => {
-		if (!self(ctx)) return;
-		if (!pi.getActiveTools().includes(REPORT_TOOL)) {
-			pi.setActiveTools([...pi.getActiveTools(), REPORT_TOOL]);
+	pi.on("before_agent_start", async (event, ctx) => {
+		// The deployed Pi supports custom-message starts; older SDK types don't expose them.
+		const fromChild =
+			(event as { message?: { details?: { source?: string } } }).message?.details?.source ===
+			"delegate";
+		const worker = self(ctx);
+		const guidance: string[] = [];
+		if (fromChild) guidance.push(REPORT_FOLLOW_UP);
+		if (worker) {
+			if (fromChild) markWorking(ctx);
+			if (!pi.getActiveTools().includes(REPORT_TOOL)) {
+				pi.setActiveTools([...pi.getActiveTools(), REPORT_TOOL]);
+			}
+			guidance.push(
+				"This is a delegated worker chat. When you have an outcome to report, call delegation_report with a short `oneLiner` for the main chat and your full report in `summary`: done when finished, needs_input only for an actual owner decision, stopped when the owner cancelled the work, or failed when blocked. If the tool is unavailable, write your full report and end with `One-liner: ...` and `Status: done|needs_input|stopped|failed`.",
+				REPORT_GUIDANCE,
+				CHILD_WAIT_GUIDANCE,
+			);
 		}
-		// Repeat on resumed turns too: the initial brief may have come from
-		// Claude Code, whose workers report with a closing status line.
-		return {
-			message: {
-				customType: "delegation-report-reminder",
-				content:
-					"This is a delegated worker chat. Before ending this turn, call delegation_report with a short `oneLiner` (outcome + any critical/medium/low issues) for the main chat and your full report in `summary` (kept in this worker chat): done when finished, needs_input only for an actual owner decision, stopped when the owner cancelled the work, or failed when blocked. If the tool is unavailable, write your full report above and end with `One-liner: ...` and `Status: done|needs_input|stopped|failed`. " +
-					REPORT_GUIDANCE,
-				display: false,
-			},
-		};
+		if (guidance.length)
+			return {
+				message: {
+					customType: "delegation-report-reminder",
+					content: guidance.join("\n\n"),
+					display: false,
+				},
+			};
 	});
 
 	function waitingForInput(ctx: ExtensionContext, waiting: boolean): void {
@@ -423,7 +446,8 @@ export default function registerDelegate(
 	async function settle(
 		ctx: ExtensionContext,
 		record: Delegation,
-		outcome: { status: DelegationStatus; summary: string; oneLiner?: string },
+		outcome: { status?: ReportStatus; summary: string; oneLiner?: string },
+		workerReportPending = false,
 	): Promise<void> {
 		if (shuttingDown) return;
 		// A stop acknowledged by transport wins even if a late callback says done.
@@ -436,12 +460,19 @@ export default function registerDelegate(
 				summary: "Explicitly stopped; automatic recovery disabled for this run.",
 			};
 		}
-		record.status = outcome.status;
+		record.status =
+			outcome.status ??
+			(workerReportPending || pendingChild(record.id) ? "waiting" : "needs_input");
+		record.updatedAt = new Date().toISOString();
+		if (record.status === "waiting") {
+			writeDelegation(record);
+			publish(ctx, record);
+			return;
+		}
 		record.summary = outcome.summary;
 		const oneLiner = resolveOneLiner(outcome.oneLiner, outcome.summary);
 		if (oneLiner) record.oneLiner = oneLiner;
 		else delete record.oneLiner;
-		record.updatedAt = new Date().toISOString();
 		if (record.status !== "stopped") record.reportSeq++;
 		writeDelegation(record);
 		publish(ctx, record);
@@ -497,10 +528,11 @@ export default function registerDelegate(
 		// Accept the same explicit status after switching from Claude Code to
 		// Pi; never guess completion from prose such as "the work is done".
 		const parsed = parseStatusLine(last.text);
-		const outcome: { status: DelegationStatus; summary: string; oneLiner?: string } = {
-			status: aborted
-				? "stopped"
-				: (report?.status ?? (last.error ? "failed" : (parsed.status ?? "needs_input"))),
+		const status: ReportStatus | undefined = aborted
+			? "stopped"
+			: (report?.status ?? (last.error ? "failed" : parsed.status));
+		const outcome = {
+			status,
 			summary: report?.summary ?? last.error ?? parsed.summary,
 			oneLiner: report?.oneLiner ?? (report || last.error ? undefined : parsed.oneLiner),
 		};
@@ -534,11 +566,16 @@ export default function registerDelegate(
 		publishedThisRun = false;
 		if (!record) return;
 		const parsed = parseStatusLine(run.text ?? "");
-		await settle(run.ctx, record, {
-			status: run.cancelled ? "stopped" : run.error ? "failed" : (parsed.status ?? "needs_input"),
-			summary: run.error ?? parsed.summary,
-			...(run.cancelled || run.error || !parsed.oneLiner ? {} : { oneLiner: parsed.oneLiner }),
-		});
+		await settle(
+			run.ctx,
+			record,
+			{
+				status: run.cancelled ? "stopped" : run.error ? "failed" : parsed.status,
+				summary: run.error ?? parsed.summary,
+				oneLiner: run.cancelled || run.error ? undefined : parsed.oneLiner,
+			},
+			run.workerReportPending,
+		);
 	});
 
 	async function closeWorker(
@@ -557,7 +594,9 @@ export default function registerDelegate(
 			record = self(ctx);
 			if (!record) {
 				const open = listDelegations(Infinity)
-					.filter((r) => r.status === "needs_input" || r.status === "working")
+					.filter(
+						(r) => r.status === "needs_input" || r.status === "working" || r.status === "waiting",
+					)
 					.sort(
 						(a, b) =>
 							Number(a.status !== "needs_input") - Number(b.status !== "needs_input") ||
@@ -639,21 +678,43 @@ export default function registerDelegate(
 					// to the chat that delegated it.
 					const record = readDelegation(args.id);
 					if (!record || record.parentSessionId !== sessionId(ctx)) return;
+					if (
+						record.status !== "done" &&
+						record.status !== "failed" &&
+						record.status !== "needs_input"
+					)
+						return;
 					if (record.reportSeq <= readDelivered(record.id)) return;
 					writeDelivered(record.id, record.reportSeq);
-					// Relay voice chats wake on reports to speak the outcome aloud;
-					// ordinary main chats receive only a quiet one-line note + link.
-					pi.sendMessage(
-						{
-							customType: "note",
-							content: formatReport(record),
-							display: true,
-							details: { source: "delegate", worker: record.id },
-						},
-						isRelaySession(ctx)
-							? { triggerTurn: true, deliverAs: "followUp" }
-							: { triggerTurn: false },
-					);
+					const note = {
+						customType: "note",
+						content: formatReport(record),
+						display: true,
+						details: { source: "delegate", worker: record.id },
+					};
+					const origin = process.env.ACB_INTERNAL_URL;
+					const since = record.recovery?.startedAt || Date.parse(record.createdAt);
+					if (
+						self(ctx)?.status === "stopped" ||
+						(origin && transportStoppedSince(origin, record.parentSessionId, since))
+					) {
+						pi.sendMessage(note, { triggerTurn: false });
+						return;
+					}
+					if (!isRelaySession(ctx) && claudeMode()) {
+						let accepted = false;
+						pi.events.emit("claude-delegate:worker-report", {
+							ctx,
+							note,
+							task: `${REPORT_FOLLOW_UP}\n\n${note.content}`,
+							accept: () => {
+								accepted = true;
+							},
+						});
+						if (!accepted) pi.sendMessage(note, { triggerTurn: false });
+						return;
+					}
+					pi.sendMessage(note, { triggerTurn: true, deliverAs: "followUp" });
 					return;
 				}
 				case "recover": {

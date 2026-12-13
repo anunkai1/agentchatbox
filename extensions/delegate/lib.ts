@@ -13,11 +13,13 @@ export function cwdGuidance(env: NodeJS.ProcessEnv = process.env): string {
 	return `cwd is the folder of the repository the task belongs to${registryHint}; for tasks that are not about code use this chat's folder. If it is unclear, ask the owner first.`;
 }
 
-export const STATUSES = ["working", "needs_input", "done", "failed", "stopped"] as const;
+export const STATUSES = ["working", "waiting", "needs_input", "done", "failed", "stopped"] as const;
 export type DelegationStatus = (typeof STATUSES)[number];
+export type ReportStatus = Exclude<DelegationStatus, "working" | "waiting">;
 
 export const STATUS_ICONS: Record<DelegationStatus, string> = {
 	working: "🟢",
+	waiting: "⏳",
 	needs_input: "❓",
 	done: "✅",
 	failed: "❌",
@@ -26,6 +28,7 @@ export const STATUS_ICONS: Record<DelegationStatus, string> = {
 
 export const STATUS_LABELS: Record<DelegationStatus, string> = {
 	working: "working",
+	waiting: "waiting for workers",
 	needs_input: "needs you",
 	done: "done",
 	failed: "failed",
@@ -142,8 +145,14 @@ export const BRIEF_GUIDANCE =
 
 export const DISPATCH_GUIDANCE = [
 	"Before spawning, use delegate_status to find relevant existing workers by topic. Prefer delegate_message for the same topic to retain context; compare the title, task and parent chat, not just the repository. Do not reuse an unrelated worker merely because it shares a repo.",
-	"When delegating independent tasks, split and dispatch them independently/concurrently where appropriate. Do not split tightly dependent work unnecessarily. After all dispatches, briefly give the owner the session links and end your turn; do not wait or poll for completion.",
+	"When delegating independent tasks, split and dispatch them independently/concurrently where appropriate. Do not split tightly dependent work unnecessarily. After all dispatches, briefly give the owner the session links and end your turn; do not wait or poll for completion. Reports resume the original delegating chat so it can take the next step.",
 ];
+
+export const CHILD_WAIT_GUIDANCE =
+	"If your next step depends on a child worker you delegated to, end the turn without a final report while waiting for it. Its report will resume this chat. Do not use needs_input just to wait for a child.";
+
+export const REPORT_FOLLOW_UP =
+	"This is a worker report, not a new instruction from the owner. Use it to advance the original task if there is a useful next step already in scope. Read the full report if needed. If another worker still needs to finish, don't poll or send a redundant status update. Ask the owner only for decisions you actually need.";
 
 export const ONE_LINER_GUIDANCE =
 	"One short single-line summary for the main chat (no line breaks, under ~180 chars): state the outcome and any critical, medium, or low priority issues (e.g. 'Done; 0 critical, 1 medium, 2 low issues'). The full report stays in this worker chat.";
@@ -190,6 +199,7 @@ export function buildBrief(
 		`You are a worker in ${record.cwd}. Work from the goal and reason, known facts, and definition of done above. Investigate missing details rather than inventing facts or asking the owner unnecessarily when the task is clear.`,
 		"You are not alone. Other workers may be editing this repository; preserve their changes and do not undo them.",
 		...report,
+		CHILD_WAIT_GUIDANCE,
 		"Your report also reaches the owner on Telegram, so do not message them yourself.",
 		REPORT_GUIDANCE,
 		"The owner may also message you here directly.",
@@ -228,6 +238,7 @@ export function resolveOneLiner(oneLiner?: string, summary?: string): string {
 
 const REPORT_LABELS: Record<DelegationStatus, string> = {
 	working: "working",
+	waiting: "waiting for workers",
 	needs_input: "needs input",
 	done: "completed",
 	failed: "failed",
@@ -370,7 +381,7 @@ const ONE_LINER_LINE = /^\W*one[- ]?liner\W*[:-][\s*_`]*(.+)$/gim;
 
 /** A worker's explicit closing `Status: …` (and optional `One-liner: …`) lines, and its reply without them. */
 export function parseStatusLine(text: string): {
-	status?: Exclude<DelegationStatus, "working">;
+	status?: ReportStatus;
 	oneLiner?: string;
 	summary: string;
 } {

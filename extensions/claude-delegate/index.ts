@@ -740,6 +740,7 @@ export function registerClaudeDelegate(
 	// Runs are serialised so messages that miss a live run resume the same
 	// Claude session in order.
 	let queue: Promise<void> = Promise.resolve();
+	let queuedWorkerReports = 0;
 
 	let currentProgress: string | null = null;
 	const restoreStatus = (ctx: StatusContext) => {
@@ -793,6 +794,7 @@ export function registerClaudeDelegate(
 		ctx: StatusContext & { ui: { notify(message: string, type?: string): void } },
 		key: string,
 		ownerRequest = true,
+		reportNote?: Parameters<ExtensionAPI["sendMessage"]>[0],
 	): Promise<void> => {
 		const label = statusText(mode);
 		// Worked out before this prompt joins the chat, which would otherwise
@@ -803,13 +805,16 @@ export function registerClaudeDelegate(
 			const lastId = entries.length > 0 ? entries[entries.length - 1]?.id : undefined;
 			return { ...(lastId ? { entryId: lastId } : {}), entryCount: entries.length };
 		};
-		pi.sendMessage({
-			customType: PROMPT_MESSAGE_TYPE,
-			content: task,
-			display: true,
-			details: { target: "Claude Code", label },
-		});
-		if (live && live.key === key && live.mode === mode && live.channel.send(task)) {
+		pi.sendMessage(
+			reportNote ?? {
+				customType: PROMPT_MESSAGE_TYPE,
+				content: task,
+				display: true,
+				details: { target: "Claude Code", label },
+			},
+		);
+		// Child results wait behind the current task rather than steering it.
+		if (!reportNote && live && live.key === key && live.mode === mode && live.channel.send(task)) {
 			pi.events?.emit("claude-delegate:follow-up", { ctx, mode, task, ownerRequest });
 			live.beat();
 			ctx.ui.notify(
@@ -819,7 +824,9 @@ export function registerClaudeDelegate(
 			return Promise.resolve();
 		}
 		const epoch = stopEpoch;
+		if (reportNote) queuedWorkerReports++;
 		const run = async () => {
+			if (reportNote) queuedWorkerReports--;
 			// A stop while this waited in the queue drops it.
 			if (epoch !== stopEpoch) return;
 			ctx.ui.notify(`Sending to Claude Code (${label})…`, "info");
@@ -1010,7 +1017,11 @@ export function registerClaudeDelegate(
 				currentProgress = null;
 				// Restore the steady-state payload (now idle, with any resolved model version).
 				restoreStatus(ctx);
-				pi.events?.emit("claude-delegate:run-end", { ctx, ...ended });
+				pi.events?.emit("claude-delegate:run-end", {
+					ctx,
+					...ended,
+					workerReportPending: queuedWorkerReports > 0,
+				});
 			}
 		};
 		const next = queue.then(run);
@@ -1168,6 +1179,25 @@ export function registerClaudeDelegate(
 		pi.appendEntry(STICKY_ENTRY_TYPE, { mode });
 		restoreStatus(start.ctx);
 		void delegateDirect(start.task, mode, start.ctx, sessionKey(start.ctx), false);
+	});
+
+	pi.events?.on("claude-delegate:worker-report", (data) => {
+		if (!sticky) return;
+		const report = data as {
+			ctx: Parameters<typeof delegateDirect>[2];
+			note: NonNullable<Parameters<typeof delegateDirect>[5]>;
+			task: string;
+			accept(): void;
+		};
+		report.accept();
+		void delegateDirect(
+			report.task,
+			sticky,
+			report.ctx,
+			sessionKey(report.ctx),
+			false,
+			report.note,
+		);
 	});
 
 	pi.on("input", (event, ctx) => {

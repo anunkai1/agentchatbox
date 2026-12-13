@@ -161,7 +161,7 @@ export interface SessionSummary {
 	messageCount: number;
 	/**
 	 * Set on chats started by the delegate extension: the worker's latest
-	 * status ("working" | "needs_input" | "done" | "failed" | "stopped").
+	 * status ("working" | "waiting" | "needs_input" | "done" | "failed" | "stopped").
 	 */
 	delegation?: {
 		status: string;

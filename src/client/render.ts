@@ -4499,6 +4499,7 @@ export function renderSidebarProjects(_projects: ProjectSummary[]): void {
 /** Sidebar badge for chats the delegate extension started as workers. */
 const WORKER_STATUS: Record<string, { icon: string; label: string }> = {
 	working: { icon: "🟢", label: "Worker: working" },
+	waiting: { icon: "⏳", label: "Worker: waiting for other workers" },
 	needs_input: { icon: "❓", label: "Worker: needs you" },
 	done: { icon: "✅", label: "Worker: done" },
 	failed: { icon: "❌", label: "Worker: failed" },

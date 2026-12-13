@@ -922,6 +922,48 @@ describe("claude-delegate sticky mode", () => {
 		await h.whenIdle();
 	});
 
+	it("queues a worker report behind the active run and resumes the same Claude conversation", async () => {
+		const calls: Array<{ args: string[]; prompt: string }> = [];
+		let finish!: () => void;
+		const first = new Promise<void>((resolve) => {
+			finish = resolve;
+		});
+		const run = async (args: string[], options: { prompt: string }) => {
+			calls.push({ args, prompt: options.prompt });
+			if (calls.length === 1) await first;
+			return { isError: false, resultText: "Done", claudeSessionId: "same-session" };
+		};
+		const h = harness("opus", {}, run as never);
+		const started = vi.fn();
+		const ended = vi.fn();
+		h.events.on("claude-delegate:run-start", started);
+		h.events.on("claude-delegate:run-end", ended);
+		await h.cc("on", h.uiCtx);
+		h.input("Original task");
+		await Promise.resolve();
+		const accept = vi.fn();
+		const note = { customType: "note", content: "Worker found the issue", display: true };
+		h.events.emit("claude-delegate:worker-report", {
+			ctx: h.uiCtx,
+			note,
+			task: "Review the worker result",
+			accept,
+		});
+		expect(accept).toHaveBeenCalledOnce();
+		expect(calls).toHaveLength(1);
+		finish();
+		await h.whenIdle();
+		expect(calls).toHaveLength(2);
+		expect(calls[1].args).toEqual(expect.arrayContaining(["--resume", "same-session"]));
+		expect(calls[1].prompt).toContain("Review the worker result");
+		expect(h.sendMessage.mock.calls.filter(([message]) => message === note)).toHaveLength(1);
+		expect(started).toHaveBeenLastCalledWith(expect.objectContaining({ ownerRequest: false }));
+		expect(ended).toHaveBeenNthCalledWith(
+			1,
+			expect.objectContaining({ workerReportPending: true }),
+		);
+	});
+
 	it("mirrors a failed run too, so the chat still saves", async () => {
 		const h = harness("opus", {}, async () => ({
 			isError: true,

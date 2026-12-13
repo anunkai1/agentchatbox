@@ -21,6 +21,7 @@ import {
 	workerTelegramNote,
 	writeDelegation,
 } from "../extensions/delegate/lib.js";
+import { recordTransportStop } from "../src/shared/transport-state.js";
 
 type Handler = (...args: unknown[]) => Promise<unknown>;
 type Tool = {
@@ -357,7 +358,7 @@ describe("delegate extension", () => {
 					"✅ **Worker completed** · [Fix page](/s/worker-1) — Done; 0 critical, 0 medium, 1 low issue · [Read report](/s/worker-1)",
 				details: { source: "delegate", worker: "worker-1" },
 			}),
-			{ triggerTurn: false },
+			{ triggerTurn: true, deliverAs: "followUp" },
 		);
 	});
 
@@ -700,13 +701,13 @@ describe("delegation guidance and context reuse", () => {
 			{ triggerTurn: false },
 		);
 		h.pi.sendMessage.mockClear();
-		await h.commands.get("d")!("report worker-1", h.ctx("parent-1"));
+		await h.commands.get("d")!("report worker-1", { ...h.ctx("parent-1"), isIdle: () => false });
 		const parentMsg = h.pi.sendMessage.mock.calls[0][0].content as string;
 		expect(parentMsg).toContain("[Fix journal](/s/worker-1)");
 		expect(parentMsg).toContain("[Read report](/s/worker-1)");
 		expect(parentMsg).not.toContain("Evidence:");
 		expect(parentMsg).not.toContain("Open questions:");
-		expect(h.pi.sendMessage.mock.calls[0][1]).toEqual({ triggerTurn: false });
+		expect(h.pi.sendMessage.mock.calls[0][1]).toEqual({ triggerTurn: true, deliverAs: "followUp" });
 	});
 });
 
@@ -1036,43 +1037,94 @@ describe("Claude Code workers", () => {
 	});
 });
 
-describe("reports to a main chat in Claude Code mode and Relay mode", () => {
-	it("posts a quiet one-line note in Claude Code main chats without triggering a review turn", async () => {
+describe("parent continuation on worker reports", () => {
+	it("routes the report to Claude Code instead of waking the underlying Pi model", async () => {
 		const h = harness();
-		writeDelegation({
-			id: "worker-9",
-			title: "Fix page",
-			task: "t",
-			cwd: "/tmp",
-			parentSessionId: "parent-1",
-			parentModel: { provider: "openai", modelId: "gpt-6.1-sol", thinkingLevel: "high" },
-			workerModel: { provider: "openai", modelId: "gpt-6.1-sol", thinkingLevel: "high" },
-			claude: "opus",
-			status: "done",
-			summary: "Fixed all routes.\nVerified with full test suite.",
-			oneLiner: "Fixed routes; 0 critical, 0 medium, 0 low issues",
-			createdAt: "2026-10-20T00:00:00.000Z",
-			updatedAt: "2026-10-20T00:00:00.000Z",
-			reportSeq: 1,
-		});
-		const runs: string[] = [];
+		saveWorker("worker-9", { status: "done", oneLiner: "Fixed routes", reportSeq: 1 });
 		h.pi.events.on("claude-delegate:query", (d) =>
 			(d as { reply(m?: string): void }).reply("opus"),
 		);
-		h.pi.events.on("claude-delegate:run", (d) => {
-			const run = d as { task: string; accept(): void };
-			run.accept();
-			runs.push(run.task);
+		const run = vi.fn((d: unknown) => (d as { accept(): void }).accept());
+		h.pi.events.on("claude-delegate:worker-report", run);
+		const parent = h.ctx("parent-1");
+		await h.commands.get("delegate")!("report worker-9", parent);
+		await h.commands.get("delegate")!("report worker-9", parent);
+		expect(run).toHaveBeenCalledOnce();
+		expect(run).toHaveBeenCalledWith(
+			expect.objectContaining({
+				ctx: parent,
+				task: expect.stringContaining("Fixed routes"),
+				note: expect.objectContaining({ details: { source: "delegate", worker: "worker-9" } }),
+			}),
+		);
+		expect(h.pi.sendMessage).not.toHaveBeenCalled();
+	});
+
+	it("parks a parent worker without a false blocker, then resumes it on a child's report", async () => {
+		const h = harness();
+		saveWorker("parent-worker", { parentSessionId: "root", status: "working" });
+		const child = saveWorker("child", { parentSessionId: "parent-worker" });
+		const parent = h.ctx("parent-worker");
+		await h.events.get("agent_settled")!({}, parent);
+		expect(readDelegation("parent-worker")).toMatchObject({ status: "waiting", reportSeq: 0 });
+		expect(h.acb.prompt).not.toHaveBeenCalled();
+		expect(h.telegram).not.toHaveBeenCalled();
+
+		writeDelegation({ ...child, status: "done", summary: "Child result", reportSeq: 1 });
+		await h.commands.get("delegate")!("report child", parent);
+		const [message, options] = h.pi.sendMessage.mock.lastCall!;
+		expect(options).toEqual({ triggerTurn: true, deliverAs: "followUp" });
+		const reminder = await h.events.get("before_agent_start")!(
+			{ messageType: "custom", message },
+			parent,
+		);
+		expect(reminder).toMatchObject({
+			message: { content: expect.stringContaining("not a new instruction from the owner") },
 		});
-		await h.commands.get("delegate")!("report worker-9", h.ctx("parent-1"));
-		expect(runs).toHaveLength(0);
-		expect(h.pi.sendMessage).toHaveBeenCalledTimes(1);
+		expect(readDelegation("parent-worker")?.status).toBe("working");
+
+		await h.tools
+			.get("delegation_report")!
+			.execute(
+				"call",
+				{ status: "done", summary: "Integrated the result" },
+				undefined,
+				undefined,
+				parent,
+			);
+		await h.events.get("agent_settled")!({}, parent);
+		expect(readDelegation("parent-worker")).toMatchObject({ status: "done", reportSeq: 1 });
+		expect(h.acb.prompt).toHaveBeenCalledWith(
+			"root",
+			"/delegate report parent-worker",
+			expect.anything(),
+		);
+	});
+
+	it("does not wake a stopped parent or re-deliver a stopped child's old report", async () => {
+		const h = harness();
+		saveWorker("parent-1", { status: "stopped" });
+		saveWorker("child", { status: "done", reportSeq: 1 });
+		saveWorker("cancelled", { status: "stopped", reportSeq: 2 });
+		const report = h.commands.get("delegate")!;
+		await report("report child", h.ctx("parent-1"));
+		await report("report cancelled", h.ctx("parent-1"));
+		expect(h.pi.sendMessage).toHaveBeenCalledOnce();
+		expect(h.pi.sendMessage.mock.lastCall?.[1]).toEqual({ triggerTurn: false });
+	});
+
+	it("keeps a late report visible without undoing a top-level chat's Stop", async () => {
+		const origin = "http://127.0.0.1:3500";
+		vi.stubEnv("ACB_INTERNAL_URL", origin);
+		vi.stubEnv("ACB_TRANSPORT_STATE_DIR", recordsDir);
+		const h = harness();
+		saveWorker("child", { status: "done", reportSeq: 1 });
+		recordTransportStop(origin, "parent-1");
+		await h.commands.get("delegate")!("report child", h.ctx("parent-1"));
 		expect(h.pi.sendMessage).toHaveBeenCalledWith(
 			expect.objectContaining({
-				customType: "note",
-				content:
-					"✅ **Worker completed** · [Fix page](/s/worker-9) — Fixed routes; 0 critical, 0 medium, 0 low issues · [Read report](/s/worker-9)",
-				details: { source: "delegate", worker: "worker-9" },
+				content: expect.stringContaining("Worker completed"),
+				display: true,
 			}),
 			{ triggerTurn: false },
 		);
@@ -1311,4 +1363,3 @@ describe("manual worker close (/d done and /d stop)", () => {
 		);
 	});
 });
-
