@@ -1,38 +1,9 @@
 /**
  * Subprocess wrapper for `pi --mode rpc`.
  *
- * Spawns the `pi` CLI in RPC mode (one process per chat session) and
- * exposes:
- *   - a strict-`\n` NDJSON splitter on stdout (Node `readline` is not
- *     protocol-compliant — see the rpc.md docs and the SKILL.md note in
- *     `pi-agent-sdk-integration`. The `pi` team explicitly warns that
- *     `readline` splits on U+2028 and U+2029, which are valid inside
- *     JSON strings.)
- *   - an `EventEmitter` for parsed events (`"event"` with the parsed
- *     object as the argument; `"exit"` with `{code, signal}`; `"error"`
- *     for spawn failures or stdout/stderr streams that error).
- *   - a `send(cmd)` method that JSON.stringify's a command and writes
- *     it + `"\n"` to the child's stdin.
- *   - a `kill()` method that SIGTERMs and escalates to SIGKILL after
- *     2s, giving the child a chance to flush its session JSONL.
- *
- * Every child starts with `--offline`. This only disables pi's startup-time
- * network work (remote model-catalog refreshes, version/package checks, and
- * telemetry); normal provider and extension requests still use the network.
- * ACB relies on pi's built-in + persisted model catalogs, which can be
- * refreshed explicitly outside ACB with `pi update --models`.
- *
- * The process model is one `pi` per chat session (it can outlive its
- * WebSocket; see session-registry.ts). Resume = kill + respawn
- * with `--session <id>`. New session = kill + respawn without `--session`.
- * Model switch mid-conversation does NOT respawn — `pi` supports in-process
- * model switching via the `set_model` RPC command.
- *
- * The selected chat credential is never passed as a command-line argument.
- * pi resolves it from ~/.pi/agent/auth.json. The child does inherit the
- * service environment because loaded extensions need tool credentials such
- * as VENICE_API_KEY/GEMINI_API_KEY; ACB does not add the selected auth.json
- * value separately.
+ * Split stdout strictly on LF: Unicode separators U+2028 and U+2029 can
+ * occur inside JSON strings. The session registry owns child lifetimes,
+ * independently of browser connections.
  */
 
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
@@ -40,20 +11,6 @@ import { EventEmitter } from "node:events";
 import { MAX_PI_RPC_LINE_CHARS } from "../shared/limits.js";
 import { config } from "./config.js";
 import { safeUnref } from "./util.js";
-
-/**
- * The provider key is NOT passed on the command line. `/proc/<pid>/cmdline`
- * (and `ps`) are world-readable, so `--api-key <key>` would leak the secret
- * to every user on the box. Instead `pi` resolves the key itself from its
- * own `~/.pi/agent/auth.json` (which ACB already reads via `getServerApiKey`
- * to gate spawning) — so we pass NOTHING key-related and let the child read
- * the same auth.json it always does. Verified for every authed provider
- * (deepseek/zai/venice): `pi --mode rpc` with the `*_API_KEY` env var
- * blanked still authenticates and streams real replies from auth.json alone.
- * This retired the drift-prone hand-maintained provider→env-var map that used
- * to live in providers.ts. Tool-extension variables already present in the
- * service environment remain inherited intentionally.
- */
 
 export interface PiProcessOptions {
 	/** Path to the `pi` binary, or just "pi" for $PATH resolution. */
@@ -168,19 +125,9 @@ export class PiProcess extends EventEmitter {
 		// idle reap. systemd's KillMode=control-group remains the final safety
 		// net if the server itself is killed before graceful shutdown.
 		//
-		// `ACB_UPLOADS_DIR` exposes the server's web-servable uploads
-		// directory to extensions running inside the pi child. The
-		// pi-venice-image extension decodes the base64 images Venice
-		// returns, writes them here as `<uuid>.<ext>`, and hands back
-		// `/uploads/<uuid>.<ext>` URLs that the browser renders via the
-		// express.static mount in index.ts. Venice's /image/generate
-		// returns base64, NOT hosted URLs, so the extension must persist
-		// the bytes itself — without this env var it has nowhere to put
-		// them. Unlike the API key (which pi reads from auth.json itself —
-		// see the header comment), this path is genuinely needed here:
-		// the venice-image extension has no other way to learn it.
-		// The selected auth.json value is intentionally not added here. The
-		// inherited environment remains necessary for tool extensions.
+		// Pi reads its own chat credentials. Never pass keys in argv (visible in ps).
+		// Extensions inherit tool credentials and need the server's uploads path,
+		// but the reverse proxy's secret belongs only to the transport.
 		const inheritedEnv = { ...process.env };
 		delete inheritedEnv.AGENTCHATBOX_PROXY_TOKEN;
 		delete inheritedEnv.AGENTCHATBOX_PROXY_TOKEN_FILE;

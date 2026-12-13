@@ -331,39 +331,11 @@ app.get(
 	}),
 );
 
-/**
- * GET /api/models
- *
- * Returns the list of LLM models the client can pick from, one entry per
- * (provider, modelId). Only providers with a configured API key are
- * included.
- *
- * Shape: { models: Array<{ id, provider, name, reasoning, thinkingLevels }> }
- *   - id:             the model id (what /api/chat's setModel expects)
- *   - provider:       the provider key (e.g. "deepseek", "minimax")
- *   - name:           human-readable label
- *   - reasoning:      true if the model supports thinking
- *   - thinkingLevels: exact levels derived from pi's model metadata
- *
- * Source: pi's `get_available_models`, cached at boot (see
- * models-cache.ts). Per AGENTS.md, ACB is a transport shell, so the
- * picker is a pure mirror of what pi knows — SDK built-ins plus
- * whatever the user has declared in ~/.pi/agent/models.json. There is
- * no ACB-side model list. To add a model: put it in models.json. To
- * retire one: delete it from there.
- *
- * Cold start: the boot probe runs in the background. If a request
- * arrives before the probe completes, we synchronously wait for the
- * probe to finish (with a 5s timeout) so the picker is populated
- * immediately. If the probe fails (no API key, pi crash, etc.) the
- * picker is empty — fix the underlying issue, restart.
- */
+// The picker shows the intersection of Pi's cached catalogue and current sign-ins.
 app.get(
 	"/api/models",
 	asyncHandler(async (_req, res) => {
-		// Kick off / await the boot probe so the very first /api/models
-		// request on a cold start doesn't return an empty list. After the
-		// first successful probe, this is a no-op (the cache is populated).
+		// Join the boot probe or retry if it left the cache empty.
 		if (modelsCache.get().length === 0) {
 			await modelsCache.ensureReady();
 		}
@@ -376,12 +348,6 @@ app.get(
 			thinkingLevels: import("../shared/thinking.js").ThinkingLevel[];
 		}> = [];
 
-		// Mirror pi's response, gated on the provider being authenticated in
-		// pi's auth.json (the single source of truth — see config.ts). Reading
-		// auth.json live means a `pi auth logout` removes a provider from the
-		// picker on the next request, with no ACB restart. (The model LIST is
-		// still boot-cached — logging into a brand-new provider still needs a
-		// restart for its models to enter the cache.)
 		const authed = readPiAuth();
 		for (const m of modelsCache.get()) {
 			if (!authed.has(m.provider)) continue;
@@ -476,20 +442,10 @@ const server = app.listen(config.port, config.host, () => {
 	void checkTtsAvailable().then((t) =>
 		log.info("tts probe ready", { available: t.available, voice: t.voice, reason: t.reason }),
 	);
-	// Populate the models cache (see models-cache.ts) at boot. The
-	// probe spawns a one-shot `pi --mode rpc` child and asks for
-	// `get_available_models` — the authoritative list of what the
-	// picker should show. /api/models awaits `ensureReady()` on the
-	// first request, so even if the boot probe is still in flight
-	// when the browser's first /api/models arrives, the picker
-	// populates immediately (up to a 5s timeout). Failure here
-	// means /api/models returns an empty list until the next probe
-	// succeeds — check the boot log for the reason.
+	// Serve Pi's local catalogue without waiting for provider discovery.
 	void modelsCache.ensureReady().then(() => modelsCache.refreshCatalog());
 });
 
-// This timer refreshes the transport's model list only. Provider files are
-// maintained independently; restarting ACB is not a provider-retention policy.
 const modelRefreshTimer = setInterval(
 	() => {
 		void modelsCache.refreshCatalog();

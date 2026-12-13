@@ -1,95 +1,22 @@
 # ACB browser voice test
 
-This package also loads **[Relay](RELAY.md)** (`/relay`), the separate resumable
-full-access voice agent with direct tools and delegation. Relay uses Server2
-ZONOS3-Mini with synthesis-aligned playback evidence; speech interruption does
-not abort tools or workers. The separate prototype below remains tool-free and
-also uses Server2 ZONOS3-Mini.
-
-Prototype only: local STT → **Venice `deepseek-v4-1-flash-1017`** → local ZONOS3-Mini (Savannah).
-No telephone dialling, bookings, payments or other action tools are implemented.
-The owner chose no blanket purchase/payment approval rule for future calling;
-this prototype's lack of action tools is a capability limit, not that rule.
+`/voicetest` opens a **tool-free** conversation in a fresh Pi session. It doesn't change the current chat's model or tools. It can't make phone calls, book or pay for anything. For a resumable chat with owner-level tools, use [Relay](RELAY.md).
 
 ## Use
 
-Reload ACB after deployment and enter **`/voicetest`**. The browser opens a modal
-and a separate ordinary Pi session named **Voice test · DeepSeek V4.1 1017**.
-The main chat's model, transcript and tools are unchanged. The modal checks Pi's
-command capabilities before sending anything; a missing extension fails closed
-rather than sending an unknown slash command to a full-access coding agent.
+Reload ACB after installation and enter `/voicetest`. The browser checks that the extension is present before submitting commands. Use headphones to avoid speaker feedback.
 
-- **Start microphone** requests microphone permission and loads local Silero VAD.
-  Use headphones. Browser echo cancellation helps but is not a guarantee against
-  speaker audio retriggering speech detection.
-- Speak normally; about 1.4 seconds of quiet starts local transcription. If you
-  resume while recognition is pending, the unsent audio is retained and combined
-  with the next speech segment, rather than losing the beginning. Only an
-  unchanged, accepted transcript becomes a request. Unsent audio stays in tab
-  memory and is bounded to 30 seconds; no partial request is sent on a limit error.
-  New speech interrupts model output, queued synthesis and playback. **Interrupt**
-  does the same manually without discarding pending microphone input.
-- **Send text** tests the response/speech path without opening a microphone.
-- **Stop microphone** releases capture and cancels the current turn.
-- **End test & summarise** stops capture/playback, requests a short model summary,
-  and leaves an **Open saved transcript** link after the first recognised/text
-  utterance. Closing the modal also ends it. An unused test creates no saved chat.
-- Hiding the tab pauses capture; restarting it requires a click. Disconnection,
-  navigation or dismissal releases microphone tracks and cancels browser work.
-  There is no automatic replay or reconnection of voice turns.
+- **Start microphone** requests access and loads local Silero voice detection. After about 1.4 seconds of quiet, transcription starts. If you resume speaking before it finishes, the next segment includes the unsent audio. Only the accepted transcript is submitted. The 30-second unsent audio limit stops partial requests.
+- Speak over a reply or press **Interrupt** to cancel generation, synthesis and playback without discarding pending microphone input. **Stop microphone** releases capture and cancels the turn.
+- **Send text** tests replies and speech without opening a microphone.
+- **End test & summarise** stops capture and playback and requests a short summary. After a real utterance, use **Open saved transcript**. An unused test leaves no saved chat. Reopening starts a new test.
 
-The transcript labels generated text: it is not proof that every word was played
-or heard. Interrupted responses may include unplayed generated sentences.
-Metrics show local STT request duration, model time to first text, and approximate
-speech-end-to-first-audio-scheduling time (not an acknowledgement from a speaker).
-The first utterance can be slower while local models load.
-
-## Ownership and transport
-
-[The Pi extension](index.ts) uses Pi's Venice credentials; the
-[browser UI](../../src/client/voice-test.ts) never gets them. The prototype
-reuses ACB's chat and speech transports, not a separate model endpoint.
-
-The dedicated session disables its model-facing tool loadout. Voice generation
-uses a separate Pi registry call with no tool declarations and no coding-chat
-context; ordinary input in that session is intercepted. It does not share
-full-access coding tools with someone speaking to it.
-
-Reopen the test to start a fresh session. Errors are shown, not silently routed
-to a different model.
-
-## Open-source practices and dependencies
-
-The full Pipecat/LiveKit stacks were evaluated, not adopted. Silero and its
-runtime are built locally, not fetched from a CDN. CSP permits
-`wasm-unsafe-eval`, **not** JavaScript `unsafe-eval`. See
-[`package.json`](../../package.json) for pins and
-[licence notices](../../assets/voice-vad-LICENSES.txt).
-
-References:
-- https://github.com/pipecat-ai/pipecat
-- https://github.com/livekit/agents
-- https://github.com/ricky0123/vad
-- https://docs.vad.ricky0123.com/user-guide/browser/
+Hiding the tab pauses capture; restart it manually. Disconnecting, navigating away or dismissing the test releases the mic. Voice turns aren't automatically replayed. The transcript may include unplayed words. Timing metrics measure scheduling, not what anyone heard.
 
 ## Data and deployment
 
-Only transcribed text/history is sent to Venice. Raw input/output audio stays in
-local services and tab memory; no test audio file is saved or uploaded to ACB's
-uploads directory. Text, summary and timing events are ordinary private Pi
-session records under `~/.pi/agent/sessions/`, retained until explicit session
-removal. Pi does not flush custom-only sessions: the extension appends each real
-user utterance through the session manager before requesting a model response;
-assistant chunks and the summary use custom messages. Like the existing Claude
-mirror, this relies on the actual manager behind Pi's read-only extension view.
-If that append capability disappears, startup fails closed; real-file regression
-tests cover saving, Pi reopening and ACB transcript replay. They fall within existing home-directory restic coverage; old snapshots
-can retain deleted transcripts. No claim of a completed backup is implied.
+The [browser](../../src/client/voice-test.ts) uses local transcription and ZONOS3-Mini speech. Only text and conversation history go to Venice `deepseek-v4-1-flash-1017`. The [Pi extension](index.ts) handles credentials and requests responses without coding-chat context or action tools. Errors don't switch providers.
 
-`deploy-agentchatbox` installs the extension package into Pi settings and runs the
-usual lint/typecheck/tests/audits/build/restart/health gates. Operational setup,
-recovery and future telephone scope: `infra/docs/acb-voice-calling.md`.
+Audio stays in local services and tab memory, not uploads. Text, summaries and timings persist in private Pi sessions until deleted; backups may retain them. Pi doesn't flush custom-only sessions, so the extension saves actual utterances through the session manager before generation and fails closed if that capability is absent.
 
-Tests: `tests/voice-test.test.ts`, the voice cases in `tests/ui-smoke.test.ts`
-(real local WASM/model/worklet initialisation using synthetic audio, never the
-machine's physical microphone), plus existing transcription/TTS/security tests.
+`deploy-agentchatbox` installs the package and bundles local Silero assets. See [dependencies](../../package.json), [licences](../../assets/voice-vad-LICENSES.txt) and `infra/docs/acb-voice-calling.md` for operations and recovery. `tests/voice-test.test.ts` checks real-file persistence and replay; `tests/ui-smoke.test.ts` uses synthetic audio, not the machine's microphone.

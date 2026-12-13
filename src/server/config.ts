@@ -1,18 +1,6 @@
 /**
- * Server configuration. All values come from environment variables.
- *
- * Copy `.env.example` to `.env` and fill in the keys you want to use.
- * Only the providers you have keys for are exposed to the client.
- *
- * The `dotenv/config` side-effect import is intentionally NOT here — it
- * lives at the top of `index.ts` so the env is loaded before any other
- * module reads process.env. config.ts itself is a plain data file.
- *
- * `uploadsDir` defaults to `<projectRoot>/uploads` (not `./uploads`),
- * so the upload location doesn't drift if the process is started from
- * a different cwd (systemd, container init, supervisor, etc.). The
- * `projectRoot` helper derives the path from this file's location, not
- * from process.cwd() — see paths.ts.
+ * index.ts loads dotenv before any module reads the environment. Resolve the
+ * default upload directory from the application root, not the launch directory.
  */
 
 import { randomBytes, randomUUID } from "node:crypto";
@@ -24,7 +12,7 @@ import { projectRoot } from "./paths.js";
 export interface ServerConfig {
 	port: number;
 	host: string;
-	/** Per-boot secret for /api/internal, handed only to this server's pi children. */
+	/** Per-boot bearer for Pi children and same-user clients (internal-endpoint.ts). */
 	internalToken: string;
 	/** Shared secret authenticating the reverse-proxy loopback hop (required in production). */
 	proxyToken: string | undefined;
@@ -226,35 +214,12 @@ export const config: ServerConfig = {
 	),
 };
 
-/**
- * pi's auth store — the single source of truth for which LLM providers
- * the user has authenticated (via `pi auth login`/`logout`). ACB reads it
- * for BOTH the model-picker gate and the spawn gate (refuse to spawn a
- * `pi` child for a provider with no key), so logging a provider in or out
- * of `pi` automatically adds or removes it in ACB on the next request —
- * no ACB restart, and no second key store to keep in sync (the drift
- * bug that motivated this: `providers.env` had keys for providers the
- * user had logged out of, so the picker kept showing them).
- *
- * The key is NOT injected into the spawned `pi` child — `pi` reads it
- * from auth.json itself (see pi-process.ts). ACB only checks presence
- * here to decide whether spawning is allowed.
- *
- * `~/.pi/agent/auth.json` is a symlink to `.secrets/llm/pi-auth.json`.
- * Read fresh each call (the file is tiny and `pi` rewrites it on every
- * login/logout). Returns provider id → an authentication-presence value:
- * the API key for key-backed providers, or the non-secret "oauth" sentinel
- * for OAuth providers. An empty map if the file is missing/unreadable/malformed
- * (picker stays empty — fix by logging in via `pi`).
- */
-// Overridable via AGENTCHATBOX_PI_AUTH_FILE so tests can point at a temp
-// file instead of the operator's real ~/.pi/agent/auth.json (keeps the
-// suite hermetic — previously the tests silently depended on the real
-// auth.json having the provider they spawn with).
+// Tests override this path to avoid reading the operator's credentials.
 export const PI_AUTH_PATH = process.env.AGENTCHATBOX_PI_AUTH_FILE
 	? resolve(process.env.AGENTCHATBOX_PI_AUTH_FILE)
 	: join(homedir(), ".pi", "agent", "auth.json");
 
+/** Recheck Pi sign-in for picker and spawn decisions independently of the cached model list. */
 export function readPiAuth(): Map<string, string> {
 	const out = new Map<string, string>();
 	try {
@@ -263,17 +228,7 @@ export function readPiAuth(): Map<string, string> {
 			{ type?: unknown; key?: unknown; access?: unknown }
 		>;
 		for (const [provider, entry] of Object.entries(obj)) {
-			// Two credential shapes live in auth.json:
-			//   - { type: "api_key", key: "sk-..." }   (env-key providers)
-			//   - { type: "oauth", access, refresh, expires, accountId }
-			//                                          (ChatGPT Plus/Pro login,
-			//                                           e.g. openai-codex)
-			// Both mean "authenticated" for picker/spawn-gate purposes. The
-			// value returned is NEVER passed to the pi child — pi reads
-			// auth.json itself (see pi-process.ts header) — so for OAuth we
-			// return a non-empty sentinel rather than the (rotating) access
-			// token. The sentinel just needs to be truthy to pass the spawn
-			// gate in session-registry.ts and the picker gate in index.ts.
+			// Only presence matters for OAuth. Don't return a rotating access token.
 			const type = entry?.type;
 			const key = typeof entry?.key === "string" ? entry.key.trim() : "";
 			const access = typeof entry?.access === "string" ? entry.access.trim() : "";
@@ -289,15 +244,7 @@ export function readPiAuth(): Map<string, string> {
 	return out;
 }
 
-/**
- * Returns the API key for a provider, sourced from `pi`'s auth.json. Used
- * only to gate the picker (presence of a key) and to gate spawning
- * (refuse to spawn a `pi` child for a provider with no key). The key is
- * NOT injected into the child — `pi` reads it from auth.json itself (see
- * pi-process.ts). Not sourced from `providers.env` — that file is
- * now transport-only (env vars for non-chat tools: VENICE_API_KEY for the
- * pi-venice-image extension, GEMINI_API_KEY for YouTube transcripts).
- */
+/** Presence check only: the value can be an API key or the "oauth" sentinel. */
 export function getServerApiKey(provider: string): string | undefined {
 	return readPiAuth().get(provider.toLowerCase());
 }

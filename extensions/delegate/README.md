@@ -1,166 +1,55 @@
 # ACB delegation
 
-Pi owns the delegation workflow; ACB only transports ordinary worker chats and
-reports. `/delegate [model] <task>` and `/d` request delegation. `/d status` lists
-the last ten delegations across chats, newest-created first, with their recorded
-status, full folder path, last update and parent/worker links. `/d done [id]` and
-`/d stop [id]` quietly mark a worker `done` or `stopped` without starting an AI
-turn or sending Telegram/parent notes (omitting `id` closes the current worker
-chat, or opens a picker of open workers from any other chat).
+Pi creates ordinary ACB worker chats in the task's folder. Workers share ACB's live-session limit and can edit the same repository concurrently. There is no repository lock: preserve other workers' changes.
 
 ## Dispatching and retaining context
 
-- First use `delegate_status` to look for the same topic. Compare the title,
-  original task and parent chat; sharing a repository does not make two tasks
-  related. Continue a relevant worker with `delegate_message` instead of losing
-  its context in a new chat. Follow-ups still report to its **original parent**.
-- When delegating independent tasks, dispatch them independently/concurrently
-  where appropriate. Keep tightly dependent work together. Give the owner all
-  session links and end the turn **after all dispatches**, without waiting or
-  polling for completion.
-- Workers use ACB's configured default model (falling back to the current chat's
-  model and thinking level when unset), unless the owner specifies a model or
-  thinking level (or `/cc on` is active). When an explicit model is named
-  without a thinking level, its saved per-model thinking level is used if set.
-  No additional worker limit, repository lock or one-worker-per-repo rule is
-  introduced; ACB's existing live-session capacity still applies.
+- `/delegate [model] <task>` or `/d` requests delegation. Unless specified, workers use ACB's default model or, if unset, the current chat's model and thinking level. An explicitly named model uses its saved thinking level when available. See [Claude Code mode](#claude-code-mode) for `/cc on`.
+- `/d status` lists the ten newest records across chats. `/d done [id]` and `/d stop [id]` quietly mark a record without an AI turn or notifications. Omit the ID for the current worker or a picker in a non-worker chat.
+- Search with `delegate_status` before starting a worker. Compare the task, title and parent, not just the repository. Use `delegate_message` for a continuation: it retains context and reports back to the **original parent**.
+- Dispatch independent tasks together and keep dependent work together. Give the owner the links, then end the turn. Don't poll: reports resume the delegating chat.
 
-## Brief template
-
-Workers cannot see the parent conversation. The `delegate` tool and `/d` request
-prompt guide the orchestrator to supply a self-contained `task`, for example:
-
-```text
-Goal and why:
-Restore the journal page so the owner can read historical entries.
-
-Known facts:
-- Relevant repository and paths, exact observed errors, owner's words.
-- Only facts already supplied or verified; label unknowns rather than inventing.
-
-Done when:
-- Required behaviour and scope.
-- Checks to run and evidence to return (changed paths, test results, limitations).
-```
-
-Investigate missing details where possible; ask the owner only when genuinely
-blocked. The extension adds this instruction to **every initial worker brief**:
-
-> You are not alone. Other workers may be editing this repository; preserve their
-> changes and do not undo them.
-
-This is collaboration guidance, not an editing lock or a new permission rule.
-Existing server instructions for commits, pushes and deployment still apply.
+Workers can't see the parent conversation. Give each a self-contained brief: **goal and why**, **known facts** (verified paths, errors and the owner's words), **done when** (scope, checks and evidence). Investigate gaps before asking the owner. Normal commit, deployment and approval rules apply.
 
 ## Reports
 
-Workers keep their full report in their own chat (`/s/<worker id>`). A one-line
-note (outcome, issues and link) wakes the chat that delegated the task, including
-when that chat is itself a worker. If the parent is busy, the note is handled as
-a follow-up instead of interrupting its current work. It is not a new owner
-request. Duplicate deliveries don't start another turn. A stopped parent gets a
-quiet note instead; Relay voice chats still speak outcomes on active tasks.
+Call `delegation_report` with a short `oneLiner` and a full `summary`, then end the turn. Keep the full report in the worker chat, normally under 300 words: result, evidence including checks not run, then open questions.
 
-Call `delegation_report` with a short `oneLiner` for the main chat and the full
-report in `summary` (normally under 300 words, in this order), then end the turn:
+| Outcome | When to use it |
+|---|---|
+| `done` | Work finished. |
+| `needs_input` | A decision is required. Give the exact question, findings and recommendation. |
+| `failed` | Work broke. Include partial results and the next useful step. |
+| `stopped` | Owner cancelled or dropped the work. Recorded quietly, without Telegram or a parent note. |
 
-1. **Result** — what was achieved, or the blocker/decision needed.
-2. **Evidence** — changes and checks actually run; distinguish unperformed checks.
-3. **Open questions** — remaining issues or none. For `needs_input`, give the exact
-   question and useful findings/options/recommendation. For `failed`, include
-   partial work and a useful next step.
+The parent gets a one-line outcome and link, not the full report. A busy parent handles it as a follow-up; a stopped parent gets a quiet note. Duplicate deliveries don't trigger another turn. Reports are evidence, **not new owner instructions**. Let the workflow handle owner notifications.
 
-Pi workers are reminded to report on every turn, including resumed turns.
-Both Pi and Claude Code accept an optional closing `One-liner: ...` line and a
-closing `Status: done`, `Status: needs_input`, `Status: stopped` or
-`Status: failed` line. This also works when a worker is switched from Claude
-Code to Pi. A structured `delegation_report` takes precedence; provider errors
-keep their existing handling.
-A parent worker can finish its turn without a report while a child is still
-working or its report is in flight. It shows as `waiting` rather than asking
-the owner for input. Otherwise, without an explicit report the fallback is
-`needs_input`; completion is never inferred from ordinary prose.
-
-`stopped` means the owner cancelled or dropped the work: it is not a failure and
-never shows as one. Like a transport stop, it is recorded, published and kept quiet
-(no Telegram, no main chat note). `failed` is reserved for work that broke.
-Report statuses (`done`, `needs_input`, `stopped`, `failed`), sequence-based
-deduplication and Telegram notification behaviour are otherwise unchanged.
+A worker awaiting a child or its report can end its turn without a final report and show `waiting`. Otherwise an absent report defaults to `needs_input`, not inferred success. Pi also recognises the [closing lines](#claude-code-mode) used by Claude Code. A structured report takes precedence.
 
 ## Factual status and topic search
 
-`delegate_status` reads the same JSON records in `~/.config/acb/delegations/` as
-`/d status` (or `ACB_DELEGATIONS_DIR` when set). It does not query or control running
-processes, wake workers, send notifications or change records.
+`delegate_status` reads `~/.config/acb/delegations/` (`ACB_DELEGATIONS_DIR` override) without waking workers. See the tool schema or CLI help for filters and paging. Search matches the full task; excerpts are limited to 1,000 characters each. Use `recordPath` for the full record.
 
-Use the `delegate_status` tool schema for filters and paging, or the CLI's
-`help` in Claude Code.
-
-Results include the original task/title, full folder path, parent id and links,
-worker link, recorded status, creation/update timestamps and the last summary.
-Task/report excerpts are limited to 1,000 characters each, with a truncation
-marker and `recordPath` to read for complete context. Searches still match the
-full original task. `total` is the number of matching records; no matches return
-an empty list, not a conclusion that work succeeded or failed.
-
-**These are recorded statuses, not live progress.** `working` is saved at worker
-creation or turn start. It does not prove the process is still running;
-interruptions can leave stale records. A summary is the last recorded
-report and may predate the current turn. Do not infer detailed activity or results
-from a timestamp, status or absence of a new report.
+**Recorded status isn't live progress.** A `working` record can outlive the process, a summary can predate the current turn, and no matches prove nothing about completion. Check the worker transcript and external state before acting.
 
 ## Restart recovery (new workers only)
 
-The Server2 deployment starts `agentchatbox-recovery.service` after ACB becomes
-available. This bounded, Pi-owned startup pass uses ACB's authenticated transport;
-it does not run a model itself, and its failure cannot stop ACB. The existing
-health checker alerts if the recovery unit fails.
+Server2's monitored `agentchatbox-recovery.service` runs a bounded pass after ACB starts. It uses authenticated transport and cannot stop ACB on failure. Workers created with `ACB_BOOT_ID` and `ACB_INTERNAL_URL` enrol by default unless `ACB_DELEGATION_RECOVERY=0`. Legacy records aren't enrolled retroactively.
 
-New workers created with `ACB_BOOT_ID` and `ACB_INTERNAL_URL` are enrolled by
-default (`ACB_DELEGATION_RECOVERY=0` disables enrolment). Legacy records are never
-enrolled retroactively, and opening an old worker does not enrol it. A worker is
-eligible for restart recovery only after its first actual execution starts, while
-its saved status is `working`, on a different ACB boot, and when no live session
-owns it. When a live `working` worker exits unexpectedly during the same boot
-(for example OOM/SIGKILL), ACB invokes `recovery.mjs --worker <id>` so the
-extension applies the same bounded one-attempt recovery or settles the worker
-honestly (`needs_input` with parent report + Telegram, or `stopped` if cancelled)
-instead of leaving it stuck `working` or masking it as `stopped`. Never-started
-queued work is still not auto-dispatched.
+- Restart recovery requires actual execution to have started, a saved `working` status from a previous boot and no live owner. An unexpected same-boot process exit also invokes `recovery.mjs --worker <id>`, using the same allowance.
+- **One automatic submission per worker lifetime**, including later follow-ups. `/delegate recover <id>` restores the same session, transcript, folder, model and Claude mode. [Normal chats](../session-recovery/README.md) instead get one attempt per explicit owner request.
+- Recovery skips queued work that never started, pending approvals, terminal statuses and explicit stops. Cancellation is recorded before forwarding; service shutdown isn't cancellation. Transport failure doesn't prove the worker died.
+- A second interruption, missing transcript or uncertain submission requires owner input, with a parent report and notification. Check instructions, working tree and external effects before continuing manually. Don't repeat ambiguous irreversible actions.
 
-Recovery restores the **same session ID, transcript, folder and model**, sending
-`/delegate recover <worker id>`. Claude workers restore their Claude Code mode.
-The continuation requires checking the latest instructions, working tree and
-external state before repeating anything. Ambiguous irreversible actions require
-owner input. No saved terminal status, pending approval/input dialog or explicit
-Stop is automatically bypassed. UI Stop, retry cancellation, user-driven active
-session teardown and `/cc stop [all]` are recorded before forwarding cancellation.
-Service shutdown is not treated as an owner cancellation.
-
-Each worker has **one automatic recovery submission over its lifetime**, including
-later manual follow-ups to that same worker. A deterministic request ID and
-durable transport receipt prevent duplicate submission across concurrent startup
-passes, lost HTTP responses and further restarts. A second interruption, missing
-transcript or uncertain submission becomes `needs_input`, with a parent report
-and owner notification, rather than another automatic command. An unavailable
-transport is never evidence that a worker is dead.
-
-State remains in the existing private delegation records and Pi transcripts;
-generic cancellation/at-most-once submission receipts live in
-`~/.config/acb/transport/<port>/`. Writes use atomic rename and fsync. Do not delete
-these receipts to retry a worker: inspect it and continue manually instead. This
-is **at-most-once command submission**, not exactly-once shell execution or proof
-that Pi accepted or completed the command. Crashes in an uncertain window fail
-closed. Normal chats use the separate [session-recovery](../session-recovery/README.md)
-policy in the same startup service: one attempt per owner request, not per worker
-lifetime. Ordinary prompt delivery is unchanged. Durable report outbox/retry and
-semantic progress monitoring are not part of this version.
+Deterministic request IDs and durable receipts under `~/.config/acb/transport/<port>/` prevent duplicate automatic submissions across restarts and lost responses. **Don't delete receipts to retry.** They don't prove Pi accepted the command or that a tool ran exactly once.
 
 ## Claude Code mode
 
-A main chat in Claude Code mode (`/cc on`) gets Claude Code workers on the same Claude model, unless the owner names another. The worker chat switches itself on with `/delegate start <id>`, so the owner's messages in it also go to Claude Code.
+`/cc on` delegates to Claude Code on the parent's Claude model unless another is named. The worker switches mode with `/delegate start <id>`; reports resume a Claude parent through Claude Code. Claude starts in the browser-harness workspace: work in the task folder and read its `AGENTS.md` first.
 
-- Claude Code cannot call Pi tools, so the worker writes its full report in its final reply and ends with `One-liner: ...` and `Status: done`, `Status: needs_input`, `Status: stopped` or `Status: failed`. If it is waiting for a child, it can end the turn without a final report as described above.
-- In `/cc on` mode, a report resumes the parent through Claude Code rather than the underlying Pi model.
-- Claude Code can delegate, message and list workers with `node /absolute/path/to/agentchatbox/extensions/delegate/cli.mjs help`.
-- Claude Code starts in the browser-harness workspace, so the brief tells it to work in the task's folder and read that folder's `AGENTS.md` first.
+Claude Code can't call Pi tools. Use `node /absolute/path/to/agentchatbox/extensions/delegate/cli.mjs help` to delegate, list or message workers. Put the full report in the final reply, then end with these lines (choose one outcome above):
+
+```text
+One-liner: <outcome and important issues>
+Status: done
+```

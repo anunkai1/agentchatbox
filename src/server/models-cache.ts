@@ -1,24 +1,7 @@
 /**
- * Boot-time probe of `pi --mode rpc` `get_available_models`.
- *
- * Single source of truth for which chat models the picker advertises.
- * Per the transport-layer rule (AGENTS.md), ACB does not maintain its
- * own model list — it asks `pi` for what it knows (SDK built-ins + the
- * user's `~/.pi/agent/models.json`) and serves that. Adding a model:
- * put it in `models.json`. Removing one: delete it from there. ACB's
- * picker is a pure mirror.
- *
- * Why a separate probe and not a per-call RPC: get_available_models is
- * expensive (a `pi` boot + AgentSession construction + registry
- * enumeration — roughly half a second) and stable (the registry only
- * changes when models.json is edited or the SDK is updated, both of
- * which require an ACB restart anyway). One probe at boot, one cache,
- * one source of truth.
- *
- * The probe is fire-and-forget at boot; /api/models is always
- * responsive. If the probe fails (no provider key, pi crash, etc.)
- * the cache stays empty and /api/models returns an empty list — the
- * fix is to address the underlying issue and restart.
+ * Cache Pi's get_available_models result to avoid spawning Pi for every
+ * picker request. Background refreshes keep the last usable catalogue if
+ * discovery fails or returns nothing. See index.ts for scheduling.
  */
 
 import { readFileSync } from "node:fs";
@@ -234,10 +217,8 @@ export const modelsCache = new ModelsCache();
  * current model) but pi requires both flags at spawn time and validates
  * the modelId against the registry.
  *
- * Walks SDK_PROVIDERS, returning the first one with both a configured
- * API key and at least one model in the SDK's static registry. Doesn't
- * enumerate the user's `~/.pi/agent/models.json` here — pi does that
- * itself once it's spawned.
+ * Prefer an authenticated SDK provider, then try models.json and
+ * models-store.json so custom-only installations can bootstrap too.
  */
 export function pickBootProbe(
 	piAgentDir = join(homedir(), ".pi", "agent"),
