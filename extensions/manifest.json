@@ -7,7 +7,8 @@
 		"venice-no-system-prompt",
 		"antigravity-thinking",
 		"claude-delegate",
-		"delegate"
+		"delegate",
+		"fast-compaction"
 	],
 	"server2Only": [
 		"usage-guard",
