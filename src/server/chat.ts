@@ -1,35 +1,4 @@
-import { deleteIndexedSession } from "./search/index.js";
-/**
- * WebSocket endpoint: /api/chat
- *
- * Thin pipe between a browser WebSocket and a `pi --mode rpc` child
- * process. The server:
- *   1. accepts a WS connection
- *   2. waits for the client's first `init` message (provider, model,
- *      thinking level, optional sessionId to resume)
- *   3. asks the session registry for a session — reattaching to a
- *      still-live one if `init.sessionId` matches, otherwise spawning
- *      a fresh `pi --mode rpc` child (see session-registry.ts)
- *   4. forwards every parsed NDJSON line from `pi`'s stdout to the
- *      browser as `{type:"event", event:<line>}` — verbatim, the same
- *      event stream the TUI would see
- *   5. translates client messages into `pi` RPC commands and writes
- *      them to the child's stdin
- *   6. on disconnect, DETACHES rather than kills the child — the agent
- *      keeps running. The registry reaps it only after it has gone idle
- *      (turn ended) AND stayed unattached past a grace period, so
- *      backgrounding the tab on Android no longer interrupts work.
- *
- * Session resume / new-session respawn the child. The server replays
- * the prior transcript as a single `{type:"transcript", ...}` server
- * message before the live events flow; a reattach to a mid-turn
- * session also replays the buffered current-turn events.
- *
- * This is the whole "agent" — the actual coding-agent logic is running
- * inside the `pi` subprocess. The agentchatbox server is the transport
- * layer, nothing more. The registry makes that transport reattachable;
- * it does not add agent logic.
- */
+/** /api/chat validates browser messages and routes them to the session registry and Pi. */
 
 import { spawn } from "node:child_process";
 import type { Server as HttpServer, IncomingMessage } from "node:http";
@@ -59,6 +28,7 @@ import {
 } from "./projects.js";
 import { resolvePromptImages } from "./prompt-images.js";
 import { ProtocolError, parseClientMessage } from "./protocol-validation.js";
+import { deleteIndexedSession } from "./search/index.js";
 import { isAllowedWsOrigin, isAuthenticatedRequest } from "./security.js";
 import { sessionDelegation } from "./session-delegations.js";
 import {
@@ -82,15 +52,6 @@ import {
 } from "./session-registry.js";
 import { safeUnref } from "./util.js";
 
-/**
- * Heartbeat interval. Every connection gets a ws-level ping every
- * HEARTBEAT_INTERVAL_MS; if no pong comes back before the next tick we
- * terminate the socket. This is what catches the Android case: when the
- * OS backgrounds the tab it suspends JS, so the browser stops responding
- * to ping frames, and we forcibly close the dead connection so the
- * registry can detach the view (NOT kill the agent). The client's own
- * watchdog also pings at the app level.
- */
 const HEARTBEAT_INTERVAL_MS = 20_000;
 
 // Module-level reference to the chat WS server, set once in mountChatWs.
@@ -330,7 +291,10 @@ function attachInitialSession(ws: PiSocket, first: Extract<ClientMessage, { type
 		const fallback = available
 			? { provider: available.provider, modelId: available.id }
 			: pickBootProbe();
-		if (!fallback) throw new ProtocolError("no authenticated model is available");
+		if (!fallback)
+			throw new ProtocolError(
+				"no authenticated model is available; run `pi auth login <provider>` as the server user",
+			);
 		defaulted = { ...defaulted, ...fallback };
 	}
 	// A level the user set for this model beats the project defaults.
@@ -452,9 +416,6 @@ function handleConnection(ws: PiSocket): void {
 			});
 	});
 
-	// Detach on disconnect — the agent keeps running. The registry reaps
-	// it later only if it goes idle and stays unattached. This is the line
-	// that used to read `ws._pi?.kill()` and interrupted every phone lock.
 	ws.on("close", () => {
 		clearTimeout(initTimer);
 		const bound = ws._session;
@@ -562,17 +523,6 @@ async function onClientMessage(
 			break;
 		}
 		case "setModel": {
-			// Stash the request in session.pendingModel and send the RPC.
-			// Do NOT update session.init here — that is the job of
-			// session-registry.ts's onEvent, which only mutates init when
-			// pi's `set_model` response comes back with `success: true`.
-			// The old optimistic update was the bug behind silent-fail
-			// model switches: when pi rejected an id (e.g. a model
-			// advertised in EXTRA_MODELS but not registered with pi's
-			// model-registry, or a typo), session.init was already
-			// pointing at the rejected model, so a refresh/reconnect
-			// made the picker lie about the current model and the next
-			// prompt still went to the old one.
 			session.pendingModel = { provider: msg.provider, modelId: msg.modelId };
 			pi.send({ type: "set_model", provider: msg.provider, modelId: msg.modelId });
 			break;
@@ -724,19 +674,10 @@ async function onClientMessage(
 			break;
 		}
 		case "getCapabilities": {
-			// Pure forward: ask the live pi child for its loaded commands /
-			// skills / extensions. The response is reshaped to
-			// {type:"capabilities"} in session-registry.ts (it must be
-			// intercepted there because a `response` with success:true would
-			// otherwise be dropped as a noisy ack before reaching the client).
 			session.pi.send({ type: "get_commands" });
 			break;
 		}
 		case "getSessionStats": {
-			// Pure forward: ask pi for `get_session_stats` so the browser can
-			// render the context-window fill meter. The response is reshaped
-			// to {type:"sessionStats"} in session-registry.ts (same
-			// success-ack-interception reason as getCapabilities above).
 			session.pi.send({ type: "get_session_stats" });
 			break;
 		}

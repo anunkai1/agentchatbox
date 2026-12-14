@@ -1,38 +1,7 @@
-import { refreshSearchIndex } from "./search/index.js";
 /**
- * Detachable session registry — the "tmux for the agent" layer.
- *
- * THE PROBLEM THIS SOLVES
- *
- * Previously one `pi --mode rpc` child was bound 1:1 to a WebSocket
- * connection, and `ws.on("close")` killed the child. On Android, the
- * OS suspends JS the moment you background/lock the tab; within ~20s
- * the heartbeat notices, the server terminates the socket, and the
- * close handler SIGTERMs the agent — interrupting whatever it was
- * doing. Reconnect only rebuilt the pipe to a freshly spawned (idle)
- * child; the in-flight work was gone.
- *
- * THE FIX
- *
- * Decouple the agent's lifetime from the connection's. The registry
- * owns every live `pi` child, keyed by session id. A WebSocket is just
- * a *view* that attaches and detaches:
- *
- *   - disconnect  → detach the view. The child keeps running. If no turn
- *                   or broader agent run is active AND nothing reattaches
- *                   within IDLE_GRACE_MS, only THEN is it killed. Active
- *                   and between-turn children are never killed — that
- *                   would be the very interruption we are fixing.
- *   - reconnect   → reattach to the still-live child (same session id),
- *                   replay the on-disk transcript, and — if the agent
- *                   is mid-turn — replay the buffered current-turn
- *                   events so the streaming UI reconstructs exactly.
- *
- * This is transport-layer plumbing (process lifetime + event routing),
- * NOT agent logic. The actual agent still lives entirely inside the
- * `pi` subprocess; nothing crosses the transport boundary that didn't
- * before. It fits the "transport layer only" rule: we are making the
- * pipe reattachable, no smarter.
+ * The registry owns Pi processes, not browser connections. Disconnecting
+ * detaches the view without interrupting work. Reconnecting replays the
+ * transcript and any in-flight events not yet saved by Pi.
  */
 
 import { randomUUID } from "node:crypto";
@@ -59,18 +28,11 @@ import { config, getServerApiKey } from "./config.js";
 import { log } from "./logger.js";
 import { readModelThinking } from "./model-thinking.js";
 import { type PiProcess, spawnPi } from "./pi-process.js";
+import { refreshSearchIndex } from "./search/index.js";
 import { browserReplayMessage, readPiSessionMessages } from "./session-list.js";
 import { safeUnref } from "./util.js";
 
-/**
- * Grace period before an idle, detached session is reaped. An idle
- * session has no active turn AND no active agent run (`busy=false` and
- * `streaming=false`) and has no WebSocket attached. A session that is
- * working or between turns in a multi-turn run is NEVER reaped,
- * regardless of age — killing it would interrupt work,
- * which is the bug this module exists to prevent. Override via the
- * AGENTCHATBOX_IDLE_GRACE_MS env var.
- */
+/** Only idle, detached sessions can be reaped. Capacity pressure can shorten this grace period. */
 const IDLE_GRACE_MS = Number(process.env.AGENTCHATBOX_IDLE_GRACE_MS ?? 5 * 60_000);
 
 /**
@@ -183,21 +145,7 @@ export interface LiveSession {
 	 * it changes, so a browser that attaches later (page refresh, reconnect)
 	 * would never learn it without a replay from here. */
 	statusFrames: Map<string, Record<string, unknown>>;
-	/**
-	 * The model the user just clicked via setModel, awaiting pi's
-	 * confirmation. The chat.ts handler stashes the request here and we
-	 * apply it to `init` only when the matching pi RPC response comes back
-	 * with `success: true`. Thinking changes use the serialized fields below.
-	 * Pessimistic:
-	 * if pi rejects the switch (e.g. a model id advertised in
-	 * EXTRA_MODELS but not registered in pi's model-registry — see
-	 * providers.ts for the drift history), we leave `init` pointing
-	 * at the model pi is actually using, so a reattach reports
-	 * reality and subsequent prompts go to the right place. The
-	 * pre-fix code updated `init` BEFORE pi's response, so a failed
-	 * `set_model` made the picker lie about the current model and
-	 * prompts kept going to the old one — silent-fail mode.
-	 */
+	/** Keep `init` on the confirmed model until Pi accepts the switch, even across reconnects. */
 	pendingModel: { provider: string; modelId: string } | null;
 	/** The sole set_thinking_level RPC currently awaiting a response. */
 	pendingThinking: ThinkingLevel | null;
@@ -504,7 +452,7 @@ class SessionRegistry {
 		}
 		if (!getServerApiKey(init.provider)) {
 			throw new Error(
-				`no API key for provider "${init.provider}" — set one in .env or pick a different provider`,
+				`Not signed in to ${init.provider}. Run \`pi auth login ${init.provider}\` as the server user or choose another provider.`,
 			);
 		}
 		const pi = spawnPi({
@@ -1003,15 +951,6 @@ class SessionRegistry {
 			return;
 		}
 
-		// pi's `get_session_stats` response. We only forward the
-		// `contextUsage` field (tokens / contextWindow / percent) — the
-		// browser accumulates the cumulative token+cost totals itself from
-		// per-turn message_end events, so resending them would just double-
-		// count. contextUsage is undefined when pi can't compute it (no model,
-		// or right after a compaction with no post-compaction reply yet); we
-		// surface that as null so the client can render a neutral `?` state
-		// instead of a stale bar. Intercepted here (before the success-ack
-		// drop below) for the same reason as get_commands.
 		if (line.type === "response" && line.command === "get_session_stats") {
 			const data = line.data as
 				| {
@@ -1029,11 +968,6 @@ class SessionRegistry {
 			deliver(session.ws, {
 				type: "sessionStats",
 				contextUsage: (data?.contextUsage ?? null) as ContextUsage | null,
-				// Forward the cumulative token totals + cost too, so the client can
-				// seed its display on a fresh page load instead of resetting to 0
-				// (the client accumulates these live from message_end, but that
-				// only captures events seen SINCE the page opened — a refresh wiped
-				// everything before it). These are pi's ground-truth session totals.
 				tokens: data?.tokens,
 				cost: typeof data?.cost === "number" ? data.cost : undefined,
 			});
@@ -1332,25 +1266,7 @@ class SessionRegistry {
 		safeUnref(session.idleTimer);
 	}
 
-	/**
-	 * Send `get_state` on a bounded retry schedule until the session is
-	 * ready. pi doesn't ack get_state until its AgentSession is
-	 * constructed, so a single send isn't enough. Bounded attempts
-	 * prevent an unbounded loop on a wedged child; the configurable default is
-	 * 30s because cold restarts can resume multi-megabyte sessions while every
-	 * extension initialises. The exit handler
-	 * sends the error frame in that case.
-	 *
-	 * Also short-circuits when the child has died (`session.pi.killed`,
-	 * which the exit handler in pi-process.ts flips to true the moment
-	 * the child goes away). Without this check, the retry timer kept
-	 * firing send() against a closed pipe for the full ~10s budget
-	 * even after the exit handler had already sent the error frame.
-	 * Today that wasted work is silent (the noop stdin error listener
-	 * + send()'s killed-guard mean nothing observable happens), but it
-	 * also means a dead-session detection took the full retry budget;
-	 * this check makes the failure mode prompt and explicit.
-	 */
+	/** Pi may not answer `get_state` until session and extension initialisation finishes. */
 	private requestSessionId(session: LiveSession): void {
 		const intervalMs = 200;
 		const maxAttempts = Math.ceil(config.piReadyTimeoutMs / intervalMs);
@@ -1358,14 +1274,8 @@ class SessionRegistry {
 		const send = (): void => {
 			if (session.ready || session.pi.killed) return;
 			if (attempts >= maxAttempts) {
-				// pi never answered get_state within the configured ceiling. Kill
-				// it so it doesn't leak: a fresh child with no id yet is
-				// invisible to the idle reaper (needs a session id) and was
-				// previously missed by killAll() (only walked `entries`). The
-				// `pending` set now keeps it reachable. Deliver the error to
-				// the attached view BEFORE kill() nulls session.ws; the exit
-				// handler's own !ready error frame then no-ops (deliver(null))
-				// so the client gets exactly one message.
+				// A child without an ID can't be reaped. Report the timeout before
+				// kill() clears session.ws so the exit handler won't send a second error.
 				log.warn("pi never became ready; killing", { pid: session.pi.pid });
 				deliver(session.ws, {
 					type: "error",

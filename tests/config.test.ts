@@ -1,20 +1,5 @@
-/**
- * config.ts — provider key resolution.
- *
- * `getServerApiKey` is the single source of truth for a provider's API
- * key: it reads `pi`'s auth.json (the file `pi auth login`/`logout`
- * writes), NOT process.env. This keeps ACB in lockstep with `pi`'s own
- * auth state — a `logout` removes the provider from the picker and from
- * the spawned-children env on the next request, with no ACB restart and
- * no second key store to drift out of sync.
- *
- * These tests point AGENTCHATBOX_PI_AUTH_FILE at a temp auth.json so the
- * suite is hermetic: it does NOT read (or depend on) the operator's real
- * ~/.pi/agent/auth.json. (Previously the suite set *_API_KEY env vars,
- * which stopped affecting getServerApiKey once it moved to auth.json —
- * the tests passed only on machines whose real auth.json happened to
- * lack those providers, and failed here.)
- */
+/** Use a temporary Pi auth store, never the operator's credentials. */
+import { spawnSync } from "node:child_process";
 
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -112,6 +97,18 @@ describe("getServerApiKey — auth.json is the single source of truth", () => {
 		const { getServerApiKey } = await import("../src/server/config.js");
 		expect(getServerApiKey("deepseek")).toBeUndefined();
 	});
+});
+
+it("loads production settings from .env before any import reads server config", () => {
+	const envFile = join(authDir, ".env");
+	writeFileSync(envFile, "NODE_ENV=production\n");
+	const result = spawnSync(process.execPath, ["--import", "tsx", "src/server/index.ts"], {
+		// Invalid session limit prevents startup even if the production guard is missed.
+		env: { DOTENV_CONFIG_PATH: envFile, AGENTCHATBOX_MAX_LIVE_SESSIONS: "0" },
+		encoding: "utf8",
+		timeout: 5000,
+	});
+	expect(result.stderr).toContain("AGENTCHATBOX_PROXY_TOKEN is required in production");
 });
 
 describe("proxyToken configuration", () => {

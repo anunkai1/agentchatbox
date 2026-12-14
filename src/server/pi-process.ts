@@ -46,15 +46,6 @@ export interface PiProcessEvents {
 	error: [err: Error];
 }
 
-/**
- * Strongly-typed wrapper over a `pi --mode rpc` child process.
- *
- * Usage:
- *   const pi = spawnPi({ ... });
- *   pi.on("event", (e) => { ... });           // forward to WS
- *   pi.send({ type: "prompt", message: "hi" }); // WS message → stdin
- *   pi.kill();                                  // on WS close
- */
 export declare interface PiProcess {
 	on<U extends keyof PiProcessEvents>(
 		event: U,
@@ -63,8 +54,6 @@ export declare interface PiProcess {
 	emit<U extends keyof PiProcessEvents>(event: U, ...args: PiProcessEvents[U]): boolean;
 }
 
-// merging this interface into the class is the canonical TS pattern for
-// strongly typing the inherited EventEmitter on/emit overloads.
 // biome-ignore lint/suspicious/noUnsafeDeclarationMerging: intentional — merges the PiProcess interface into the class to type the inherited EventEmitter on/emit overloads.
 export class PiProcess extends EventEmitter {
 	private readonly child: ChildProcessWithoutNullStreams;

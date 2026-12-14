@@ -1,17 +1,4 @@
-/**
- * agentchatbox client — pi-CLI renderer.
- *
- * The browser no longer runs the pi Agent. It opens a WebSocket to /api/chat
- * and renders the events the server sends. This file is now the orchestrator:
- *
- *   - Module wiring (registers the cross-module shell handlers in render.ts)
- *   - Boot: probe the server, open the WebSocket, hook the dispatch loop
- *   - `onEvent`: turns Agent events into DOM updates
- *   - History (↑/↓), handleSend, sendAsUser
- *
- * The actual rendering lives in render.ts, slash commands in slashes.ts,
- * voice/file-attach in voice.ts, and the DOM helpers in dom.ts.
- */
+/** Browser startup, chat navigation and event dispatch. */
 
 import type {
 	AssistantMessage,
@@ -1605,12 +1592,7 @@ async function boot(): Promise<void> {
 		}
 	}
 
-	// Build the WS client FIRST so the shell-handler closures below
-	// capture a real `ChatClient` instead of a module-level `let` that
-	// happens to be `undefined` at registration time. (Old code
-	// declared `let chatClient` at module scope and registered the
-	// shell handlers before `createChatClient()` ran — the closures
-	// would have crashed if any handler fired during boot.)
+	// Create the client before registering handlers that can fire during boot.
 	const chatClient = createChatClient();
 	let mainReady = false;
 	const viewingRelay = () => Boolean(state.sessionId && relaySessions.has(state.sessionId));

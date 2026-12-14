@@ -1,20 +1,13 @@
 /**
- * Shared types between client and server.
- *
- * The client (in the browser) talks to the server (Node) using these shapes.
- *
- * Transport: a single WebSocket at `/api/chat` — the client sends prompts,
- * the server forwards every `pi --mode rpc` event as JSON.
- *
- * The `/api/chat` WS protocol is a thin envelope around the upstream
- * `pi --mode rpc` protocol (see /usr/lib/node_modules/@earendil-works/
- * pi-coding-agent/docs/rpc.md). Every line of `pi`'s stdout is forwarded
- * to the browser as `{type: "event", event: <line>}` — the same
- * `pi` event the TUI would see, unchanged.
+ * /api/chat uses one JSON object per WebSocket message. Send `init` first
+ * and wait for `ready` before prompting. On reattach, `ready` precedes
+ * transcript and in-flight replay. The registry handles Pi responses and
+ * strips image bytes from browser events; this isn't a raw RPC stream.
  */
 
 import type { AgentEvent } from "@earendil-works/pi-agent-core";
 import type { Message } from "@earendil-works/pi-ai";
+import type { ThinkingLevel } from "./thinking.js";
 
 // ---------------------------------------------------------------------------
 // Projects (selectable workspaces, each with its own AGENTS.md + cwd)
@@ -51,79 +44,6 @@ export interface UploadResponse {
 export interface TranscribeResponse {
 	text: string;
 }
-
-// ---------------------------------------------------------------------------
-// WebSocket protocol for /api/chat
-// ---------------------------------------------------------------------------
-//
-// Wire format: one JSON object per message. No envelopes.
-//
-// Handshake: the client must send `{type:"init",...}` as its FIRST message
-// after the WS opens. The server uses it to spawn a `pi --mode rpc` child
-// with the right provider, model, thinking level, and (optionally) resume
-// a session by id. After the init, the server sends `{type:"ready"}` so
-// the client knows the child is up; from then on, pi events flow as
-// `{type:"event", event: <line>}`.
-//
-// Server → client:
-//   { type: "ready", modelId, provider, thinkingLevel, sessionId? }
-//       after the child is spawned and we've gotten its first `session`
-//       line. Lets the client know the model/thinking it should display.
-//   { type: "event", event: <piRpcLine> }
-//       every parsed NDJSON line from `pi`'s stdout, verbatim.
-//   { type: "sessions", sessions: SessionSummary[] }
-//       response to client.listSessions()
-//   { type: "transcript", sessionId, messages: Message[] }
-//       on resume: the prior transcript replayed before live events flow
-//   { type: "error", message }
-//
-// Note: there is no separate "sessionResumed" message. newSession /
-// resumeSession respawn the `pi` child, which re-emits `ready` (and
-// `transcript` for resume) — the client reacts to those.
-//       unrecoverable error (child spawn failed, etc.)
-//   { type: "ping" }
-//       heartbeat sent every ~20s. The client uses it to detect
-//       dead connections (e.g. Android killing the WS when the tab
-//       is backgrounded) — if no message arrives for ~40s the client
-//       treats the socket as wedged and reconnects.
-//
-// Client → server:
-//   { type: "init", provider, modelId, thinkingLevel, sessionId? }
-//       FIRST message after open. Spawns the `pi` child.
-//   { type: "prompt", text, images?, streamingBehavior? }
-//       send a user prompt (with optional images). Translated to the
-//       `pi` `prompt` RPC command; with streamingBehavior "steer", pi
-//       itself starts a run when idle or queues a steer mid-run.
-//   { type: "abort" }
-//       abort the current run. Translated to `pi` `abort`.
-//   { type: "compact", customInstructions? }
-//       compact the context now (summarize older turns). Translated
-//       to the `pi` `compact` RPC; pi aborts any in-flight run first,
-//       streams compaction_start/end events, then settles idle.
-//   { type: "setModel", modelId, provider }
-//       in-process model switch. Translated to `pi` `set_model`.
-//   { type: "setThinking", level }
-//       in-process thinking level change. Translated to `pi`
-//       `set_thinking_level`.
-//   { type: "listSessions" }
-//       request the list of saved sessions (server reads the JSONL
-//       directory; replies with `{type:"sessions",...}`).
-//   { type: "resumeSession", sessionId }
-//       kill current child, spawn `pi --session <id>`, replay
-//       transcript, then forward live events. The new child emits a
-//       fresh `ready` (and a `transcript` replay) the client reacts to.
-//   { type: "newSession" }
-//       kill current child, spawn a fresh one (no --session). The new
-//       child emits a fresh `ready` the client reacts to.
-//   { type: "renameSession", name }
-//       Translated to `pi` `set_session_name`.
-//   { type: "moveSession", sessionId, projectId }
-//       re-file an existing conversation under another project folder
-//       (the sidebar's folder button). The server stops any live child,
-//       relocates + rewrites the session JSONL, then continues the chat
-//       in the target project's cwd.
-//
-import type { ThinkingLevel } from "./thinking.js";
 
 export type { ThinkingLevel };
 
@@ -312,12 +232,8 @@ export type ServerMessage =
 			thinkingLevel: ThinkingLevel;
 	  }
 	| { type: "capabilities"; commands: PiCommand[] }
-	/** Reply to getSessionStats: pi's `get_session_stats` context-usage
-	 * (and the token totals it computes server-side). We only forward the
-	 * `contextUsage` field — the client already accumulates token/cost totals
-	 * itself from per-turn `message_end` events, so the rest would be
-	 * redundant. `contextUsage` is null when pi couldn't compute it (no
-	 * model set, or right after compaction with no post-compaction reply yet). */
+	/** Replace local counters with Pi's cumulative totals when present.
+	 * A null contextUsage means unknown, not empty (e.g. after compaction). */
 	| {
 			type: "sessionStats";
 			contextUsage: ContextUsage | null;
@@ -390,17 +306,7 @@ export type ClientMessage =
 	 * pi RPC for it.
 	 */
 	| { type: "setSessionPinned"; sessionId: string; pinned: boolean }
-	/**
-	 * Delete ANY session (not just the current one) by id. The server
-	 * removes the session's JSONL file (pi's own persistence format) and
-	 * clears any pin for it, then rebroadcasts the session list to every
-	 * connected client so the row vanishes from every sidebar. The client
-	 * that issued the delete is responsible for starting a new chat if it
-	 * deleted the currently-active session (the server has no notion of
-	 * which session a given WS is "viewing" beyond the live pi child it's
-	 * bound to, and killing that child here would surprise other tabs
-	 * reattached to the same session).
-	 */
+	/** The server stops the live session before deleting its transcript and notifies its view. */
 	| { type: "deleteSession"; sessionId: string }
 	/**
 	 * Fork (branch) a session into a new one. The server copies the
@@ -468,8 +374,4 @@ export type ClientMessage =
 	| { type: "deleteProject"; id: string }
 	| { type: "reorderProjects"; order: string[] };
 
-// Re-export the AgentEvent union so existing client code that imports
-// `AgentEvent` from this file keeps working. The client doesn't use
-// AgentEvent directly (the wire format is whatever `pi` emits), but
-// some files still import the type for renderer-side switch coverage.
 export type { AgentEvent };

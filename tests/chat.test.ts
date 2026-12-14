@@ -1,14 +1,8 @@
 /**
  * chat.ts — WebSocket ↔ `pi --mode rpc` pipe.
  *
- * The server no longer runs an in-process Agent; it spawns `pi` as a
- * child process and forwards its NDJSON. These tests verify the
- * pipe works end-to-end by pointing PI_BIN at a fake-pi script that
- * emits canned NDJSON. No real LLM key needed.
- *
- * Each test gets its own fake-pi script in a temp file. The
- * server's config is mutated via process.env.PI_BIN before the
- * chat module is imported.
+ * Each test sets PI_BIN before importing the server to exercise the
+ * bridge with a fake Pi process and no live provider.
  */
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -835,7 +829,7 @@ done
 }
 
 describe("mountChatWs — pi subprocess pipe", () => {
-	it("emits ready after the first session line, then forwards pi events", async () => {
+	it("emits ready after get_state identifies the session, then forwards Pi events", async () => {
 		const { mountChatWs } = await import("../src/server/chat.js");
 		mountChatWs(server!);
 
@@ -869,6 +863,13 @@ describe("mountChatWs — pi subprocess pipe", () => {
 			close();
 		}
 	}, 30_000); // First test to import chat.js; under a full parallel run that import has timed out at 5s.
+
+	it("directs a signed-out provider to Pi login when spawning a session", async () => {
+		const { registry } = await import("../src/server/session-registry.js");
+		expect(() =>
+			registry.acquire({ provider: "openai", modelId: "m1", thinkingLevel: "off" }),
+		).toThrow(/pi auth login openai/);
+	});
 
 	it("relays Pi-owned dialogs and returns answers with their original IDs", async () => {
 		const dialogs = [
@@ -1705,10 +1706,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
 	});
 
 	it("drops pi's response ack frames before forwarding to the client", async () => {
-		// This is the "listSessions" case — server reads the disk
-		// directly, no child needed. We swap in an ack-only fake-pi
-		// that just emits a session line then acks. The test asserts
-		// the server's {type:"sessions"} reply comes through.
+		// listSessions is answered by the server, not by the fake Pi.
 		fakePiPath = makeFakePi("ack");
 		process.env.PI_BIN = fakePiPath;
 		vi.resetModules();
@@ -1737,7 +1735,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
 		}
 	});
 
-	it("sends an error when the child exits before emitting a session line", async () => {
+	it("sends an error when the child exits before readiness", async () => {
 		fakePiPath = makeFakePi("exit-before-session");
 		process.env.PI_BIN = fakePiPath;
 		vi.resetModules();

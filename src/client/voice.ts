@@ -1,16 +1,4 @@
-/**
- * Voice (TTS) and file/voice recording. The browser still owns these:
- *
- *   - speakText(): POST to /api/tts/stream, decode each arriving WAV chunk
- *     and schedule it on a Web Audio timeline, so playback starts as soon as
- *     the FIRST chunk is synthesized (not after the whole reply)
- *   - toggleSpeak(): per-message Long/Short button: play/stop the chosen
- *     message's audio
- *   - handleFileAttach(): POST to /api/upload, remember structured image
- *     references for multimodal models, and show attachment previews
- *   - handleVoiceRecord(): MediaRecorder → POST to /api/transcribe →
- *     paste the transcript into the input; cancelVoiceRecord() drops it
- */
+/** Chat read-aloud, voice notes and file attachments. */
 
 import {
 	MAX_PROMPT_IMAGE_BYTES,
@@ -111,13 +99,7 @@ let audioCtx: AudioContext | null = null;
  */
 const TTS_SCHEDULE_LEAD = 0.08;
 
-/**
- * The gapless queue: chunks of the current utterance that are scheduled but
- * haven't finished playing, plus the context time the NEXT chunk should start
- * at. Playback begins as soon as the first chunk is synthesized and each later
- * chunk is appended to the running timeline, rather than swapped into a media
- * element — which is what used to leave an audible gap between chunks.
- */
+/** Schedule successive chunks on one audio clock to avoid gaps. */
 let liveNodes: AudioBufferSourceNode[] = [];
 let nextStartAt = 0;
 
@@ -161,12 +143,7 @@ export function decodePcm16Samples(pcm: Uint8Array): Float32Array {
  */
 let streamEnded = false;
 
-/**
- * Tell Safari/iOS this page is playing *media* rather than ambient audio. Web
- * Audio is silenced by the hardware mute switch by default; the media elements
- * we used to play through weren't. Unsupported elsewhere — harmless no-op in
- * Chrome and Firefox.
- */
+/** On iOS the hardware mute switch silences ambient Web Audio, but not media playback. */
 function declarePlaybackAudioSession(): void {
 	const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
 	if (session) session.type = "playback";
@@ -225,11 +202,7 @@ function ttsEngineLabel(): string {
 	return e === "zonos3" ? "ZONOS3-Mini" : e.charAt(0).toUpperCase() + e.slice(1);
 }
 
-/**
- * Synthesize the given text via /api/tts and play it on the shared <audio>.
- * One call at a time — starting a new one stops the current playback.
- * `label` (e.g. "LongTTS") names the variant in the bottom status area.
- */
+/** A new utterance replaces the current one on the shared Web Audio timeline. */
 export async function speakText(text: string, label = "TTS"): Promise<void> {
 	// Strip markdown before synthesis: the raw text off the wire is full
 	// of **bold**, ### headings, ``` fences, [label](url) links, etc. that
@@ -987,8 +960,7 @@ export const END_OF_SPEECH_SILENCE_MS = 4_000;
 export const MANUAL_SILENCE_TIMEOUT_MS = 60_000;
 /**
  * Mic level (RMS, 0..1) that counts as speech. Deliberately low: if it is too
- * high a real recording is lost, if it is too low a noisy room just never times
- * out, which is the old behaviour (stop by button).
+ * high a real recording is lost; too low and a noisy room never times out.
  */
 const SPEECH_RMS_THRESHOLD = 0.01;
 

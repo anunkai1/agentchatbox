@@ -1,19 +1,4 @@
-import * as sessionSearch from "./search/index.js";
-/**
- * Agentchatbox server entry.
- *
- * Serves the built web UI from `public/`, exposes the upload
- * / transcribe endpoints under `/api/*`, and runs a per-connection
- * server-side pi Agent over WebSocket at `/api/chat`.
- *
- * Run in dev with `npm run dev` (concurrent server + client watcher).
- * Run in prod with `npm start` after `npm run build`.
- *
- * `dotenv/config` is imported here (not in config.ts) so the .env file
- * is loaded exactly once at process start, before any module reads
- * process.env. config.ts is a pure data module.
- */
-
+// Keep first: even indirect imports of config.ts read settings at module load.
 import "dotenv/config";
 
 import { execFile, execFileSync } from "node:child_process";
@@ -31,6 +16,7 @@ import { log } from "./logger.js";
 import { modelsCache } from "./models-cache.js";
 import { projectRoot } from "./paths.js";
 import { listProjects, readProjectInstructions } from "./projects.js";
+import * as sessionSearch from "./search/index.js";
 import { requireLocalAccess, securityHeaders } from "./security.js";
 import {
 	findPiSessionFile,

@@ -988,13 +988,7 @@ function makeAssistantActionBar(getMessage: () => PersistedMessage | null): HTML
 	return bar;
 }
 
-/**
- * An assistant reply's meta line: the timestamp on the left, then the fork and
- * share controls at the right edge of the same line. They used to sit at the
- * end of the reply's control row; the timestamp line is otherwise empty, so
- * they cost no extra line there, and the control row keeps just the
- * per-answer actions (copy / retry / continue) plus the voice strip.
- */
+/** Keep conversation actions beside the timestamp, separate from reply controls. */
 function makeAssistantMetaRow(
 	getMessage: () => PersistedMessage | null,
 	ts: number | undefined,
@@ -1019,13 +1013,6 @@ function makeAssistantMetaRow(
 	return row;
 }
 
-/**
- * An assistant reply's single control line: the voice strip
- * (Long / Med / Short) first, then the icon strip
- * (copy / retry / continue). The voice strip used to sit on a
- * line of its own above the icons; both now share one row and wrap onto a
- * second line only when the viewport is too narrow to hold both.
- */
 function makeAssistantControls(
 	getMessage: () => PersistedMessage | null,
 	voiceActions: HTMLElement,
@@ -1682,11 +1669,6 @@ export function toggleCapabilitiesPopover(): void {
 
 	box.append(el("h3", { text: "Loaded capabilities" }));
 
-	// Extensions section — commands grouped by owning package. This is
-	// what the pi TUI's [Extensions] list reflects: each installed
-	// extension and the slash commands it registered. get_commands
-	// reports all of them (including locally-registered path packages the
-	// old `pi list` text parser silently dropped).
 	const extCmds = caps.filter((c) => c.source === "extension");
 	if (extCmds.length > 0) {
 		box.append(el("div", { class: "caps-section-header" }, "Extensions"));
@@ -1714,9 +1696,6 @@ export function toggleCapabilitiesPopover(): void {
 		}
 	}
 
-	// Skills section — source === "skill". Names come from pi prefixed
-	// `skill:`; strip it for display. Includes user-level skills (loose
-	// SKILL.md files) the old package-only scanner never saw.
 	const skillCmds = caps.filter((c) => c.source === "skill");
 	if (skillCmds.length > 0) {
 		box.append(el("div", { class: "caps-section-header" }, "Skills"));
@@ -1987,12 +1966,7 @@ function paintStatusDynamic(): void {
 	// live meter, so painting it when the run ends is enough.
 	if (c.cost > 0 && !state.isStreaming) dyn.push(`$${c.cost.toFixed(4)}`);
 	if (state.isStreaming) {
-		// Elapsed-time working indicator — the CLI shows a spinner +
-		// elapsed counter while a turn runs; agentchatbox used to show
-		// only a static "streaming" dot, which made a slow-but-working
-		// turn look identical to a hang. Pi separately emits compaction
-		// events, so name that slower local-Qwen checkpoint step explicitly
-		// rather than incorrectly labelling it as a stalled response.
+		// Time compaction separately so a long checkpoint doesn't look like a stalled reply.
 		const startedAt = state.compaction?.startedAt ?? state.streamingStartedAt;
 		const elapsed = startedAt ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : 0;
 		const mm = String(Math.floor(elapsed / 60)).padStart(2, "0");
@@ -2049,15 +2023,7 @@ function paintStatusDynamic(): void {
 	dynEl.title = dynEl.textContent ?? "";
 }
 
-/**
- * Transient message used while actively recording or transcribing ("recording…",
- * "transcribing…"). Painted into the core slot and cleared by the next
- * refreshStatus — the same lifecycle as the old `$("#status-bar").textContent = …`
- * writes, but routed through a slot so the fixed-height bar layout is never
- * replaced by a raw text node. Post-transcription notices use showToast() so the
- * model/effort chips return immediately. Voice playback controls stay in their
- * own slot throughout.
- */
+/** Replace only the core slot until refreshStatus; voice playback controls must stay usable. */
 export function setStatusMessage(text: string): void {
 	const coreEl = $<HTMLSpanElement>("#status-core");
 	if (coreEl) {

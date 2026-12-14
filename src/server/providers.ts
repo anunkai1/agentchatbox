@@ -1,22 +1,6 @@
-/**
- * Single source of truth for the list of LLM providers the server knows
- * about. Used by models-cache.ts to pick the boot-probe provider; the
- * /api/models list itself comes from pi's own catalog.
- *
- * Why a single file: the previous design had two parallel arrays
- * (`KNOWN_PROVIDERS` in agent.ts, `builtinProviders` in index.ts) that
- * drifted in membership and order. Combining the set with the SDK's
- * provider key model is fiddly because some provider keys (e.g.
- * "kimi-coding") use hyphens — we use the raw string as the set member.
- */
-
 import type { BuiltinProvider } from "@earendil-works/pi-ai/providers/all";
 
-/**
- * Provider identifiers ACB may advertise. pi remains the authority for the
- * actual runtime catalog; this list is used only to select a built-in model
- * for the one-shot boot probe.
- */
+/** Probe preference only. Pi supplies the model catalogue, not this list. */
 export const PROVIDER_KEYS = [
 	"anthropic",
 	"openai",
@@ -40,24 +24,9 @@ export const PROVIDER_KEYS = [
 	"local",
 ] as const;
 
-/**
- * Subset of PROVIDER_KEYS that map to SDK-registered providers (i.e.
- * providers that have a real entry in @earendil-works/pi-ai's MODELS
- * map and can be looked up via `getModels`). Derived from PROVIDER_KEYS
- * instead of maintained as a second hand-edited list, so the two can't
- * drift — adding a provider to PROVIDER_KEYS that the SDK doesn't know
- * about is a one-line exclusion here, not a silent second-list edit.
- *
- * For chat-model advertisement, these are joined with whatever pi's boot
- * probe discovers from ~/.pi/agent/models.json — see models-cache.ts. The
- * picker is purely a mirror of `pi`, no ACB-side curation.
- */
+// pickBootProbe tries Pi's model files separately for non-SDK providers.
 const NON_SDK_PROVIDERS = new Set(["venice", "antigravity-acp", "local"]);
 const SDK_PROVIDER_KEYS = PROVIDER_KEYS.filter((p) => !NON_SDK_PROVIDERS.has(p));
 
-/**
- * Array form (preserves order) for the /api/models endpoint, which
- * iterates the providers and calls `getModels(provider)` for each.
- */
 export const SDK_PROVIDERS: ReadonlyArray<BuiltinProvider> =
 	SDK_PROVIDER_KEYS as readonly BuiltinProvider[];

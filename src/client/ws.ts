@@ -1,17 +1,4 @@
-/**
- * WebSocket client for /api/chat.
- *
- * Single connection per page. Reconnects on close with a small backoff
- * so a server restart doesn't kill the session permanently.
- *
- * Events from the server are dispatched to a listener; prompts/aborts
- * go the other way.
- *
- * The first message sent after connect is the `init` message, which
- * tells the server which provider/model/thinking-level/session-id to
- * spawn `pi --mode rpc` with. Until `init` is sent, the server is
- * waiting for it and won't process any other messages.
- */
+/** Browser connection and reconnect handling for /api/chat. See shared/protocol.ts. */
 
 import type { Message } from "@earendil-works/pi-ai";
 import type {
@@ -142,7 +129,7 @@ export interface ChatClient {
 	onWire(listener: EventListener): () => void;
 	/** Subscribe to `pi` events. Returns an unsubscribe fn. */
 	onEvent(listener: EventListener): () => void;
-	/** Called once after the server has spawned `pi` and the first session line arrives. */
+	/** Called on `ready` for both newly started and reattached sessions. */
 	onReady(listener: ReadyListener): () => void;
 	/** Called on protocol-level errors. */
 	onError(listener: ErrorListener): () => void;

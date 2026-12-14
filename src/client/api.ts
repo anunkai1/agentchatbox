@@ -1,15 +1,4 @@
-/**
- * Client-side API for talking to the agentchatbox server.
- *
- * Browser no longer runs the pi Agent. It just opens a WebSocket to
- * `/api/chat` and listens for events. The server owns the Agent and its
- * tools.
- *
- * This file is kept around for the bits that are NOT the chat agent:
- *   - /api/upload — file attachments
- *   - /api/transcribe — voice notes (proxied to pi-stt-server daemons)
- *   - /api/health — server liveness + configured providers
- */
+/** Same-origin HTTP requests. Chat traffic goes through ws.ts. */
 
 import type { TranscribeResponse, UploadResponse } from "../shared/protocol.js";
 
@@ -187,10 +176,6 @@ export interface ModelInfo {
 	thinkingLevels: import("../shared/thinking.js").ThinkingLevel[];
 }
 
-/**
- * Returns the list of models the client can pick from. Only includes
- * providers that have an API key configured on the server.
- */
 export async function getModels(): Promise<ModelInfo[]> {
 	const res = await fetch(`${BASE}/api/models`);
 	if (!res.ok) throw new Error(`models failed: ${res.status}`);

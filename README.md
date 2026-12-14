@@ -10,14 +10,14 @@ AgentChatBox (ACB) is a web interface for the [Pi coding agent](https://pi.dev).
 
 ## Run locally
 
-Install Node.js, npm and the `pi` CLI on your `PATH`. Use the same account for Pi and ACB.
+Install Node.js 22.19 or later (CI uses 24), npm and the `pi` CLI on your `PATH`. Use the same account for Pi and ACB. Replace `openai` below with your provider.
 
 ```bash
 git clone https://github.com/anunkai1/agentchatbox
 cd agentchatbox
 npm install
 npm run setup
-pi auth login <provider>
+pi auth login openai
 npm run dev
 ```
 
@@ -47,7 +47,7 @@ npm start
 
 - **Chats:** type during a turn to steer after the current tool calls. Copy a chat link with `/link`. It doesn't grant access. On reconnect, the client restores the transcript and pending steering without resending instructions.
 - **Models:** switch models and thinking levels mid-chat. Hiding a model only changes this browser's picker. OpenAI Fast requests priority processing, not a guaranteed speed. Claude Code requires its own sign-in; choose it in the picker or use `/cc`. Choosing a Pi model switches back.
-- **Workflows:** `/research`, `/fetch` and `/codesearch` are Pi extension commands. `/websearch` is an ACB alias for `/research`. Optional media extensions provide `/imagemodel`, `/videomodel` and `/videogen`.
+- **Workflows:** `/research` (alias `/websearch`) and `/codesearch` need Pi's `web_search` tool; `/fetch` needs `fetch_content`. Setup registers the commands, not the tools. Install and configure a provider such as `pi-web-access` separately. Optional media extensions provide `/imagemodel`, `/videomodel` and `/videogen`.
 
 ### Drafts and attachments
 
