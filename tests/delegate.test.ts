@@ -587,7 +587,7 @@ describe("delegate extension", () => {
 });
 
 describe("delegation guidance and context reuse", () => {
-	it("supplies a brief template and adds collaboration/report guidance to every brief", () => {
+	it("keeps full reporting instructions in the Pi tool or Claude brief, not both", () => {
 		const h = harness();
 		const task = [
 			"Goal and why: Restore the journal so the owner can read it.",
@@ -599,9 +599,9 @@ describe("delegation guidance and context reuse", () => {
 		expect(brief).toContain("You are not alone. Other workers may be editing this repository");
 		expect(brief).toContain("preserve their changes and do not undo them");
 		expect(brief).toContain("rather than inventing facts or asking the owner unnecessarily");
-		expect(brief).toContain(REPORT_GUIDANCE);
-		expect(brief).toMatch(/result first, then evidence[\s\S]*then open questions/);
-		expect(brief).toContain("normally under 300 words");
+		expect(brief).not.toContain(REPORT_GUIDANCE);
+		expect(buildBrief(saveWorker("worker-2", { task, claude: "opus" }))).toContain(REPORT_GUIDANCE);
+		expect(h.tools.get("delegation_report")!.description).not.toContain(REPORT_GUIDANCE);
 		expect(h.tools.get("delegate")!.parameters.properties.task.description).toBe(BRIEF_GUIDANCE);
 		expect(h.tools.get("delegation_report")!.parameters.properties.summary.description).toBe(
 			REPORT_GUIDANCE,
@@ -1307,12 +1307,13 @@ describe("manual worker close (/d done and /d stop)", () => {
 		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("still running"), "warning");
 	});
 
-	it("closes another worker by id from a non-worker chat and refreshes the sidebar", async () => {
+	it("marks a remote worker stopped without claiming to cancel its execution", async () => {
 		saveWorker("worker-1", { status: "needs_input", title: "Audit infra" });
 		const h = harness();
 		const parentCtx = h.ctx("parent-1");
 		await h.commands.get("d")!("stop worker-1", parentCtx);
 		expect(readDelegation("worker-1")?.status).toBe("stopped");
+		expect(parentCtx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("does not cancel"), "info");
 		expect(parentCtx.ui.setStatus).toHaveBeenCalledWith("delegation", undefined);
 		expect(h.pi.appendEntry).not.toHaveBeenCalled();
 		expect(h.acb.prompt).not.toHaveBeenCalled();

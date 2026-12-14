@@ -5,7 +5,8 @@ Pi creates ordinary ACB worker chats in the task's folder. Workers share ACB's l
 ## Dispatching and retaining context
 
 - `/delegate [model] <task>` or `/d` requests delegation. Unless specified, workers use ACB's default model or, if unset, the current chat's model and thinking level. An explicitly named model uses its saved thinking level when available. See [Claude Code mode](#claude-code-mode) for `/cc on`.
-- `/d status` lists the ten newest records across chats. `/d done [id]` and `/d stop [id]` quietly mark a record without an AI turn or notifications. Omit the ID for the current worker or a picker in a non-worker chat.
+- `/d status` lists the ten newest records across chats. `/d done [id]` and `/d stop [id]` change a record without an AI turn or notifications. Omit the ID for the current worker or a picker in a non-worker chat.
+- **`/d stop` does not cancel running work.** Open the worker chat and press **Stop** to interrupt it.
 - Search with `delegate_status` before starting a worker. Compare the task, title and parent, not just the repository. Use `delegate_message` for a continuation: it retains context and reports back to the **original parent**.
 - Dispatch independent tasks together and keep dependent work together. Give the owner the links, then end the turn. Don't poll: reports resume the delegating chat.
 

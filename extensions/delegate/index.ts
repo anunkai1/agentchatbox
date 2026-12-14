@@ -353,7 +353,8 @@ export default function registerDelegate(
 	pi.registerTool({
 		name: REPORT_TOOL,
 		label: "Report to main chat",
-		description: `Worker chats only: save your full report in this worker chat and send a one-line summary to the main chat, then end your turn. done = finished; needs_input = you need the owner's decision; stopped = the owner cancelled the work; failed = cannot finish. ${REPORT_GUIDANCE}`,
+		description:
+			"End a worker turn with a report. done = finished; needs_input = owner decision required; failed = cannot finish; stopped = owner cancelled (no notifications).",
 		parameters: Type.Object({
 			status: Type.Union([
 				Type.Literal("done"),
@@ -397,8 +398,7 @@ export default function registerDelegate(
 				pi.setActiveTools([...pi.getActiveTools(), REPORT_TOOL]);
 			}
 			guidance.push(
-				"This is a delegated worker chat. When you have an outcome to report, call delegation_report with a short `oneLiner` for the main chat and your full report in `summary`: done when finished, needs_input only for an actual owner decision, stopped when the owner cancelled the work, or failed when blocked. If the tool is unavailable, write your full report and end with `One-liner: ...` and `Status: done|needs_input|stopped|failed`.",
-				REPORT_GUIDANCE,
+				"As a worker, call delegation_report when you have an outcome. If unavailable, end your full report with `One-liner: ...` and `Status: done|needs_input|stopped|failed`.",
 				CHILD_WAIT_GUIDANCE,
 			);
 		}
@@ -636,9 +636,12 @@ export default function registerDelegate(
 			);
 			return;
 		}
+		const hint = isCurrent
+			? ""
+			: " This only updates the record. It does not cancel work. To interrupt the worker, press Stop in its chat.";
 		if (record.status === targetStatus) {
 			if (isCurrent) ctx.ui.setStatus("delegation", record.status);
-			ctx.ui.notify(`Worker "${record.title}" is already ${targetStatus}.`, "info");
+			ctx.ui.notify(`Worker "${record.title}" is already ${targetStatus}.${hint}`, "info");
 			return;
 		}
 		record.status = targetStatus;
@@ -651,12 +654,12 @@ export default function registerDelegate(
 			// Ping ACB's session-info listener so every open sidebar reloads the updated file.
 			ctx.ui.setStatus("delegation", self(ctx)?.status);
 		}
-		ctx.ui.notify(`Marked "${record.title}" as ${targetStatus}.`, "info");
+		ctx.ui.notify(`Marked "${record.title}" as ${targetStatus}.${hint}`, "info");
 	}
 
 	const delegateCommand: Parameters<ExtensionAPI["registerCommand"]>[1] = {
 		description:
-			"/delegate (or /d) [model] <task> hands a task to a worker chat; /d status lists recent; /d done|stop [id] closes a worker",
+			"/d [model] <task> delegates work; /d status lists recent workers; /d done|stop [id] marks status only, not cancellation",
 		handler: async (rawArgs, ctx) => {
 			const args = parseDelegateArgs(rawArgs);
 			switch (args.kind) {

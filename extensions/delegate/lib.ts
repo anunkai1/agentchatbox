@@ -158,7 +158,7 @@ export const ONE_LINER_GUIDANCE =
 	"One short single-line summary for the main chat (no line breaks, under ~180 chars): state the outcome and any critical, medium, or low priority issues (e.g. 'Done; 0 critical, 1 medium, 2 low issues'). The full report stays in this worker chat.";
 
 export const REPORT_GUIDANCE =
-	"Keep the full report in this worker chat (it is not pasted into the main chat): result first, then evidence (changes and checks actually run), then open questions; be concise, normally under 300 words. For needs_input, state the exact decision/question, relevant findings and options or a recommendation. For failed, state the blocker, partial work/checks and the next useful step. When the owner cancels or drops the work, report stopped with what exists so far; failed is only for something that actually broke. Never claim unperformed checks or guess results.";
+	"Full report for this worker chat, normally under 300 words: result, evidence (changes and checks actually run), then open questions. Never guess results. For needs_input give the exact decision, findings and recommendation; for failed give the blocker, partial work and next step; for stopped say what was completed before cancellation.";
 
 export function formatStatusList(records: Delegation[], now = Date.now()): string {
 	if (records.length === 0) return "No delegations yet.";
@@ -177,17 +177,13 @@ export function buildBrief(
 	const report = record.claude
 		? [
 				`Claude Code starts in its own workspace: work in ${record.cwd}, and first read the AGENTS.md there (if any) and follow it.`,
-				"Do the task and include your full report at the bottom of your final reply (it stays in this worker chat). End your final reply with these two lines:",
+				REPORT_GUIDANCE,
+				"End your final reply with these two lines:",
 				"- `One-liner: <one short line with outcome and any critical/medium/low issues for the main chat>`",
 				"- `Status: done` when finished, `Status: needs_input` when you need the owner's decision, `Status: failed` when you cannot finish, or `Status: stopped` when the owner cancels.",
+				CHILD_WAIT_GUIDANCE,
 			]
-		: [
-				"Do the task. Your full report stays in this worker chat; only a one-liner and link go to the main chat. Call delegation_report with `oneLiner` (outcome + any critical/medium/low issues) and `summary` (full report):",
-				"- `done` when finished: what changed, which checks passed, anything still open;",
-				"- `needs_input` when you need the owner's decision, with the question;",
-				"- `failed` when you cannot finish, with the reason.",
-				"- `stopped` when the owner cancels, with what exists so far.",
-			];
+		: ["Report the outcome with delegation_report."];
 	return [
 		`Delegated from ${chatLink("main chat", record.parentSessionId)}.`,
 		"",
@@ -199,9 +195,7 @@ export function buildBrief(
 		`You are a worker in ${record.cwd}. Work from the goal and reason, known facts, and definition of done above. Investigate missing details rather than inventing facts or asking the owner unnecessarily when the task is clear.`,
 		"You are not alone. Other workers may be editing this repository; preserve their changes and do not undo them.",
 		...report,
-		CHILD_WAIT_GUIDANCE,
-		"Your report also reaches the owner on Telegram, so do not message them yourself.",
-		REPORT_GUIDANCE,
+		"The delegation workflow handles notifications. Do not message the owner separately.",
 		"The owner may also message you here directly.",
 	].join("\n");
 }
