@@ -587,11 +587,7 @@ function openVoice(
 		const turnId = uuid();
 		currentTurn = turnId;
 		firstTextMs = 0;
-		sayStatus(
-			model.title && model.title !== "venice/deepseek-v4-1-flash-1017"
-				? "Preparing a reply…"
-				: "DeepSeek is preparing a reply…",
-		);
+		sayStatus("Preparing a reply…");
 		// Remember identity before submission, even if the tab closes before acknowledgement.
 		// An unsaved/missing session then fails closed; never auto-repeat the utterance.
 		try {
@@ -1093,7 +1089,7 @@ function openVoice(
 		command(`/relay voice-heard ${report.utterance} ${encodeRelayVoice({ text: history })}`);
 	}
 	function setConversationModel(id: string, thinking = "off"): void {
-		const name = id === "venice/deepseek-v4-1-flash-1017" ? "DeepSeek Flash" : id;
+		const name = id.startsWith("venice/deepseek-v4-1-flash-") ? "DeepSeek Flash" : id;
 		model.textContent = `${relay ? "Answers & tools" : "Replies"}: ${name} · thinking ${thinking}`;
 		model.title = id;
 	}

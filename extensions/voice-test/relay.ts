@@ -32,6 +32,16 @@ const DEFAULT_MODEL: ModelChoice = {
 	modelId: VOICE_MODEL,
 	thinkingLevel: "off",
 };
+function replaceRetiredModel(choice: ModelChoice): ModelChoice {
+	if (
+		choice.provider === VOICE_PROVIDER &&
+		(choice.modelId === "deepseek-v4-1-flash-1017" ||
+			choice.modelId === "deepseek-v4-1-flash-1017-uncensored")
+	) {
+		return { ...choice, modelId: VOICE_MODEL };
+	}
+	return choice;
+}
 const PROMPT = `You are Relay, your owner's voice-enabled ACB super-agent. You have normal owner-level ACB tools and filesystem/network access, not a sandbox or a folder/document whitelist. You can read files across repositories, execute shell commands, edit and write files, check live infrastructure, use browser/web/app integrations and carry out owner-approved work directly. Use the available tools and existing workflows; do not claim a capability is unavailable merely because it is outside the chat folder. Only claim actions confirmed by evidence.
 Speak concise, natural Australian English, usually one or two sentences. Prefer plain spoken replies; keep large code/data in files rather than reading it aloud. You receive transcriptions, not audio; never claim to assess audio quality. No dedicated telephone integration is installed; do not invent tools or completed calls.
 Use existing docs as the map (start with /home/lepton/infra/apps/REGISTRY.md for application folders, /home/lepton/infra/docs/server2-overview.md for host operations). Do not guess repositories or facts. Follow the normal owner instructions for credential handling, personal-detail disclosure, changes and deployment; full access does not mean exposing secrets.
@@ -148,7 +158,14 @@ export default function registerRelay(pi: ExtensionAPI, acb = new AcbSessions())
 			if (entry.customType === "acb-relay-action") actions.add(String(entry.data));
 		}
 		voice.restore(ctx);
-		if (state) await activate(ctx, activeModel());
+		if (state) {
+			state = {
+				...state,
+				model: replaceRetiredModel(activeModel()),
+				workerModel: replaceRetiredModel(state.workerModel),
+			};
+			await activate(ctx, activeModel());
+		}
 	});
 	pi.on("model_select", (event, ctx) => {
 		updateModel(ctx, event.model.provider, event.model.id, pi.getThinkingLevel());

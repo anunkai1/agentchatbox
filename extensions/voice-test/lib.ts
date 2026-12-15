@@ -3,7 +3,7 @@ import type { VoiceTestEvent } from "../../src/shared/voice-test.js";
 
 export { SpokenSentences } from "../../src/shared/spoken-sentences.js";
 
-export const VOICE_MODEL = "deepseek-v4-1-flash-1017";
+export const VOICE_MODEL = "deepseek-v4-1-flash-1214";
 export const VOICE_PROVIDER = "venice";
 export const MAX_TURNS = 40;
 export const MAX_INPUT_CHARS = 4_000;

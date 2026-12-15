@@ -89,7 +89,7 @@ describe("Relay full-access agent and tracked worker", () => {
 		await h.command("start");
 		expect(h.pi.setModel).toHaveBeenCalledWith({
 			provider: "venice",
-			id: "deepseek-v4-1-flash-1017",
+			id: "deepseek-v4-1-flash-1214",
 		});
 		expect(h.pi.setSessionName).not.toHaveBeenCalled();
 	});
@@ -97,7 +97,7 @@ describe("Relay full-access agent and tracked worker", () => {
 		const h = harness();
 		await h.command("start");
 		expect(h.pi.setSessionName).not.toHaveBeenCalled();
-		expect(h.pi.setModel).toHaveBeenCalledWith({ provider: "venice", id: "deepseek-v4-1-flash-1017" });
+		expect(h.pi.setModel).toHaveBeenCalledWith({ provider: "venice", id: "deepseek-v4-1-flash-1214" });
 		expect(h.pi.setActiveTools).toHaveBeenLastCalledWith(["read", "bash", "edit", "write", "tool_search", "relay_job"]);
 		await h.command("say turn-1 Please do the read-only probe");
 		h.owner();
@@ -105,7 +105,7 @@ describe("Relay full-access agent and tracked worker", () => {
 		expect(h.acb.create).toHaveBeenCalledWith(tmpdir(), { provider: "openai", modelId: "work-model", thinkingLevel: "high" });
 		expect(h.acb.prompt).toHaveBeenCalledWith("worker-1", "/delegate start worker-1", expect.anything(), expect.stringMatching(/^relay-/));
 		expect(JSON.parse(result.content[0].text)).toMatchObject({ job: { id: "worker-1", status: "working" }, activity: { busy: true }, uncertainSubmission: false });
-		expect(readDelegation("worker-1")).toMatchObject({ parentSessionId: h.ctx.sessionManager.getSessionId(), parentModel: { provider: "venice", modelId: "deepseek-v4-1-flash-1017", thinkingLevel: "off" } });
+		expect(readDelegation("worker-1")).toMatchObject({ parentSessionId: h.ctx.sessionManager.getSessionId(), parentModel: { provider: "venice", modelId: "deepseek-v4-1-flash-1214", thinkingLevel: "off" } });
 		await expect(h.run(START, "different-call")).rejects.toThrow("already has a job");
 		expect(h.acb.create).toHaveBeenCalledTimes(1);
 	});
@@ -258,6 +258,25 @@ describe("Relay full-access agent and tracked worker", () => {
 		h.hooks.get("before_agent_start")!({ systemPrompt: "Existing owner rules" }, h.ctx);
 		expect(h.pi.getActiveTools()).toEqual(ordinaryTools);
 	});
+	it("reopens a saved Relay chat with 1214 when its selected DeepSeek models were retired", async () => {
+		const manager = SessionManager.create(tmpdir(), root);
+		manager.appendMessage({ role: "user", content: "Saved conversation", timestamp: 1 });
+		manager.appendCustomEntry(RELAY_STATE, {
+			version: 1,
+			model: { provider: "venice", modelId: "deepseek-v4-1-flash-1017", thinkingLevel: "off" },
+			workerModel: { provider: "venice", modelId: "deepseek-v4-1-flash-1017-uncensored", thinkingLevel: "max" },
+		});
+		const h = harness(SessionManager.open(manager.getSessionFile()!));
+		h.ctx.modelRegistry.find = (provider, id) =>
+			id === "deepseek-v4-1-flash-1214" ? { provider, id } : undefined;
+		await h.hooks.get("session_start")!({}, h.ctx);
+		await h.command("start");
+		expect(h.pi.setModel).toHaveBeenCalledWith({ provider: "venice", id: "deepseek-v4-1-flash-1214" });
+		expect(h.pi.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ details: {
+			kind: "ready", model: "venice/deepseek-v4-1-flash-1214", thinkingLevel: "off",
+			workerModel: { provider: "venice", modelId: "deepseek-v4-1-flash-1214", thinkingLevel: "max" },
+		} }), expect.anything());
+	});
 	it("preserves a different model and thinking level selected during a Relay session across reopens and restarts", async () => {
 		const manager = SessionManager.create(tmpdir(), root);
 		const file = manager.getSessionFile()!;
@@ -278,7 +297,7 @@ describe("Relay full-access agent and tracked worker", () => {
 		};
 		const h = build(manager);
 		await h.command("start");
-		expect(currentModel).toEqual({ provider: "venice", id: "deepseek-v4-1-flash-1017" });
+		expect(currentModel).toEqual({ provider: "venice", id: "deepseek-v4-1-flash-1214" });
 		expect(currentThinking).toBe("off");
 
 		// Simulate the user selecting a different model and thinking level in the Relay session.
@@ -323,7 +342,7 @@ describe("Relay full-access agent and tracked worker", () => {
 			parentModel: { provider: "venice", modelId: "other-venice", thinkingLevel: "high" },
 		});
 
-		currentModel = { provider: "venice", id: "deepseek-v4-1-flash-1017" };
+		currentModel = { provider: "venice", id: "deepseek-v4-1-flash-1214" };
 		currentThinking = "off";
 		const resumed = build(SessionManager.open(file));
 		await resumed.hooks.get("session_start")!({}, resumed.ctx);

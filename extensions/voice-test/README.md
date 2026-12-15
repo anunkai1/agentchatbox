@@ -15,7 +15,7 @@ Hiding the tab pauses capture; restart it manually. Disconnecting, navigating aw
 
 ## Data and deployment
 
-The [browser](../../src/client/voice-test.ts) uses local transcription and ZONOS3-Mini speech. Only text and conversation history go to Venice `deepseek-v4-1-flash-1017`. The [Pi extension](index.ts) handles credentials and requests responses without coding-chat context or action tools. Errors don't switch providers.
+The [browser](../../src/client/voice-test.ts) uses local transcription and ZONOS3-Mini speech. Only text and conversation history go to Venice `deepseek-v4-1-flash-1214`. The [Pi extension](index.ts) handles credentials and requests responses without coding-chat context or action tools. Errors don't switch providers.
 
 Audio stays in local services and tab memory, not uploads. Text, summaries and timings persist in private Pi sessions until deleted; backups may retain them. Pi doesn't flush custom-only sessions, so the extension saves actual utterances through the session manager before generation and fails closed if that capability is absent.
 

@@ -5,7 +5,7 @@ Relay adds voice to a resumable Pi chat. It can act directly with **normal owner
 ## Use
 
 1. Choose the model and thinking level for delegated work in ACB. Press **R** or enter `/relay`. In a chat with messages this converts the existing chat, keeping its history and title. From an empty chat it opens the saved Relay thread on this device, or creates one. Use `/relay new` or Shift+click **R** to start fresh.
-2. Check both models before speaking. **Answers & tools** defaults to Venice `deepseek-v4-1-flash-1017`, thinking off. Changing the conversation model or thinking level persists for this Relay session across reopens and restarts. **Delegated work** uses the selection captured from the originating chat for the tracked worker, using native Pi rather than `/cc` mode. Other workers follow [normal delegation rules](../delegate/README.md).
+2. Check both models before speaking. **Answers & tools** defaults to Venice `deepseek-v4-1-flash-1214`, thinking off. Changing the conversation model or thinking level persists for this Relay session across reopens and restarts. **Delegated work** uses the selection captured from the originating chat for the tracked worker, using native Pi rather than `/cc` mode. Other workers follow [normal delegation rules](../delegate/README.md).
 3. Start the microphone or type in the normal composer. Speech, typed instructions, answers and tools share the chat. Open **Voice settings & details** for privacy information and timings. A clear work request can authorise dispatch; discussion is not approval.
 4. Keep talking while work runs. Worker reports wake Relay and bring questions back here. **New Relay conversation** starts a fresh coordinator with the captured work selection, without cancelling the previous worker.
 

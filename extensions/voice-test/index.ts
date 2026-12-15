@@ -62,7 +62,7 @@ export default function voiceTest(pi: ExtensionAPI): void {
 	}
 
 	pi.registerCommand("voicetest", {
-		description: "Browser conversation test: local STT → Venice DeepSeek V4.1 1017 → ZONOS3-Mini",
+		description: "Browser conversation test: local STT → Venice DeepSeek Flash → ZONOS3-Mini",
 		handler: async (raw, ctx) => {
 			try {
 				const [action, ...rest] = raw.trim().split(/\s+/);
@@ -92,7 +92,7 @@ export default function voiceTest(pi: ExtensionAPI): void {
 						emit(event);
 					});
 					pi.setActiveTools([]);
-					pi.setSessionName("Voice test · DeepSeek V4.1 1017");
+					pi.setSessionName("Voice test · DeepSeek Flash");
 					emit({ kind: "ready", model: `${VOICE_PROVIDER}/${VOICE_MODEL}` });
 				} else if (action === "say") {
 					if (!conversation) throw new Error("Start the voice test first");
