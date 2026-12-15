@@ -465,7 +465,6 @@ beforeAll(async () => {
 			// Tests intercept speech requests on the browser side. Never let the
 			// fixture server fall through to this machine's running voice services.
 			STT_PRIMARY_URL: "http://127.0.0.1:1",
-			KOKORO_TTS_URL: "http://127.0.0.1:1",
 			ZONOS_RELAY_TTS_URL: "http://127.0.0.1:1",
 		},
 		stdio: ["ignore", "pipe", "pipe"],

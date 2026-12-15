@@ -101,6 +101,18 @@ describe("TTS first-chunk deadline", () => {
 	});
 });
 
+it.each(["kokoro-stream", "relay-stream"])("does not serve the retired /api/tts/%s route", async (route) => {
+	const upstream = vi.fn();
+	vi.stubGlobal("fetch", upstream);
+	const response = await realFetch(`${base}/api/tts/${route}`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ text: "Hello." }),
+	});
+	expect(response.status).toBe(404);
+	expect(upstream).not.toHaveBeenCalled();
+});
+
 describe("Zonos Relay aligned TTS byte pipe", () => {
 	it("negotiates alignment upstream and echoes the version, without interpreting frames", async () => {
 		const bytes = new Uint8Array([2, 2, 0, 0, 0, 123, 125, 0, 0, 0, 0, 0]);

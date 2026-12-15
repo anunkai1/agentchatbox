@@ -336,9 +336,7 @@ async function playStreamed(
 			const detail = err instanceof Error ? err.message : String(err);
 			appendError(`tts stream interrupted: ${detail}`);
 		} else {
-			// Nothing was scheduled, so the streaming route failed outright (an
-			// older pi-voice-server without /tts/stream, or a pre-stream 502).
-			// Fall back to one whole-utterance synthesis on the same timeline.
+			// No audio was scheduled. Try one whole-utterance synthesis on the same timeline.
 			await playWholeBlob(ctx, spoken, gen, controller);
 		}
 	}

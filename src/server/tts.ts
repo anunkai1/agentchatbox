@@ -374,8 +374,7 @@ export function ttsHealthIsAvailable(data: {
 	modelAvailable?: boolean;
 	modelLoaded?: boolean;
 }): boolean {
-	// New lazy servers expose capability separately from warm residency. Fall
-	// back to modelLoaded for older pi-voice-server releases.
+	// A cold model is usable when the backend reports its weights are available.
 	return (
 		data.modelAvailable === true || (data.modelAvailable === undefined && data.modelLoaded === true)
 	);
