@@ -4,18 +4,18 @@
  * Ordinary chat uses ZONOS3-Mini at http://127.0.0.1:8184 (neutral Savannah).
  * Streaming /api/tts/stream forwards progressive mono 44.1 kHz PCM16 frames
  * directly; whole-blob /api/tts returns one WAV.
- * Relay, trial and voice test use aligned Zonos. The two Kokoro proxies retain
- * their contracts for external backend verification and older clients.
+ * Relay, trial and voice test use aligned Zonos via /api/tts/zonos-relay-stream.
  *
- * Two routes to the browser:
- *   POST /api/tts        { text, voice?, speed? } → audio/wav (whole blob)
- *   POST /api/tts/stream { text, voice?, speed? } → binary frame stream (PCM16)
- *   GET  /api/tts/voices { default, available: string[] }
+ * Routes to the browser:
+ *   POST /api/tts                   { text, voice?, speed? } → audio/wav (whole blob)
+ *   POST /api/tts/stream            { text, voice?, speed? } → binary frame stream (PCM16)
+ *   POST /api/tts/zonos-relay-stream { text, voice?, speed? } → aligned frame stream
+ *   GET  /api/tts/voices            { default, available: string[] }
  */
 
 import express, { type Request, type Response, type Router } from "express";
 import { SpokenSentences } from "../shared/spoken-sentences.js";
-import { KOKORO_ALIGNMENT, ZONOS3_ALIGNMENT, ZONOS3_SAMPLE_RATE } from "../shared/tts-alignment.js";
+import { ZONOS3_ALIGNMENT, ZONOS3_SAMPLE_RATE } from "../shared/tts-alignment.js";
 import { asyncHandler } from "./async-handler.js";
 import { createCachedProbe } from "./health-cache.js";
 import { audioFrame, pcmWav, zonosPcm } from "./zonos-audio.js";
@@ -40,8 +40,7 @@ const HEALTH_CACHE_MS = 60 * 1000;
  * detector rather than a budget. Overridable so the timeout path can be
  * exercised without waiting a minute.
  */
-const STREAM_TTFB_TIMEOUT_MS =
-	Number(process.env.ZONOS_TTFB_TIMEOUT_MS || process.env.KOKORO_TTFB_TIMEOUT_MS) || 60_000;
+const STREAM_TTFB_TIMEOUT_MS = Number(process.env.ZONOS_TTFB_TIMEOUT_MS) || 60_000;
 
 class FirstChunkTimeout extends Error {
 	constructor(engine: string) {
@@ -59,7 +58,7 @@ function firstChunkTimer(
 type Engine = "zonos3";
 
 /**
- * Speed bounds shared by the Zonos and Kokoro shims, so an out-of-range value is rejected here
+ * Speed bounds accepted by the Zonos shim, so an out-of-range value is rejected here
  * with a clear message instead of surfacing as an opaque upstream 400.
  */
 const MIN_SPEED = 0.5;
@@ -71,7 +70,7 @@ const MAX_SPEED = 2;
  * cap, speed range) in one place.
  *
  * `speed` is a synthesis parameter, not a playback rate: Zonos conditions its
- * speaking rate; Kokoro scales phoneme durations.
+ * speaking rate.
  */
 type TtsInput = { text: string; voice: string | undefined; speed: number };
 export function parseTtsBody(req: Request): TtsInput | { error: string; status: number } {
@@ -118,10 +117,6 @@ function waitForDrain(res: Response): Promise<void> {
 	});
 }
 
-const KOKORO_BASE =
-	process.env.KOKORO_TTS_URL ||
-	`http://${process.env.KOKORO_HOST || "127.0.0.1"}:${process.env.KOKORO_PORT || "8181"}`;
-const KOKORO_DEFAULT_VOICE = process.env.KOKORO_VOICE || "af_heart";
 const ZONOS_RELAY_BASE =
 	process.env.ZONOS_RELAY_TTS_URL ||
 	`http://${process.env.ZONOS_RELAY_HOST || "127.0.0.1"}:${process.env.ZONOS_RELAY_PORT || "8184"}`;
@@ -185,32 +180,20 @@ export function createTtsRouter(): Router {
 
 	/**
 	 * Forward the backend's framed stream without interpreting audio or timing.
-	 * All current browser voice modes use /zonos-relay-stream here. Keep
-	 * /kokoro-stream and /relay-stream for pi-voice-server's consumer verifier.
+	 * All browser voice modes use /zonos-relay-stream here.
 	 */
 	router.post(
-		["/kokoro-stream", "/relay-stream", "/zonos-relay-stream"],
+		"/zonos-relay-stream",
 		asyncHandler(async (req: Request, res: Response) => {
-			const zonosRelay = req.path === "/zonos-relay-stream";
-			const kokoroAligned = req.path === "/relay-stream";
 			const parsed = parseTtsBody(req);
 			if ("error" in parsed) {
 				res.status(parsed.status).json({ error: parsed.error });
 				return;
 			}
 			const { text, voice, speed } = parsed;
-			const upstreamBase = zonosRelay ? ZONOS_RELAY_BASE : KOKORO_BASE;
-			const engineName = zonosRelay ? "zonos-relay" : "kokoro";
-			const alignHeader = zonosRelay
-				? "X-Zonos-Alignment"
-				: kokoroAligned
-					? "X-Kokoro-Alignment"
-					: undefined;
-			const alignValue = zonosRelay
-				? ZONOS3_ALIGNMENT
-				: kokoroAligned
-					? KOKORO_ALIGNMENT
-					: undefined;
+			const engineName = "zonos-relay";
+			const alignHeader = "X-Zonos-Alignment";
+			const alignValue = ZONOS3_ALIGNMENT;
 
 			// Abort upstream the moment the browser goes away (stop button,
 			// navigation) so the voice server stops spending CPU on chunks no one
@@ -220,17 +203,13 @@ export function createTtsRouter(): Router {
 			res.on("close", () => clientGone.abort());
 			const ttfbTimer = firstChunkTimer(clientGone, `${engineName} tts/stream`);
 			try {
-				const upstream = await fetch(`${upstreamBase}/tts/stream`, {
+				const upstream = await fetch(`${ZONOS_RELAY_BASE}/tts/stream`, {
 					method: "POST",
 					headers: {
 						"Content-Type": "application/json",
-						...(alignHeader && alignValue ? { [alignHeader]: alignValue } : {}),
+						[alignHeader]: alignValue,
 					},
-					body: JSON.stringify(
-						zonosRelay
-							? { text, ...(voice ? { voice } : {}), speed }
-							: { text, voice: voice ?? KOKORO_DEFAULT_VOICE, speed },
-					),
+					body: JSON.stringify({ text, ...(voice ? { voice } : {}), speed }),
 					signal: clientGone.signal,
 				});
 				// Pre-stream failures stay JSON so the browser can handle them before playback.
@@ -238,15 +217,11 @@ export function createTtsRouter(): Router {
 					const detail = (await upstream.text()).slice(0, 300);
 					throw new Error(`upstream ${upstream.status}: ${detail}`);
 				}
-				if (alignHeader && alignValue) {
-					if (upstream.headers.get(alignHeader) !== alignValue) {
-						clientGone.abort();
-						throw new Error(
-							`${zonosRelay ? "ZONOS3-Mini" : "Kokoro"} synthesis alignment unavailable; no speech fallback`,
-						);
-					}
-					res.setHeader(alignHeader, alignValue);
+				if (upstream.headers.get(alignHeader) !== alignValue) {
+					clientGone.abort();
+					throw new Error("ZONOS3-Mini synthesis alignment unavailable; no speech fallback");
 				}
+				res.setHeader(alignHeader, alignValue);
 				res.setHeader("Content-Type", "application/octet-stream");
 				res.setHeader("Cache-Control", "no-store");
 				res.setHeader("X-Accel-Buffering", "no");
@@ -299,8 +274,8 @@ const ZONOS_CHUNK_MAX_CHARS = 440;
 
 /**
  * Split ordinary read-aloud text into bounded requests for ZONOS3-Mini:
- * disable the Kokoro-era 36-char first-clause split (Zonos already streams
- * prefix audio within one request) and pack consecutive sentences up to the
+ * disable the 36-char first-clause split (Zonos already streams prefix audio
+ * within one request) and pack consecutive sentences up to the
  * per-generation budget so short replies stay in one continuous synthesis.
  */
 export function splitZonosReadAloud(text: string): string[] {

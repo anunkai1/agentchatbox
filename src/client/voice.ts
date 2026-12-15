@@ -191,8 +191,8 @@ function ttsPreview(spoken: string): string {
 }
 
 /**
- * Human-readable TTS engine label from /api/health (zonos3→ZONOS3-Mini,
- * kokoro→Kokoro). Falls back to "TTS" before the health probe lands or
+ * Human-readable TTS engine label from /api/health (zonos3→ZONOS3-Mini).
+ * Falls back to "TTS" before the health probe lands or
  * if the server omits the engine — so the banner never lies about
  * which engine is actually configured.
  */
@@ -385,7 +385,7 @@ async function scheduleChunk(ctx: AudioContext, gen: number, wav: Blob): Promise
 /** Place an AudioBuffer onto the shared utterance timeline in arrival order. */
 function scheduleDecodedBuffer(ctx: AudioContext, gen: number, decoded: AudioBuffer): void {
 	if (gen !== speakGeneration) return;
-	// These are contiguous Zonos decode fragments, not padded Kokoro sentences.
+	// These are contiguous Zonos decode fragments, not padded sentences.
 	// Trimming each fragment would delete natural pauses and cut word boundaries.
 	const chunk: Chunk = {
 		buffer: decoded,

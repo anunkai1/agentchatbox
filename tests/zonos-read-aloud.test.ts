@@ -39,7 +39,7 @@ const post = (path: string, body: unknown = { text: "Hello.", voice: "af_heart",
 	});
 
 describe("ordinary ZONOS3-Mini read-aloud", () => {
-	it("forwards progressive PCM16 frames directly, ignores old Kokoro voices and forwards synthesis speed", async () => {
+	it("forwards progressive PCM16 frames directly, ignores client voice names and forwards synthesis speed", async () => {
 		const upstream = vi.fn(async () => response());
 		vi.stubGlobal("fetch", upstream);
 		const result = await post("/stream");
@@ -87,7 +87,7 @@ describe("ordinary ZONOS3-Mini read-aloud", () => {
 		});
 	});
 
-	it("rejects missing alignment negotiation without silently speaking with Kokoro", async () => {
+	it("rejects missing alignment negotiation without silently speaking with another engine", async () => {
 		const upstream = vi.fn(async () => new Response(audio()));
 		vi.stubGlobal("fetch", upstream);
 		const result = await post("/stream");

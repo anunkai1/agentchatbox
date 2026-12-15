@@ -86,10 +86,10 @@ describe("parseTtsBody", () => {
 		expect("text" in out && out.text.length).toBe(30_000);
 	});
 
-	// speed is a synthesis parameter (Kokoro scales phoneme durations, keeping
-	// the voice's natural pitch). It is optional, defaults to 1, and is bounded
-	// by what pi-voice-server itself accepts so a bad value fails here with a
-	// clear message rather than as an opaque upstream 400.
+	// speed is a synthesis parameter (Zonos conditions its speaking rate,
+	// keeping the voice's natural pitch). It is optional, defaults to 1, and is
+	// bounded so a bad value fails here with a clear message rather than as an
+	// opaque upstream 400.
 	it("defaults speed to 1 when absent or null", () => {
 		expect(parseTtsBody(req({ text: "hi" }))).toMatchObject({ speed: 1 });
 		expect(parseTtsBody(req({ text: "hi", speed: null }))).toMatchObject({ speed: 1 });

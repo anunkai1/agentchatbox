@@ -1,5 +1,4 @@
 /** Opt-in synthesis-alignment protocol; ordinary chat TTS never negotiates these frames. */
-export const KOKORO_ALIGNMENT = "kokoro-pred-dur-v1";
 export const ZONOS3_ALIGNMENT = "zonos3-probe-v1";
 export const ZONOS3_SAMPLE_RATE = 44_100;
 
