@@ -104,6 +104,7 @@ export interface RoutedRequest {
 	thinking?: string;
 	size?: TaskSize;
 	retryOf?: string;
+	exclude?: RouteId;
 }
 
 export interface RoutedStart {
@@ -198,7 +199,6 @@ export async function startRoutedWorker(
 				? `Claude Code ${request.explicit.claude}`
 				: `${request.explicit.model?.provider}/${request.explicit.model?.modelId}`
 			: `default ${request.defaultModel.provider}/${request.defaultModel.modelId}`;
-		const unmeasuredDefault = !request.explicit && defaultRoute === undefined;
 		const workers = deps.records();
 		const decision = await chooseRoute({
 			snapshot,
@@ -207,9 +207,8 @@ export async function startRoutedWorker(
 			size,
 			local: deps.local,
 			autoGemini: deps.autoGemini,
-			...(request.explicit || unmeasuredDefault
-				? { explicit: { route: request.explicit ? explicitRoute : defaultRoute, label } }
-				: { defaultRoute }),
+			exclude: request.exclude,
+			...(request.explicit ? { explicit: { route: explicitRoute, label } } : { defaultRoute }),
 		});
 		const load = describeInflight(workers, deps.now());
 		if (decision.ok && request.explicit?.claude === "fable") {
@@ -236,6 +235,7 @@ export async function startRoutedWorker(
 			routing: {
 				route: route ?? "unmeasured",
 				size,
+				...(request.explicit ? { pinned: true } : {}),
 				reason: decision.reason.slice(0, 400),
 				...(request.retryOf ? { retryOf: request.retryOf } : {}),
 			},
@@ -253,7 +253,7 @@ export async function startRoutedWorker(
 // ---- recovery of quota failures ---------------------------------------------
 
 const QUOTA_FAILURE =
-	/\b(402|429)\b|payment required|insufficient (?:usd|diem|balance|credit|funds)|quota|usage limit|rate.?limit|out of credits|limit (?:reached|exceeded)/i;
+	/^(?:HTTP(?: error)?[: ]+)?(?:402|429)\b|payment required|insufficient (?:usd|diem|balance|credit|funds|quota)|(?:quota|usage limit|rate.?limit) (?:reached|exceeded|exhausted)|out of credits/i;
 
 export function isQuotaFailure(text: string | undefined): boolean {
 	return Boolean(text && QUOTA_FAILURE.test(text));
@@ -330,7 +330,9 @@ export async function retryQuotaFailure(
 	});
 	if (!failed) return none(`no worker with id ${id}`);
 	if (failed.status !== "failed") return none(`worker ${id} is ${failed.status}, not failed`);
-	if (!failed.quotaFailure && !isQuotaFailure(failed.summary)) {
+	if (failed.routing?.retryOf) return none("already a retry; no further re-runs allowed");
+	if (failed.routing?.pinned) return none("named model: wait for its reset, no substitution");
+	if (!isQuotaFailure(failed.summary)) {
 		return none(
 			"the failure was not a quota or balance refusal; re-running could repeat a real fault",
 		);
@@ -340,7 +342,8 @@ export async function retryQuotaFailure(
 	// Claim the one retry before starting so two callers cannot both run it.
 	const claimed = await withRoutingLock(async () => {
 		const fresh = readDelegation(id);
-		if (!fresh || fresh.retriedBy) return false;
+		if (fresh?.status !== "failed" || fresh.retriedBy || fresh.reportSeq !== failed.reportSeq)
+			return false;
 		fresh.retriedBy = "pending";
 		writeDelegation(fresh);
 		return true;
@@ -350,7 +353,10 @@ export async function retryQuotaFailure(
 	const calls = toolCallCount(transcript);
 	let outcome: RoutedStart;
 	try {
+		// A cached positive balance must not send a retry back to the provider that just refused it.
+		const refused = routeOfModel(failed.workerModel.provider, failed.claude);
 		outcome = await startRoutedWorker(acb, deps, {
+			exclude: refused,
 			title: `${failed.title} — resumed`,
 			task: retryBrief(failed, transcript, calls),
 			cwd: failed.cwd,

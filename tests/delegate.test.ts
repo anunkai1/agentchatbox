@@ -1104,15 +1104,15 @@ describe("Claude Code workers", () => {
 		expect(h.acb.prompt).not.toHaveBeenCalled();
 	});
 
-	it("fall back to pi when Claude Code is unavailable", async () => {
+	it("stops instead of spending the parent plan when Claude Code is unavailable", async () => {
 		const h = harness();
 		h.pi.events.on("claude-delegate:query", (data) =>
 			(data as { reply(mode?: string): void }).reply("opus"),
 		);
 		await delegate(h);
 		await h.commands.get("delegate")!("start worker-1", h.ctx("worker-1"));
-		expect(readDelegation("worker-1")?.claude).toBeUndefined();
-		expect(h.pi.sendUserMessage.mock.calls[0][0]).toContain("delegation_report");
+		expect(readDelegation("worker-1")).toMatchObject({ claude: "opus", status: "needs_input" });
+		expect(h.pi.sendUserMessage).not.toHaveBeenCalled();
 	});
 
 	it("read the closing status and optional one-liner lines", () => {

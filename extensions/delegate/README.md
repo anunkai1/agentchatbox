@@ -29,7 +29,7 @@ Starting a worker without a named model checks allowances first (`extensions/pla
 
 ### Quota failures
 
-A worker that fails with a provider refusal (402/429, balance, usage limit) is recorded with `quotaFailure` and its report points at the one safe re-run. `delegate_retry <id>` (Pi) or `cli.mjs retry <id>` (Claude Code, old sessions) re-runs it **once**, through the same routing, with the original brief and parent. The new worker is told how many tool calls the failed one made, where its transcript is, and to verify files, processes and external state before repeating anything. It refuses non-quota failures, a second re-run, or when no model has allowance (the retry then stays available). It never loops and never polls. An uncertain start is left marked so it cannot be repeated blindly.
+A worker that fails with a provider refusal (402/429, balance, usage limit) is recorded with `quotaFailure` and its report points at the one safe re-run. `delegate_retry <id>` (Pi) or `cli.mjs retry <id>` (Claude Code, old sessions) re-runs it **once**, through the same routing, with the original brief and parent. The new worker is told how many tool calls the failed one made, where its transcript is, and to verify files, processes and external state before repeating anything. It excludes the provider that refused the original job even if a cached balance looks healthy. It refuses non-quota failures, pinned model substitutions, retries of retries and second attempts. If no model has allowance, the retry stays available. Unavailable Claude Code never falls through to the underlying Pi chat. It never loops and never polls. An uncertain start is left marked so it cannot be repeated blindly.
 
 ## Reports
 

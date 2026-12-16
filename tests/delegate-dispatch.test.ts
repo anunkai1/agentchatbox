@@ -249,6 +249,25 @@ describe("quota failures", () => {
 		expect(readDelegation("old-1")?.retriedBy).toBe(record.id);
 	});
 
+	it("cannot chain retries, substitute a pinned model or return to the refusing provider", async () => {
+		const acb = acbFake();
+		failed("first");
+		const cached = deps([...OWNER_DAY().slice(0, 3), reading("venice", 100, 100)]);
+		const out = await retryQuotaFailure(acb, cached, "first", venice);
+		expect(out.record?.claude).toBe("sonnet");
+		failed("second", { routing: out.record!.routing });
+		expect((await retryQuotaFailure(acb, cached, "second", venice)).refusal).toContain(
+			"already a retry",
+		);
+		failed("named", {
+			routing: { route: "venice", size: "medium", reason: "named", pinned: true },
+		});
+		expect((await retryQuotaFailure(acb, cached, "named", venice)).refusal).toContain(
+			"named model",
+		);
+		expect(acb.create).toHaveBeenCalledTimes(1);
+	});
+
 	it("never re-runs the same worker twice, in sequence or concurrently", async () => {
 		failed("old-2");
 		const acb = acbFake();

@@ -61,6 +61,8 @@ export interface Delegation {
 		route: string;
 		size: "short" | "medium" | "substantial";
 		reason: string;
+		/** A named model must not be silently substituted on failure. */
+		pinned?: boolean;
 		/** The failed worker this one re-runs, if any. */
 		retryOf?: string;
 	};

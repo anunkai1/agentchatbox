@@ -519,9 +519,12 @@ export default function registerDelegate(
 			return;
 		}
 		record.summary = outcome.summary;
+		delete record.quotaFailure;
 		if (record.status === "failed" && isQuotaFailure(outcome.summary)) {
 			record.quotaFailure = true;
-			record.summary = `${outcome.summary}\n\nQuota or balance refusal, not a task failure. Check plan_usage; one safe re-run is available with delegate_retry ${record.id} (it makes the new worker verify state first).`;
+			if (!record.routing?.retryOf && !record.routing?.pinned && !record.retriedBy) {
+				record.summary = `${outcome.summary}\n\nQuota or balance refusal, not a task failure. Check plan_usage; one safe re-run is available with delegate_retry ${record.id} (it makes the new worker verify state first).`;
+			}
 		}
 		const oneLiner = resolveOneLiner(outcome.oneLiner, outcome.summary);
 		if (oneLiner) record.oneLiner = oneLiner;
@@ -825,9 +828,11 @@ export default function registerDelegate(
 							},
 						});
 						if (accepted) return;
-						ctx.ui.notify("Claude Code is not available here; this worker uses pi.", "warning");
-						delete record.claude;
-						writeDelegation(record);
+						await settle(ctx, record, {
+							status: "needs_input",
+							summary: "Claude Code is unavailable. No substitute model was started.",
+						});
+						return;
 					}
 					pi.sendUserMessage(buildBrief(record));
 					return;

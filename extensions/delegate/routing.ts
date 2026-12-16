@@ -103,6 +103,8 @@ export interface RouteInput {
 	local?: () => Promise<LocalState>;
 	/** The owner's saved ACB default model, if any (kept first when healthy). */
 	defaultRoute?: RouteId;
+	/** Don't retry on a provider that refused the previous worker. */
+	exclude?: RouteId;
 	/** Antigravity automation needs the owner's say-so (see infra overview). */
 	autoGemini?: boolean;
 	/** An explicit model/mode: honoured or refused, never replaced. */
@@ -177,7 +179,9 @@ function evaluate(
 		return { route: id, eligible: false, reason: "reading is stale" };
 	}
 	if (id === "venice") {
-		// Pay-per-use balance: no windows, usable only as the owner's own default.
+		// A positive balance is not a task budget. Don't queue several jobs against the same key pool.
+		if (running.get(id)?.workers)
+			return { route: id, eligible: false, reason: "Venice pool already assigned" };
 		return { route: id, eligible: true, reason: allowance.detail ?? "balance available" };
 	}
 	const five = allowance.windows.find((w) => w.name === "5h");
@@ -250,8 +254,12 @@ export async function chooseRoute(input: RouteInput): Promise<Decision> {
 	const check = async (id: RouteId) => {
 		const cached = candidates.find((c) => c.route === id);
 		if (cached) return cached;
-		const candidate =
-			id === "local" ? await evaluateLocal(input, running) : evaluate(id, input, running);
+		const candidate: Candidate =
+			id === input.exclude
+				? { route: id, eligible: false, reason: "refused the original worker" }
+				: id === "local"
+					? await evaluateLocal(input, running)
+					: evaluate(id, input, running);
 		candidates.push(candidate);
 		return candidate;
 	};
