@@ -8,6 +8,13 @@ import { THINKING_LEVELS, type ThinkingLevel } from "../../src/shared/thinking.j
 import { transportStoppedSince } from "../../src/shared/transport-state.js";
 import { parseDelegationMode } from "../claude-delegate/lib.js";
 import {
+	defaultRouting,
+	isQuotaFailure,
+	type RoutingDeps,
+	retryQuotaFailure,
+	startRoutedWorker,
+} from "./dispatch.js";
+import {
 	AcbSessions,
 	ago,
 	BRIEF_GUIDANCE,
@@ -39,13 +46,13 @@ import {
 	STATUS_LABELS,
 	STATUS_NOTE,
 	STATUSES,
-	startWorker,
 	telegramText,
 	workerLabel,
 	workerTelegramNote,
 	writeDelegation,
 	writeDelivered,
 } from "./lib.js";
+import { TASK_SIZES, type TaskSize } from "./routing.js";
 
 const PUBLIC_URL =
 	process.env.ACB_PUBLIC_URL?.trim() ||
@@ -99,6 +106,7 @@ export default function registerDelegate(
 	pi: ExtensionAPI,
 	acb = new AcbSessions(),
 	notifyOwner?: (text: string) => void,
+	routing: RoutingDeps = defaultRouting(pi.events),
 ): void {
 	let pendingReport: { status: ReportStatus; summary: string; oneLiner?: string } | null = null;
 	let publishedThisRun = false;
@@ -200,7 +208,7 @@ export default function registerDelegate(
 		description: [
 			"Start a worker: a separate ACB chat that does a task in the background while this chat stays free.",
 			cwdGuidance(),
-			"The worker's full report stays in its own chat; a one-line summary with a link resumes this chat. Omit model and thinkingLevel unless the owner specified one; workers use ACB's default model (or this chat's model if unset).",
+			"The worker's full report stays in its own chat; a one-line summary with a link resumes this chat. Omit model and thinkingLevel unless the owner specified one. Without a named model, plan allowances are checked first: ACB's default model is kept while it has allowance, otherwise a model with adequate allowance in both windows is chosen, and the choice and reason are reported. If none has enough, nothing starts and the error says why: do not work around it. A named model is honoured or refused, never replaced. Workers execute approved plans; significant decisions go back to the coordinator.",
 		].join(" "),
 		promptGuidelines: [...DISPATCH_GUIDANCE, BRIEF_GUIDANCE],
 		parameters: Type.Object({
@@ -213,6 +221,12 @@ export default function registerDelegate(
 			thinkingLevel: Type.Optional(
 				Type.String({ description: "Thinking level, only if the owner asked for one" }),
 			),
+			size: Type.Optional(
+				Type.String({
+					description:
+						"short, medium (default) or substantial: how much allowance the task needs. Used to pick a worker model with enough left.",
+				}),
+			),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			const parentModel = currentModel(ctx);
@@ -221,31 +235,66 @@ export default function registerDelegate(
 			const named = params.model?.toLowerCase();
 			const claude =
 				sticky && (!named || parseDelegationMode(named)) ? (named ?? sticky) : undefined;
-			let workerModel: ModelChoice;
-			if (params.model && !claude) {
-				workerModel = pickModel(ctx, params.model, parentModel.thinkingLevel, params.thinkingLevel);
-			} else if (claude) {
-				workerModel = parentModel;
-			} else {
-				const base = (await acb.defaultModel?.()) ?? parentModel;
-				workerModel = params.thinkingLevel
-					? { ...base, thinkingLevel: validateThinking(params.thinkingLevel) }
-					: base;
-			}
-			const record = await startWorker(acb, {
+			const explicit = claude
+				? { claude }
+				: params.model
+					? {
+							model: pickModel(ctx, params.model, parentModel.thinkingLevel, params.thinkingLevel),
+						}
+					: undefined;
+			const size = params.size as TaskSize | undefined;
+			if (size && !TASK_SIZES.includes(size))
+				throw new Error(`size must be ${TASK_SIZES.join(", ")}`);
+			const outcome = await startRoutedWorker(acb, routing, {
 				title: params.title,
 				task: params.task,
 				cwd: params.cwd,
 				parentSessionId: sessionId(ctx),
 				parentModel,
-				workerModel,
-				claude,
+				explicit,
+				defaultModel: (await acb.defaultModel?.()) ?? parentModel,
+				thinking:
+					!explicit && params.thinkingLevel ? validateThinking(params.thinkingLevel) : undefined,
+				size,
 			});
+			const { record } = outcome;
+			// Fail closed: the caller sees why nothing started and must not work around it.
+			if (!record) throw new Error(outcome.text);
 			return {
 				content: [
 					{
 						type: "text",
-						text: `Worker started: ${chatLink(record.title, record.id)} in ${record.cwd} (${workerLabel(record)}). After all independent tasks are dispatched, give the owner the links and end your turn.`,
+						text: `Worker started: ${chatLink(record.title, record.id)} in ${record.cwd} (${workerLabel(record)}).\n${outcome.text}\nAfter all independent tasks are dispatched, give the owner the links and end your turn.`,
+					},
+				],
+				details: undefined,
+			};
+		},
+	});
+
+	pi.registerTool({
+		name: "delegate_retry",
+		label: "Re-run quota-failed worker",
+		exposure: "deferred",
+		description:
+			"Re-run ONE failed worker whose failure was a provider quota or balance refusal (402/429/limit), through quota-aware routing, keeping its original brief and parent. Allowed once per worker. The new worker is told to inspect the old transcript and state before repeating anything. Refuses if the failure was something else, was already re-run, or no model has allowance. Does not poll or loop.",
+		parameters: Type.Object({
+			worker: Type.String({ description: "Failed worker chat id (see delegate_status)" }),
+		}),
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			const parentModel = currentModel(ctx);
+			const outcome = await retryQuotaFailure(
+				acb,
+				routing,
+				params.worker,
+				(await acb.defaultModel?.()) ?? parentModel,
+			);
+			if (!outcome.record) throw new Error(outcome.text);
+			return {
+				content: [
+					{
+						type: "text",
+						text: `Re-run started: ${chatLink(outcome.record.title, outcome.record.id)}.\n${outcome.text}\nGive the owner the link and end your turn.`,
 					},
 				],
 				details: undefined,
@@ -470,6 +519,10 @@ export default function registerDelegate(
 			return;
 		}
 		record.summary = outcome.summary;
+		if (record.status === "failed" && isQuotaFailure(outcome.summary)) {
+			record.quotaFailure = true;
+			record.summary = `${outcome.summary}\n\nQuota or balance refusal, not a task failure. Check plan_usage; one safe re-run is available with delegate_retry ${record.id} (it makes the new worker verify state first).`;
+		}
 		const oneLiner = resolveOneLiner(outcome.oneLiner, outcome.summary);
 		if (oneLiner) record.oneLiner = oneLiner;
 		else delete record.oneLiner;

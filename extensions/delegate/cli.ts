@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { readModelThinking } from "../../src/server/model-thinking.ts";
 import { THINKING_LEVELS, type ThinkingLevel } from "../../src/shared/thinking.ts";
 import { DELEGATION_MODES, parseDelegationMode } from "../claude-delegate/lib.ts";
+import { defaultRouting, retryQuotaFailure, startRoutedWorker, usageReport } from "./dispatch.ts";
 import {
 	AcbSessions,
 	BRIEF_GUIDANCE,
@@ -21,9 +22,9 @@ import {
 	listDelegations,
 	type ModelChoice,
 	messageWorker,
-	startWorker,
 	workerLabel,
 } from "./lib.ts";
+import { TASK_SIZES } from "./routing.ts";
 
 const CLI = `node ${DELEGATE_CLI_PATH}`;
 const CLAUDE_MODES = DELEGATION_MODES.join("|");
@@ -31,11 +32,13 @@ const THINKING_LIST = THINKING_LEVELS.join("|");
 
 const HELP = `Delegate work to worker chats (ordinary ACB chats that report back here).
 
-  ${CLI} start --title "<short title>" --cwd <folder> [--model ${CLAUDE_MODES}|<provider/model>] [--thinking ${THINKING_LIST}] < brief
+  ${CLI} start --title "<short title>" --cwd <folder> [--model ${CLAUDE_MODES}|<provider/model>] [--thinking ${THINKING_LIST}] [--size ${TASK_SIZES.join("|")}] < brief
   ${CLI} message <worker id> < message
   ${CLI} status [words]
+  ${CLI} usage                 plan allowances, the coordinator's own allowance and running workers (read-only)
+  ${CLI} retry <worker id>     re-run one worker that failed on a quota/balance refusal, once, through routing
 
-start: workers run in Claude Code in /cc chats, or use ACB's default model unless --model names another. --thinking sets a Pi worker's thinking level (Claude Code workers use their saved per-model effort).
+start: without --model, plan allowances are checked first (see usage): in /cc chats the Claude Code route must have allowance, otherwise ACB's default model is kept while it has allowance, else a model with adequate allowance in both windows is chosen and reported. If none has enough, nothing starts. A named --model is honoured or refused, never replaced. --size says how big the task is (default medium). --thinking sets a Pi worker's thinking level (Claude Code workers use their saved per-model effort).
 --${cwdGuidance()}
 After starting, give the owner the link and end your turn: a one-line summary with a link back to the worker arrives here when it finishes.
 
@@ -96,32 +99,36 @@ async function main(args: string[]): Promise<string> {
 					"--thinking only applies to Pi models (provider/model); Claude Code workers use their saved per-model effort",
 				);
 			}
+			const sizeArg = option(args, "--size");
+			const size = TASK_SIZES.find((entry) => entry === sizeArg);
+			if (args.includes("--size") && !size) {
+				throw new Error(`--size must be one of: ${TASK_SIZES.join(", ")}`);
+			}
 			const [provider, ...rest] = (model && !claude ? model : "").split("/");
 			const modelId = rest.join("/");
-			let workerModel: ModelChoice;
-			if (provider && modelId) {
-				workerModel = {
-					provider,
-					modelId,
-					thinkingLevel:
-						thinking ?? readModelThinking(provider, modelId) ?? parentModel.thinkingLevel,
-				};
-			} else if (claude) {
-				workerModel = parentModel;
-			} else {
-				const base = (await acb.defaultModel()) ?? parentModel;
-				workerModel = thinking ? { ...base, thinkingLevel: thinking } : base;
-			}
-			const record = await startWorker(acb, {
+			const explicitModel: ModelChoice | undefined =
+				provider && modelId
+					? {
+							provider,
+							modelId,
+							thinkingLevel:
+								thinking ?? readModelThinking(provider, modelId) ?? parentModel.thinkingLevel,
+						}
+					: undefined;
+			const outcome = await startRoutedWorker(acb, defaultRouting(), {
 				title,
 				task,
 				cwd,
 				parentSessionId: env("ACB_CHAT_ID"),
 				parentModel,
-				workerModel,
-				claude,
+				explicit: claude ? { claude } : explicitModel ? { model: explicitModel } : undefined,
+				defaultModel: (await acb.defaultModel()) ?? parentModel,
+				thinking: !claude && !explicitModel ? thinking : undefined,
+				size,
 			});
-			return `Worker started: ${chatLink(record.title, record.id)} in ${record.cwd} (${workerLabel(record)}). Worker id: ${record.id}`;
+			const { record } = outcome;
+			if (!record) throw new Error(outcome.text);
+			return `Worker started: ${chatLink(record.title, record.id)} in ${record.cwd} (${workerLabel(record)}). Worker id: ${record.id}\n${outcome.text}`;
 		}
 		case "message": {
 			const message = readFileSync(0, "utf8").trim();
@@ -133,6 +140,21 @@ async function main(args: string[]): Promise<string> {
 			const query = args.slice(1).join(" ");
 			const records = listDelegations(10, undefined, query ? { query } : {});
 			return `${formatStatusList(records)}\n\n${records.map((r) => `${r.id}  ${r.title}`).join("\n")}`;
+		}
+		case "usage": {
+			const now = Date.now() / 1000;
+			return JSON.stringify(usageReport(await defaultRouting().snapshot(), now), null, 2);
+		}
+		case "retry": {
+			if (!args[1]) throw new Error(`usage: ${CLI} retry <worker id>`);
+			const outcome = await retryQuotaFailure(
+				acb,
+				defaultRouting(),
+				args[1],
+				(await acb.defaultModel()) ?? chatModel(),
+			);
+			if (!outcome.record) throw new Error(outcome.text);
+			return `Re-run started: ${chatLink(outcome.record.title, outcome.record.id)}. Worker id: ${outcome.record.id}\n${outcome.text}`;
 		}
 		default:
 			return HELP;

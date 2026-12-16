@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,8 +10,32 @@ const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
 let server: Server;
 let base = "";
 const records = mkdtempSync(join(tmpdir(), "acb-delegate-cli-"));
+const cache = join(records, "plan-usage-cache.json");
+/** Fresh, healthy readings for every provider: no live lookups, no SSH to Server4. */
+function writeReadings(left: Record<string, [number, number] | undefined> = {}) {
+	const now = Date.now() / 1000;
+	const entries = Object.fromEntries(
+		(["gpt", "gemini", "claude", "venice"] as const).map((provider) => {
+			const pair = left[provider] ?? [90, 90];
+			return [
+				provider,
+				{
+					provider,
+					status: "ok",
+					windows: [
+						{ name: "5h", leftPercent: pair[0] },
+						{ name: "weekly", leftPercent: pair[1] },
+					],
+					fetchedAt: now,
+				},
+			];
+		}),
+	);
+	writeFileSync(cache, JSON.stringify(entries));
+}
 
 beforeAll(async () => {
+	writeReadings();
 	server = createServer((req, res) => {
 		let raw = "";
 		req.on("data", (chunk) => (raw += chunk));
@@ -60,6 +84,8 @@ function run(
 					ACB_INTERNAL_URL: base,
 					ACB_INTERNAL_TOKEN: "t",
 					ACB_DELEGATIONS_DIR: records,
+					ACB_ROUTING_OFFLINE: "1",
+					ACB_PLAN_USAGE_CACHE: cache,
 					ACB_CHAT_ID: "parent-1",
 					ACB_CHAT_MODEL: "openai/gpt-6.1-sol",
 					ACB_CHAT_THINKING: "high",
@@ -225,5 +251,106 @@ describe("delegate CLI (Claude Code's way to delegate)", () => {
 			expect(out.stderr).toContain("--thinking only applies to Pi models");
 			expect(requests).toHaveLength(0);
 		}
+	});
+});
+
+describe("delegate CLI allowance checks", () => {
+	afterAll(() => writeReadings());
+
+	it("refuses a Claude Code worker, starting nothing, when its allowance is short", async () => {
+		writeReadings({ claude: [90, 8], gpt: [3, 35] });
+		requests.length = 0;
+		const out = await run(["start", "--title", "Short", "--cwd", tmpdir()], "The brief");
+		expect(out.code).not.toBe(0);
+		expect(out.stderr).toContain("Not started");
+		expect(out.stderr).toContain("Pause major planning");
+		expect(requests).toHaveLength(0);
+	});
+
+	it("honours or refuses a named model; it never swaps it for another", async () => {
+		// Earlier tests left one Gemini worker running (12% set aside): 30 - 12 = 18, short only.
+		writeReadings({ gemini: [90, 30] });
+		requests.length = 0;
+		const refused = await run(
+			[
+				"start",
+				"--title",
+				"Named",
+				"--cwd",
+				tmpdir(),
+				"--model",
+				"antigravity-acp/gemini-4-hydrogen",
+			],
+			"The brief",
+		);
+		expect(refused.code).not.toBe(0);
+		expect(refused.stderr).toContain("no other model was substituted");
+		expect(requests).toHaveLength(0);
+		const small = await run(
+			[
+				"start",
+				"--title",
+				"Named short",
+				"--cwd",
+				tmpdir(),
+				"--model",
+				"antigravity-acp/gemini-4-hydrogen",
+				"--size",
+				"short",
+			],
+			"The brief",
+		);
+		expect(small.code, small.stderr).toBe(0);
+		expect(requests[0].body).toMatchObject({
+			provider: "antigravity-acp",
+			modelId: "gemini-4-hydrogen",
+		});
+	});
+
+	it("validates --size", async () => {
+		requests.length = 0;
+		const out = await run(["start", "--title", "S", "--cwd", tmpdir(), "--size", "huge"], "b");
+		expect(out.code).not.toBe(0);
+		expect(out.stderr).toContain("--size must be one of");
+		expect(requests).toHaveLength(0);
+	});
+
+	it("prints a sanitised usage report with the coordinator's own allowance", async () => {
+		writeReadings({ gpt: [3, 35] });
+		const out = await run(["usage"], "");
+		expect(out.code, out.stderr).toBe(0);
+		const report = JSON.parse(out.stdout);
+		expect(report.coordinator).toMatchObject({ model: "openai/gpt-6.3-astra", state: "paused" });
+		expect(report.providers.map((p: { provider: string }) => p.provider)).toContain("claude");
+		expect(out.stdout).not.toMatch(/token|secret|Bearer/i);
+	});
+
+	it("re-runs a quota-failed worker once", async () => {
+		writeReadings();
+		const failed = {
+			id: "quota-old",
+			title: "Poker solver",
+			task: "ORIGINAL BRIEF",
+			cwd: tmpdir(),
+			parentSessionId: "parent-1",
+			parentModel: { provider: "openai", modelId: "gpt-6.3-astra", thinkingLevel: "high" },
+			workerModel: { provider: "venice", modelId: "gemini-4-neon", thinkingLevel: "high" },
+			status: "failed",
+			summary: "402 Insufficient USD or Diem balance",
+			createdAt: new Date().toISOString(),
+			updatedAt: new Date().toISOString(),
+			reportSeq: 1,
+		};
+		writeFileSync(join(records, "quota-old.json"), JSON.stringify(failed));
+		requests.length = 0;
+		const first = await run(["retry", "quota-old"], "");
+		expect(first.code, first.stderr).toBe(0);
+		expect(first.stdout).toContain("Re-run started");
+		const created = JSON.parse(readFileSync(join(records, "w-1.json"), "utf8"));
+		expect(created.task).toContain("ORIGINAL BRIEF");
+		expect(created.routing.retryOf).toBe("quota-old");
+		const second = await run(["retry", "quota-old"], "");
+		expect(second.code).not.toBe(0);
+		expect(second.stderr).toContain("already re-run once");
 	});
 });

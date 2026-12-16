@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RoutingDeps } from "../extensions/delegate/dispatch.js";
 import registerDelegate from "../extensions/delegate/index.js";
 import {
 	BRIEF_GUIDANCE,
@@ -10,6 +11,7 @@ import {
 	type Delegation,
 	DISPATCH_GUIDANCE,
 	formatStatusList,
+	listDelegations,
 	parseDelegateArgs,
 	parseStatusLine,
 	REPORT_GUIDANCE,
@@ -21,6 +23,7 @@ import {
 	workerTelegramNote,
 	writeDelegation,
 } from "../extensions/delegate/lib.js";
+import type { Allowance } from "../extensions/plan-usage/allowance.js";
 import { recordTransportStop } from "../src/shared/transport-state.js";
 
 type Handler = (...args: unknown[]) => Promise<unknown>;
@@ -40,7 +43,31 @@ const MODELS = [
 	{ provider: "openai", id: "gpt-6.1-sol" },
 ];
 
-function harness(defaultModel?: { provider: string; modelId: string; thinkingLevel: string }) {
+/** Every measured provider healthy, so routing keeps the model each test expects. */
+function healthyRouting(): RoutingDeps {
+	const now = Date.now() / 1000;
+	const reading = (provider: Allowance["provider"]): Allowance => ({
+		provider,
+		status: "ok",
+		windows: [
+			{ name: "5h", leftPercent: 90 },
+			{ name: "weekly", leftPercent: 90 },
+		],
+		fetchedAt: now,
+	});
+	return {
+		snapshot: async () => (["gpt", "gemini", "claude", "venice"] as const).map(reading),
+		local: async () => ({ availability: "unreachable" }),
+		records: () => listDelegations(Number.POSITIVE_INFINITY),
+		now: () => now,
+		autoGemini: false,
+	};
+}
+
+function harness(
+	defaultModel?: { provider: string; modelId: string; thinkingLevel: string },
+	routing: RoutingDeps = healthyRouting(),
+) {
 	const tools = new Map<string, Tool>();
 	const events = new Map<string, Handler>();
 	const commands = new Map<string, Handler>();
@@ -77,7 +104,7 @@ function harness(defaultModel?: { provider: string; modelId: string; thinkingLev
 		defaultModel: vi.fn(async () => defaultModel),
 	};
 	const telegram = vi.fn();
-	registerDelegate(pi as never, acb as never, telegram);
+	registerDelegate(pi as never, acb as never, telegram, routing);
 	const ctx = (sessionId: string, branch: unknown[] = []) => ({
 		sessionManager: { getSessionId: () => sessionId, getBranch: () => branch },
 		model: { provider: "openai", id: "gpt-6.1-sol" },
@@ -583,6 +610,97 @@ describe("delegate extension", () => {
 			"🟢 [Fix page](/s/worker-1) · working (recorded) · /tmp",
 		);
 		expect(h.pi.sendMessage.mock.calls[0][0].content).toContain(STATUS_NOTE);
+	});
+});
+
+describe("quota-aware delegation in the extension", () => {
+	const startArgs = (extra = {}) => ({ title: "T", task: "t", cwd: tmpdir(), ...extra });
+	const run = (h: ReturnType<typeof harness>, name: string, params: object) =>
+		h.tools.get(name)!.execute("call", params, undefined, undefined, h.ctx("parent-1"));
+
+	it("tells the model which worker model was chosen, why, and the coordinator's state", async () => {
+		const h = harness();
+		const result = (await run(h, "delegate", startArgs())) as { content: Array<{ text: string }> };
+		expect(result.content[0].text).toContain("Routing (medium task)");
+		expect(result.content[0].text).toContain("Coordinator: ");
+		expect(readDelegation("worker-1")?.routing).toMatchObject({ size: "medium" });
+	});
+
+	it("starts nothing and says why when no model has enough allowance", async () => {
+		const h = harness(undefined, { ...healthyRouting(), snapshot: async () => [] });
+		const create = h.acb.create;
+		await expect(run(h, "delegate", startArgs())).rejects.toThrow(
+			/Not started.*Nothing was started/s,
+		);
+		expect(create).not.toHaveBeenCalled();
+		expect(listDelegations(10)).toHaveLength(0);
+	});
+
+	it("rejects an unknown task size", async () => {
+		const h = harness();
+		await expect(run(h, "delegate", startArgs({ size: "huge" }))).rejects.toThrow(/size must be/);
+	});
+
+	it("marks a provider quota refusal as such and points at the single safe re-run", async () => {
+		const h = harness();
+		await run(h, "delegate", startArgs());
+		const branch = [
+			{
+				type: "message",
+				message: {
+					role: "assistant",
+					content: [],
+					stopReason: "error",
+					errorMessage: '402 "Insufficient USD or Diem balance"',
+				},
+			},
+		];
+		await h.events.get("agent_settled")!({}, h.ctx("worker-1", branch));
+		const record = readDelegation("worker-1");
+		expect(record).toMatchObject({ status: "failed", quotaFailure: true });
+		expect(record?.summary).toContain("delegate_retry worker-1");
+		expect(record?.oneLiner).toContain("402");
+	});
+
+	it("does not label ordinary failures as quota refusals", async () => {
+		const h = harness();
+		await run(h, "delegate", startArgs());
+		const branch = [
+			{
+				type: "message",
+				message: {
+					role: "assistant",
+					content: [],
+					stopReason: "error",
+					errorMessage: "tool crashed",
+				},
+			},
+		];
+		await h.events.get("agent_settled")!({}, h.ctx("worker-1", branch));
+		expect(readDelegation("worker-1")?.quotaFailure).toBeUndefined();
+	});
+
+	it("re-runs a quota failure once through the retry tool", async () => {
+		const h = harness();
+		saveWorker("old", { status: "failed", summary: "402 Insufficient balance" });
+		const result = (await run(h, "delegate_retry", { worker: "old" })) as {
+			content: Array<{ text: string }>;
+		};
+		expect(result.content[0].text).toContain("Re-run started");
+		await expect(run(h, "delegate_retry", { worker: "old" })).rejects.toThrow(/already re-run/);
+	});
+
+	it("keeps execution workers under the coordinator: every brief says who decides", () => {
+		const brief = buildBrief({
+			title: "T",
+			task: "t",
+			cwd: "/x",
+			parentSessionId: "p",
+			claude: undefined,
+		});
+		expect(brief).toContain("openai/gpt-6.3-astra is the owner's decision-maker and planner");
+		expect(brief).toContain("never approve your own work");
+		expect(brief).toContain("surface significant decisions");
 	});
 });
 
@@ -1313,7 +1431,10 @@ describe("manual worker close (/d done and /d stop)", () => {
 		const parentCtx = h.ctx("parent-1");
 		await h.commands.get("d")!("stop worker-1", parentCtx);
 		expect(readDelegation("worker-1")?.status).toBe("stopped");
-		expect(parentCtx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("does not cancel"), "info");
+		expect(parentCtx.ui.notify).toHaveBeenCalledWith(
+			expect.stringContaining("does not cancel"),
+			"info",
+		);
 		expect(parentCtx.ui.setStatus).toHaveBeenCalledWith("delegation", undefined);
 		expect(h.pi.appendEntry).not.toHaveBeenCalled();
 		expect(h.acb.prompt).not.toHaveBeenCalled();

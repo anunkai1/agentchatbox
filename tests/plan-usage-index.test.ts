@@ -9,12 +9,16 @@ vi.mock("../extensions/plan-usage/gpt.js", () => ({
 	fetchFirstUsage: gpt.fetch,
 	formatUsage: gpt.format,
 }));
-vi.mock("../extensions/plan-usage/claude.js", () => ({ loadClaudeUsage: claude.load }));
+vi.mock("../extensions/plan-usage/claude.js", () => ({
+	loadClaudeUsage: claude.load,
+	loadClaudeAllowance: vi.fn(),
+}));
 vi.mock("../extensions/plan-usage/gemini.js", () => ({
 	requestQuota: gemini.request,
 	formatQuota: gemini.format,
 }));
 vi.mock("../extensions/venice-key-pool/usage.js", () => ({ loadVeniceUsage: venice.load }));
+
 import registerPlanUsage from "../extensions/plan-usage/index.js";
 
 function harness() {
@@ -24,6 +28,7 @@ function harness() {
 		registerCommand(name: string, options: { handler: () => Promise<void> }) {
 			handlers.set(name, options.handler);
 		},
+		registerTool() {},
 		events: { emit() {} },
 		sendMessage(message: { content: string }) {
 			notes.push(message.content);

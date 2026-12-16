@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeDelegation } from "../extensions/delegate/lib.js";
 
 const spawn = vi.hoisted(() => vi.fn());
-vi.mock("node:child_process", () => ({ spawn }));
+vi.mock("node:child_process", () => ({ spawn, execFile: vi.fn() }));
 const { default: registerDelegate, sendTelegram } = await import("../extensions/delegate/index.js");
 
 let dir: string | undefined;

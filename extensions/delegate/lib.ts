@@ -56,6 +56,18 @@ export interface Delegation {
 	status: DelegationStatus;
 	summary?: string;
 	oneLiner?: string;
+	/** Why this worker's model was chosen, set by quota-aware routing (see routing.ts). */
+	routing?: {
+		route: string;
+		size: "short" | "medium" | "substantial";
+		reason: string;
+		/** The failed worker this one re-runs, if any. */
+		retryOf?: string;
+	};
+	/** The provider refused the worker's requests for quota or balance (not a task failure). */
+	quotaFailure?: boolean;
+	/** The one worker started to re-run this quota failure. */
+	retriedBy?: string;
 	createdAt: string;
 	updatedAt: string;
 	/** Bumped on every report; the parent delivers each number once. */
@@ -112,7 +124,7 @@ export function listDelegations(
 	const words = filter.query?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
 	return names
 		.map((name) => readDelegation(name.slice(0, -5), dir))
-		.filter((record): record is Delegation => record !== null)
+		.filter((record): record is Delegation => typeof record?.createdAt === "string")
 		.filter(
 			(r) =>
 				(!filter.worker || r.id === filter.worker) &&
@@ -145,8 +157,12 @@ export const BRIEF_GUIDANCE =
 
 export const DISPATCH_GUIDANCE = [
 	"Before spawning, use delegate_status to find relevant existing workers by topic. Prefer delegate_message for the same topic to retain context; compare the title, task and parent chat, not just the repository. Do not reuse an unrelated worker merely because it shares a repo.",
+	"Workers execute the plan you or the owner approved; keep strategy and approvals in this chat. Omit the model unless the owner named one: starting a worker then checks plan allowances, picks a model with adequate allowance in both windows and says which and why, or refuses without starting anything. Give the task size (short, medium or substantial) when it is clearly smaller or larger than medium. Never start workers to work around a refusal; wait for the reset or ask the owner.",
 	"When delegating independent tasks, split and dispatch them independently/concurrently where appropriate. Do not split tightly dependent work unnecessarily. After all dispatches, briefly give the owner the session links and end your turn; do not wait or poll for completion. Reports resume the original delegating chat so it can take the next step.",
 ];
+
+export const ROLE_GUIDANCE =
+	"Roles: openai/gpt-6.3-astra is the owner's decision-maker and planner. Other models execute the approved plan: surface significant decisions (strategy or scope changes, approvals, spending, irreversible or external actions) to the delegating chat with needs_input instead of deciding them, and never approve your own work.";
 
 export const CHILD_WAIT_GUIDANCE =
 	"If your next step depends on a child worker you delegated to, end the turn without a final report while waiting for it. Its report will resume this chat. Do not use needs_input just to wait for a child.";
@@ -194,6 +210,7 @@ export function buildBrief(
 		"---",
 		`You are a worker in ${record.cwd}. Work from the goal and reason, known facts, and definition of done above. Investigate missing details rather than inventing facts or asking the owner unnecessarily when the task is clear.`,
 		"You are not alone. Other workers may be editing this repository; preserve their changes and do not undo them.",
+		ROLE_GUIDANCE,
 		...report,
 		"The delegation workflow handles notifications. Do not message the owner separately.",
 		"The owner may also message you here directly.",
@@ -512,7 +529,14 @@ export async function startWorker(
 	acb: WorkerClient,
 	request: Pick<
 		Delegation,
-		"title" | "task" | "cwd" | "parentSessionId" | "parentModel" | "workerModel" | "claude"
+		| "title"
+		| "task"
+		| "cwd"
+		| "parentSessionId"
+		| "parentModel"
+		| "workerModel"
+		| "claude"
+		| "routing"
 	>,
 ): Promise<Delegation> {
 	const cwd = resolve(request.cwd);
@@ -544,6 +568,7 @@ export async function startWorker(
 			: {}),
 	};
 	if (!record.claude) delete record.claude;
+	if (!record.routing) delete record.routing;
 	writeDelegation(record);
 	await acb.prompt(id, `/delegate start ${id}`, request.workerModel);
 	return record;

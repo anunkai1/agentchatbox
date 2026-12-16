@@ -16,10 +16,16 @@
  *
  * Each command is one note, so nothing extra reaches the model. To add a
  * provider, add one entry to usageProviders below.
+ *
+ * `plan_usage` is the model-callable, read-only version: sanitised numbers for
+ * every provider plus the coordinator's own allowance, used to plan delegation.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import Type from "typebox";
+import { usageReport } from "../delegate/dispatch.js";
 import { KeyPool } from "../venice-key-pool/pool.js";
 import { loadVeniceUsage } from "../venice-key-pool/usage.js";
+import { loadAllowances } from "./allowance.js";
 import { loadClaudeUsage } from "./claude.js";
 import { formatQuota, requestQuota } from "./gemini.js";
 import { fetchFirstUsage, formatUsage } from "./gpt.js";
@@ -82,6 +88,24 @@ export default function registerPlanUsage(pi: ExtensionAPI): void {
 		handler: async () => {
 			const sections = await Promise.all(providers.map(section));
 			note(sections.join("\n\n---\n\n"));
+		},
+	});
+
+	pi.registerTool({
+		name: "plan_usage",
+		label: "Plan usage",
+		exposure: "deferred",
+		description:
+			"Read-only allowance check: percent left in each provider's 5-hour and weekly windows with reset times (Australia/Brisbane), plus the coordinator's (openai/gpt-6.3-astra) own allowance and what to do about it, and which workers are counted as running. Use before planning delegation or when the owner asks about usage. Contains no credentials. Never wakes Server4.",
+		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+		parameters: Type.Object({}),
+		async execute() {
+			const now = Date.now() / 1000;
+			const data = usageReport(await loadAllowances({ events: pi.events, now }), now);
+			return {
+				content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+				details: data,
+			};
 		},
 	});
 }

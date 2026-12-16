@@ -12,6 +12,25 @@ Pi creates ordinary ACB worker chats in the task's folder. Workers share ACB's l
 
 Workers can't see the parent conversation. Give each a self-contained brief: **goal and why**, **known facts** (verified paths, errors and the owner's words), **done when** (scope, checks and evidence). Investigate gaps before asking the owner. Normal commit, deployment and approval rules apply.
 
+## Roles and allowance-aware routing
+
+**`openai/gpt-6.3-astra` is the decision-maker and planner.** Other models execute the approved plan: they surface significant decisions (strategy or scope changes, approvals, spending, irreversible or external actions) to the delegating chat as `needs_input`, never change strategy and never approve their own work. Every worker brief says so. Routing never chooses, replaces or downgrades the coordinator, never touches the owner's selected model for a chat and never changes defaults. When Astra's allowance is below the owner reserve, major planning and decisions **wait for its reset**; they are not handed to another model. Approved work may continue on workers.
+
+Starting a worker without a named model checks allowances first (`extensions/plan-usage/allowance.ts`, the numbers behind `/usage-all`; policy in `routing.ts`):
+
+- **Both windows count.** A provider is eligible only with a fresh (under 15 minutes), readable 5-hour **and** weekly reading. Stale, missing, unreadable, cached-only or blocked/402 readings fail closed.
+- **Bands** on the tighter window after setting aside running workers (about 5/12/25% each for short/medium/substantial; records older than 6 hours don't count) and, on the coordinator's own ChatGPT plan, a 20% hold: under 10% is the owner's reserve and never spent; 10–24% short tasks, 25–49% medium, 50%+ substantial. The `size` argument (`--size` in the CLI) says how big the task is; the default is medium.
+- **Order.** ACB's saved default model stays first while it is healthy. Otherwise the route with the most spare allowance wins: Claude Code `sonnet` through the existing `/cc` path (the subscription, never the Anthropic API and never Fable on its own; Fable named explicitly gets a paid-credits warning). The coordinator's ChatGPT plan is never an automatic worker route. **Antigravity Gemini is measured and works when named, but is only chosen automatically with `ACB_DELEGATE_AUTO_ANTIGRAVITY=1`** (the infra overview says not to add delegation automation on it without the owner's direction). Venice is pay-per-use: used only as the owner's own healthy default, never as a fallback, and nothing here tops up credits.
+- **Explicit models are honoured or refused**, never replaced: a named model or mode that is blocked or too low starts nothing and says why. A model with no measured allowance goes through as named, with a note.
+- **Local AI (Server4)** is a last-resort execution option for short and medium tasks, only when `ssh server4 local-ai status` already shows the model serving, one worker at a time. Routing never wakes Server4, starts the model, switches its mode or probes it while a subscription route can serve; a usage lookup never touches it. Waking it on assignment would need an on-demand orchestration step (wake, wait for readiness, take the GPU lock without disturbing training) that does not exist yet.
+- **Every start reports** the choice, the reason (percent left per window, what is set aside), running workers and the coordinator's state with its reset. Parallel starts are serialised by a lock under the delegations folder, so they cannot oversubscribe one allowance.
+
+`plan_usage` (deferred Pi tool) and `cli.mjs usage` give the same sanitised, read-only numbers, including the coordinator's own allowance and reset in Brisbane time. Gemini can only be read inside Pi (through the Antigravity provider); outside Pi it comes from a cached reading under 15 minutes old, else it is unavailable. Readings are cached in `~/.config/acb/plan-usage/snapshot.json` (numbers only, `ACB_PLAN_USAGE_CACHE` overrides); `ACB_ROUTING_OFFLINE=1` uses the cache only and never contacts Server4 (tests).
+
+### Quota failures
+
+A worker that fails with a provider refusal (402/429, balance, usage limit) is recorded with `quotaFailure` and its report points at the one safe re-run. `delegate_retry <id>` (Pi) or `cli.mjs retry <id>` (Claude Code, old sessions) re-runs it **once**, through the same routing, with the original brief and parent. The new worker is told how many tool calls the failed one made, where its transcript is, and to verify files, processes and external state before repeating anything. It refuses non-quota failures, a second re-run, or when no model has allowance (the retry then stays available). It never loops and never polls. An uncertain start is left marked so it cannot be repeated blindly.
+
 ## Reports
 
 Call `delegation_report` with a short `oneLiner` and a full `summary`, then end the turn. Keep the full report in the worker chat, normally under 300 words: result, evidence including checks not run, then open questions.
