@@ -44,7 +44,13 @@ import {
 } from "./prefs.js";
 import { projectDisplayNote, projectTranscript } from "./project.js";
 import { openQuickSwitcher } from "./quick-switcher.js";
-import { type DisplayChange, relayVoiceDisplay, userMessageDisplay } from "./relay-display.js";
+import {
+	type DisplayChange,
+	normalizeUserMessageText,
+	reconcileSteerMessages,
+	relayVoiceDisplay,
+	userMessageDisplay,
+} from "./relay-display.js";
 import {
 	appendAssistantPlaceholder,
 	appendCompactionChip,
@@ -440,7 +446,7 @@ function sendAsUser(trimmed: string, requestId?: string): boolean {
 			last?.kind === "user" &&
 			last.seq === undefined &&
 			last.via !== undefined &&
-			last.text === messageText;
+			normalizeUserMessageText(last.text) === normalizeUserMessageText(messageText);
 		if (!echoed) {
 			// Add user message to in-memory transcript. ts is stamped locally
 			// at send time (ms-accurate enough for a relative "2m" label); the
@@ -639,32 +645,14 @@ function showRelayContext(message: {
 }
 
 /**
- * Reconcile against pi's complete pending queue. A transcript rebuild drops
- * optimistic bubbles because undelivered instructions are not on disk yet;
- * restore them from this snapshot, matching occurrences so repeated text is
- * neither duplicated nor collapsed. This only paints state, never resends it.
+ * Reconcile against pi's complete pending queue. This only paints state, never
+ * resends it; attachment-aware matching lives in `reconcileSteerMessages`.
  */
 function reconcileSteerQueue(serverSteering: unknown[]): void {
-	const pending = serverSteering.filter((text): text is string => typeof text === "string");
-	state.pendingSteerCount = pending.length;
-	dequeuedSteers = [];
-	// Pi removes equal instructions from the front of its queue. Match the
-	// remaining occurrences from the end so the first equal row is delivered first.
-	for (let i = state.messages.length - 1; i >= 0; i--) {
-		const m = state.messages[i];
-		if (m.kind !== "steer" || m.delivered) continue;
-		const index = pending.lastIndexOf(m.text);
-		if (index >= 0) pending.splice(index, 1);
-		else {
-			m.delivered = true;
-			dequeuedSteers.unshift(m.text);
-		}
-	}
-	for (const text of pending) {
-		const msg: PersistedMessage = { kind: "steer", text, delivered: false };
-		state.messages.push(msg);
-		appendNode(renderMessageNode(msg));
-	}
+	const { pendingCount, added, dequeued } = reconcileSteerMessages(state.messages, serverSteering);
+	state.pendingSteerCount = pendingCount;
+	dequeuedSteers = dequeued;
+	for (const msg of added) appendNode(renderMessageNode(msg));
 	syncSteerBadges();
 	refreshStatus();
 }

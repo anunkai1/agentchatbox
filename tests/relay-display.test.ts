@@ -1,7 +1,11 @@
 import type { Message } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { projectTranscript } from "../src/client/project.js";
-import { relayVoiceDisplay, userMessageDisplay } from "../src/client/relay-display.js";
+import {
+	reconcileSteerMessages,
+	relayVoiceDisplay,
+	userMessageDisplay,
+} from "../src/client/relay-display.js";
 import type { PersistedMessage } from "../src/client/state.js";
 
 describe("Relay normal-chat display", () => {
@@ -126,6 +130,67 @@ describe("Relay normal-chat display", () => {
 			),
 		).toBeNull();
 		expect(messages).toHaveLength(1);
+	});
+
+	it("keeps a queued image steer as one undelivered bubble across Pi's upload: rewrite", () => {
+		const messages: PersistedMessage[] = [
+			{
+				kind: "steer",
+				text: "![image: tv.jpg](/uploads/9e20e4fe.jpg)\nIt's playing now but we need to press ok",
+				delivered: false,
+			},
+		];
+		const queued = reconcileSteerMessages(messages, [
+			"![image: tv.jpg](upload:9e20e4fe.jpg)\nIt's playing now but we need to press ok",
+		]);
+		expect(queued).toEqual({ pendingCount: 1, added: [], dequeued: [] });
+		expect(messages).toEqual([
+			{
+				kind: "steer",
+				text: "![image: tv.jpg](/uploads/9e20e4fe.jpg)\nIt's playing now but we need to press ok",
+				delivered: false,
+			},
+		]);
+
+		const drained = reconcileSteerMessages(messages, []);
+		expect(drained.pendingCount).toBe(0);
+		expect(drained.added).toEqual([]);
+		expect(drained.dequeued).toEqual([
+			"![image: tv.jpg](/uploads/9e20e4fe.jpg)\nIt's playing now but we need to press ok",
+		]);
+		expect(messages[0]).toMatchObject({ kind: "steer", delivered: true });
+		expect(
+			userMessageDisplay(
+				messages,
+				"![image: tv.jpg](upload:9e20e4fe.jpg)\nIt's playing now but we need to press ok\n\n[Image: original 4096x3072, displayed at 2000x1500.]",
+				16,
+				undefined,
+				drained.dequeued,
+			),
+		).toBeNull();
+		expect(messages).toHaveLength(1);
+	});
+
+	it("matches queued file attachments across disk-path rewrites and drains repeats FIFO", () => {
+		const local = "[file: notes.txt](/uploads/abc123.txt)\nCheck this";
+		const rewritten = "[file: notes.txt](/home/lepton/agentchatbox/uploads/abc123.txt)\nCheck this";
+		const messages: PersistedMessage[] = [
+			{ kind: "steer", text: local, delivered: false },
+			{ kind: "steer", text: local, delivered: false },
+		];
+		expect(reconcileSteerMessages(messages, [rewritten, rewritten])).toEqual({
+			pendingCount: 2,
+			added: [],
+			dequeued: [],
+		});
+		const afterFirst = reconcileSteerMessages(messages, [rewritten]);
+		expect(afterFirst.pendingCount).toBe(1);
+		expect(afterFirst.added).toEqual([]);
+		expect(afterFirst.dequeued).toEqual([local]);
+		expect(messages).toEqual([
+			{ kind: "steer", text: local, delivered: true },
+			{ kind: "steer", text: local, delivered: false },
+		]);
 	});
 
 	it("strips Pi's [Image: original ...] metadata when replaying saved user messages", () => {

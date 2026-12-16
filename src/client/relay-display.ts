@@ -55,7 +55,7 @@ export function relayVoiceDisplay(
  * or filesystem paths) and Pi's appended `[Image: ...]` coordinate notes so
  * an echoed user/steer message matches the browser's optimistic bubble.
  */
-function normalizeUserMessageText(text: string): string {
+export function normalizeUserMessageText(text: string): string {
 	return stripPiImageMeta(text)
 		.replace(
 			/!?\[(image|file):\s*([^\]]*)\]\((?:upload:|[^()\s]*[\\/])([A-Za-z0-9._-]+)\)/g,
@@ -64,6 +64,58 @@ function normalizeUserMessageText(text: string): string {
 		)
 		.replace(/(?:\r?\n)+\[Image:[^\n]*\]/g, "")
 		.trim();
+}
+
+type Steer = Extract<PersistedMessage, { kind: "steer" }>;
+export interface SteerQueueReconcile {
+	pendingCount: number;
+	added: Steer[];
+	dequeued: string[];
+}
+
+/**
+ * Reconcile optimistic steering bubbles against Pi's complete pending queue.
+ * A transcript rebuild drops optimistic bubbles because undelivered
+ * instructions are not on disk yet; restore them from this snapshot, matching
+ * normalised occurrences so attachment URL rewrites (`/uploads/...` →
+ * `upload:...` or a disk path) neither mark a queued bubble delivered early nor
+ * paint a duplicate copy underneath it.
+ */
+export function reconcileSteerMessages(
+	messages: PersistedMessage[],
+	serverSteering: unknown[],
+): SteerQueueReconcile {
+	const pending = serverSteering
+		.filter((text): text is string => typeof text === "string")
+		.map((text) => ({ text, normalized: normalizeUserMessageText(text) }));
+	const pendingCount = pending.length;
+	const dequeued: string[] = [];
+	// Pi removes equal instructions from the front of its queue. Match the
+	// remaining occurrences from the end so the first equal row is delivered first.
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const m = messages[i];
+		if (m.kind !== "steer" || m.delivered) continue;
+		const normalized = normalizeUserMessageText(m.text);
+		let index = -1;
+		for (let j = pending.length - 1; j >= 0; j--) {
+			if (pending[j].normalized === normalized) {
+				index = j;
+				break;
+			}
+		}
+		if (index >= 0) pending.splice(index, 1);
+		else {
+			m.delivered = true;
+			dequeued.unshift(m.text);
+		}
+	}
+	const added: Steer[] = [];
+	for (const entry of pending) {
+		const msg: Steer = { kind: "steer", text: entry.text, delivered: false };
+		messages.push(msg);
+		added.push(msg);
+	}
+	return { pendingCount, added, dequeued };
 }
 
 /** Join an authoritative Pi echo to its optimistic/recognised input once. */

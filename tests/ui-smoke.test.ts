@@ -1859,9 +1859,10 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 	});
 
 	it("queues a file-only attachment while the agent is running", async () => {
-		const { page } = await openPage(`/s/${SEEDED_ID}`);
+		const { page, sockets } = await openPage(`/s/${SEEDED_ID}`);
 		try {
 			await expect.poll(() => messages(page).innerText()).toContain("stored answer");
+			const socket = sockets.at(-1)!;
 			await send(page, "__stream__");
 			await expect.poll(() => page.locator("#stop-btn").isVisible()).toBe(true);
 			await page.locator("#file-input").setInputFiles({
@@ -1878,6 +1879,32 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await expect.poll(() => page.locator(".row-steer").count()).toBe(1);
 			expect(await page.locator(".row-steer").innerText()).toContain("file: steer.txt");
 			expect(await page.locator("#attachment-previews .attachment-preview").count()).toBe(0);
+			// Pi echoes the server-rewritten attachment path in queue_update. Add a
+			// second sentinel entry so polling for 2 rows proves the browser processed
+			// the update: with the bug, the rewritten attachment would mark the first
+			// row delivered early and append a duplicate (3 rows, 1 delivered).
+			socket.send(
+				JSON.stringify({
+					type: "event",
+					event: {
+						type: "queue_update",
+						steering: [lastPrompt().message, "second queued steer"],
+						followUp: [],
+					},
+				}),
+			);
+			await expect.poll(() => page.locator(".row-steer").count()).toBe(2);
+			expect(await page.locator(".steer-badge.delivered").count()).toBe(0);
+			expect(await page.locator("#status-dynamic").innerText()).toContain("2 queued");
+			socket.send(
+				JSON.stringify({
+					type: "event",
+					event: { type: "queue_update", steering: ["second queued steer"], followUp: [] },
+				}),
+			);
+			await expect.poll(() => page.locator(".steer-badge.delivered").count()).toBe(1);
+			expect(await page.locator(".row-steer").count()).toBe(2);
+			expect(await page.locator("#status-dynamic").innerText()).toContain("1 queued");
 			await page.locator("#stop-btn").click();
 			await expect.poll(() => page.locator("#stop-btn").isVisible()).toBe(false);
 		} finally {
