@@ -3224,9 +3224,9 @@ export function renderShell(): void {
 // ---------------------------------------------------------------------------
 
 /**
- * Welcome-screen mode chips: orientation questions about the current
- * environment. Labels and icons are browser presentation; command behavior
- * and prompt text are registered by the pi-owned acb-workflows extension.
+ * Welcome-screen mode chips: quick-start commands shown on a fresh chat.
+ * Labels and icons are browser presentation; command behavior is registered
+ * by pi extensions (`acb-workflows` and `plan-usage`).
  * Icons are inline SVGs so they stay crisp.
  */
 const WELCOME_SUGGESTIONS: {
@@ -3253,6 +3253,12 @@ const WELCOME_SUGGESTIONS: {
 		command: "infra",
 		icon: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>`,
 	},
+	{
+		title: "Check plan usage",
+		sub: "Remaining allowances and balances across providers",
+		command: "usage-all",
+		icon: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/></svg>`,
+	},
 ];
 
 function renderWelcomeSuggestions(modes: HTMLElement): void {
@@ -3272,11 +3278,15 @@ function renderWelcomeSuggestions(modes: HTMLElement): void {
 				title: enabled ? suggestion.sub : `${suggestion.sub} (loading…)`,
 				disabled: !enabled,
 				"aria-label": suggestion.sub,
-				onclick: () => services.sendSlashCommand?.(`/${suggestion.command}`),
 			},
 			el("span", { class: "welcome-mode-icon", html: suggestion.icon }),
 			el("span", { class: "welcome-mode-label" }, suggestion.title),
 		);
+		button.onclick = () => {
+			if (services.sendSlashCommand?.(`/${suggestion.command}`)) {
+				button.disabled = true;
+			}
+		};
 		modes.append(button);
 	}
 }

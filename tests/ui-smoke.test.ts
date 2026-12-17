@@ -5826,4 +5826,78 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await page.close();
 		}
 	});
+
+	it("renders the Check plan usage welcome button and runs /usage-all when clicked", async () => {
+		const { page } = await openPage("/");
+		const sentPrompts: string[] = [];
+		let socket: WebSocketRoute | undefined;
+		await page.routeWebSocket(/\/api\/chat$/, (ws) => {
+			socket = ws;
+			ws.onMessage((raw) => {
+				const message = JSON.parse(String(raw));
+				if (message.type === "init") {
+					ws.send(
+						JSON.stringify({
+							type: "ready",
+							sessionId: "welcome-usage-session",
+							modelId: "glm-5.2",
+							provider: "zai",
+							thinkingLevel: "off",
+						}),
+					);
+				} else if (message.type === "getCapabilities") {
+					ws.send(
+						JSON.stringify({
+							type: "capabilities",
+							commands: [
+								{ name: "where", source: "extension" },
+								{ name: "abilities", source: "extension" },
+								{ name: "infra", source: "extension" },
+								{ name: "usage-all", source: "extension" },
+							],
+						}),
+					);
+				} else if (message.type === "prompt") {
+					sentPrompts.push(message.text);
+				}
+			});
+		});
+		try {
+			await page.reload();
+			const labels = page.locator(".welcome-mode .welcome-mode-label");
+			await expect.poll(() => labels.allTextContents()).toEqual([
+				"Where am I working?",
+				"What are my abilities?",
+				"Tell me about my infrastructure",
+				"Check plan usage",
+			]);
+			const usageButton = page.locator(".welcome-mode", { hasText: "Check plan usage" });
+			await expect.poll(() => usageButton.isEnabled()).toBe(true);
+
+			await usageButton.click();
+			await expect.poll(() => sentPrompts).toEqual(["/usage-all"]);
+			expect(await usageButton.isDisabled()).toBe(true);
+
+			// Note arrival hides the welcome panel as soon as /usage-all responds.
+			socket!.send(
+				JSON.stringify({
+					type: "event",
+					event: {
+						type: "message_start",
+						message: {
+							role: "custom",
+							customType: "note",
+							content: "**📊 /usage-gpt** — ChatGPT Plus",
+							display: true,
+							timestamp: 1,
+						},
+					},
+				}),
+			);
+			await expect.poll(() => page.locator("#welcome").isVisible()).toBe(false);
+			await expect.poll(() => page.locator(".row-note").textContent()).toContain("/usage-gpt");
+		} finally {
+			await page.close();
+		}
+	});
 });
