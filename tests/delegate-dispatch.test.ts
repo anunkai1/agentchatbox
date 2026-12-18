@@ -187,6 +187,17 @@ describe("quota failures", () => {
 		expect(isQuotaFailure(undefined)).toBe(false);
 	});
 
+	it("recognises Claude plan resets but not task deadlines or quoted failures", () => {
+		const notice = "You've hit your 5-hour limit · resets 2pm (Australia/Brisbane)";
+		expect(isQuotaFailure(notice)).toBe(true);
+		expect(isQuotaFailure(`⚠ ${notice}\n\nQuota or balance refusal, not a task failure.`)).toBe(
+			true,
+		);
+		expect(isQuotaFailure("You’ve hit your weekly limit · resets Monday")).toBe(true);
+		expect(isQuotaFailure(`test failed: ${notice}`)).toBe(false);
+		expect(isQuotaFailure("You've hit your 5-hour limit on this batch")).toBe(false);
+	});
+
 	function failed(id: string, overrides: Partial<Delegation> = {}): Delegation {
 		const record: Delegation = {
 			id,

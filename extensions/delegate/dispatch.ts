@@ -255,8 +255,13 @@ export async function startRoutedWorker(
 const QUOTA_FAILURE =
 	/^(?:HTTP(?: error)?[: ]+)?(?:402|429)\b|payment required|insufficient (?:usd|diem|balance|credit|funds|quota)|(?:quota|usage limit|rate.?limit) (?:reached|exceeded|exhausted)|out of credits/i;
 
+// Claude Code reports subscription exhaustion without an HTTP status. Require
+// the provider's reset notice, not just a reference to a limit in a task error.
+const CLAUDE_PLAN_LIMIT =
+	/^(?:⚠️?\s*)?you['’]ve hit your (?:5-hour|weekly) limit\s*·\s*resets\s+\S/i;
+
 export function isQuotaFailure(text: string | undefined): boolean {
-	return Boolean(text && QUOTA_FAILURE.test(text));
+	return Boolean(text && (QUOTA_FAILURE.test(text) || CLAUDE_PLAN_LIMIT.test(text)));
 }
 
 /** Where Pi keeps a worker's transcript, if it can be found. */
