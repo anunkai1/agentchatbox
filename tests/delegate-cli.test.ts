@@ -258,7 +258,7 @@ describe("delegate CLI allowance checks", () => {
 	afterAll(() => writeReadings());
 
 	it("refuses a Claude Code worker, starting nothing, when its allowance is short", async () => {
-		writeReadings({ claude: [90, 8], gpt: [3, 35] });
+		writeReadings({ claude: [90, 1], gpt: [3, 35] });
 		requests.length = 0;
 		const out = await run(["start", "--title", "Short", "--cwd", tmpdir()], "The brief");
 		expect(out.code).not.toBe(0);
@@ -268,14 +268,15 @@ describe("delegate CLI allowance checks", () => {
 	});
 
 	it("honours or refuses a named model; it never swaps it for another", async () => {
-		// Earlier tests left one Gemini worker running (12% set aside): 30 - 12 = 18, short only.
-		writeReadings({ gemini: [90, 30] });
+		writeReadings({ gemini: [90, 1] });
 		requests.length = 0;
 		const refused = await run(
 			[
 				"start",
 				"--title",
 				"Named",
+				"--size",
+				"substantial",
 				"--cwd",
 				tmpdir(),
 				"--model",
@@ -286,6 +287,7 @@ describe("delegate CLI allowance checks", () => {
 		expect(refused.code).not.toBe(0);
 		expect(refused.stderr).toContain("no other model was substituted");
 		expect(requests).toHaveLength(0);
+		writeReadings({ gemini: [90, 30] });
 		const small = await run(
 			[
 				"start",

@@ -39,6 +39,7 @@ import {
 	type RouteId,
 	routeOfModel,
 	type TaskSize,
+	WORKER_FLOOR,
 } from "./routing.js";
 
 const exec = promisify(execFile);
@@ -403,7 +404,6 @@ export function usageReport(snapshot: readonly Allowance[], now: number) {
 			readingAgeSeconds: Math.max(0, Math.round(now - entry.fetchedAt)),
 		})),
 		runningWorkers: describeInflight(listDelegations(Number.POSITIVE_INFINITY), now),
-		policy:
-			"Workers start only with adequate allowance in both windows (>=10% short, >=25% medium, >=50% substantial, after running workers and the coordinator's hold); under 10% is the owner's reserve. Stale, unreadable or blocked readings count as unavailable. Execution only: decisions and planning stay with the coordinator.",
+		policy: `After running workers and the coordinator's hold, all task sizes require >=${WORKER_FLOOR.five}% 5h and >=${WORKER_FLOOR.weekly}% weekly. Stale, unreadable or blocked readings count as unavailable. Execution only: decisions and planning stay with the coordinator.`,
 	};
 }

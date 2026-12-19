@@ -19,19 +19,21 @@ export const COORDINATOR = {
 } as const;
 export const COORDINATOR_NAME = `${COORDINATOR.provider}/${COORDINATOR.modelId}`;
 
-/** Never spend the last of any window: it belongs to the owner. */
+/** Pause major coordinator decisions below this level, independently of worker admission. */
 export const OWNER_RESERVE = 10;
 /** Extra headroom on the coordinator's own plan, so workers cannot starve it. */
 export const COORDINATOR_HOLD = 20;
-/** Remaining allowance (after the coordinator hold and in-flight work) needed per task size; under 10% is the owner reserve. */
-export const SIZE_FLOOR = { short: 10, medium: 25, substantial: 50 } as const;
+/** Minimum remaining in each window after in-flight work and any coordinator hold. */
+export const WORKER_FLOOR = { five: 5, weekly: 2 } as const;
+/** Advisory only; independent of the worker eligibility thresholds. */
+const COORDINATOR_LOW = 25;
 /** Planning allowance each running worker is assumed to use, in percentage points per window. */
 export const SIZE_COST = { short: 5, medium: 12, substantial: 25 } as const;
 /** A `working` record older than this is treated as dead, not as consuming allowance. */
 export const INFLIGHT_MAX_AGE_MS = 6 * 3600 * 1000;
 
-export type TaskSize = keyof typeof SIZE_FLOOR;
-export const TASK_SIZES = Object.keys(SIZE_FLOOR) as TaskSize[];
+export type TaskSize = keyof typeof SIZE_COST;
+export const TASK_SIZES = Object.keys(SIZE_COST) as TaskSize[];
 export const DEFAULT_SIZE: TaskSize = "medium";
 
 export type RouteId = "gpt" | "gemini" | "claude" | "local" | "venice";
@@ -114,7 +116,7 @@ export interface RouteInput {
 export interface Candidate {
 	route: RouteId;
 	eligible: boolean;
-	/** Percentage points usable for new work after reserve, hold and in-flight work. */
+	/** Tighter remaining window after hold and in-flight work, for ranking eligible routes. */
 	usable?: number;
 	reason: string;
 }
@@ -127,15 +129,6 @@ export interface Decision {
 	candidates: Candidate[];
 	warnings: string[];
 }
-
-export function sizeBand(usable: number): TaskSize | "none" {
-	if (usable >= SIZE_FLOOR.substantial) return "substantial";
-	if (usable >= SIZE_FLOOR.medium) return "medium";
-	if (usable >= SIZE_FLOOR.short) return "short";
-	return "none";
-}
-
-const rank = (size: TaskSize) => TASK_SIZES.indexOf(size);
 
 /** Workers still drawing on an allowance, per route. */
 export function inflight(records: readonly Delegation[], now: number) {
@@ -189,16 +182,16 @@ function evaluate(
 	if (!five || !week) {
 		return { route: id, eligible: false, reason: "5-hour or weekly window unknown" };
 	}
-	// Bands apply to what is left in the tighter window once running workers and the
-	// coordinator's hold are set aside; under the owner reserve nothing is spendable.
+	// The two windows have different admission thresholds. Only collapse them for ranking.
 	const reserved = running.get(id)?.points ?? 0;
 	const hold = id === COORDINATOR.allowance ? COORDINATOR_HOLD : 0;
-	const usable = Math.min(five.leftPercent, week.leftPercent) - reserved - hold;
+	const fiveLeft = five.leftPercent - reserved - hold;
+	const weekLeft = week.leftPercent - reserved - hold;
+	const usable = Math.min(fiveLeft, weekLeft);
+	const fits = fiveLeft >= WORKER_FLOOR.five && weekLeft >= WORKER_FLOOR.weekly;
 	const detail = `${five.leftPercent}% 5h / ${week.leftPercent}% weekly left${
 		hold ? `, ${hold}% held for the coordinator` : ""
-	}${reserved ? `, ${reserved}% set aside for ${running.get(id)?.workers} running worker(s)` : ""} = ${Math.max(usable, 0)}% spendable (${sizeBand(usable)}; ${OWNER_RESERVE}% owner reserve protected)`;
-	const band = sizeBand(usable);
-	const fits = band !== "none" && rank(input.size) <= rank(band);
+	}${reserved ? `, ${reserved}% set aside for ${running.get(id)?.workers} running worker(s)` : ""} = ${Math.max(fiveLeft, 0)}% 5h / ${Math.max(weekLeft, 0)}% weekly available (need ${WORKER_FLOOR.five}% 5h / ${WORKER_FLOOR.weekly}% weekly)`;
 	return {
 		route: id,
 		eligible: fits,
@@ -376,7 +369,7 @@ export function coordinatorStatus(snapshot: readonly Allowance[], now: number): 
 			guidance: `${COORDINATOR_NAME} has ${left}% left until ${when}. Pause major planning and decisions until then; do not pass them to another model. Approved work may continue on workers. Before pausing, write the current plan, approved decisions and pending decisions into a handoff note for ${COORDINATOR_NAME} to resume.`,
 		};
 	}
-	if (left < SIZE_FLOOR.medium) {
+	if (left < COORDINATOR_LOW) {
 		return {
 			...fields,
 			state: "low",

@@ -102,7 +102,7 @@ describe("quota-aware start", () => {
 
 	it("starts nothing when no model has enough allowance", async () => {
 		const acb = acbFake();
-		const snapshot = [reading("claude", 8, 8), reading("gemini", 9, 9), ...OWNER_DAY().slice(3)];
+		const snapshot = [reading("claude", 4, 8), reading("gemini", 9, 1), ...OWNER_DAY().slice(3)];
 		const out = await startRoutedWorker(acb, deps(snapshot), request());
 		expect(out.record).toBeUndefined();
 		expect(out.text).toContain("Not started");
@@ -126,7 +126,11 @@ describe("quota-aware start", () => {
 			modelId: "gemini-4-hydrogen",
 			thinkingLevel: "high",
 		};
-		const refused = await startRoutedWorker(acb, deps(), request({ explicit: { model: gemini } }));
+		const refused = await startRoutedWorker(
+			acb,
+			deps([reading("gemini", 4, 75)]),
+			request({ explicit: { model: gemini }, size: "substantial" }),
+		);
 		expect(refused.record).toBeUndefined();
 		expect(refused.text).toContain("no other model was substituted");
 		expect(acb.create).not.toHaveBeenCalled();
@@ -161,14 +165,14 @@ describe("quota-aware start", () => {
 
 	it("serialises parallel dispatches, so they cannot oversubscribe one allowance", async () => {
 		const acb = acbFake();
-		const routing = deps();
+		const routing = deps([reading("claude", 40, 68)]);
 		const outcomes = await Promise.all(
 			["a", "b", "c", "d"].map((title) => startRoutedWorker(acb, routing, request({ title }))),
 		);
-		// Claude has 45% left: one medium worker (12%) leaves 33%, two leave 21%, under the medium floor.
-		expect(outcomes.filter((o) => o.record)).toHaveLength(2);
-		expect(acb.create).toHaveBeenCalledTimes(2);
-		expect(outcomes.filter((o) => !o.record)).toHaveLength(2);
+		// Three medium workers leave 40 - 3 × 12 = 4%, below the five-hour minimum.
+		expect(outcomes.filter((o) => o.record)).toHaveLength(3);
+		expect(acb.create).toHaveBeenCalledTimes(3);
+		expect(outcomes.filter((o) => !o.record)).toHaveLength(1);
 	});
 
 	it("does not wake or probe Server4 while a subscription route can serve", async () => {
@@ -305,7 +309,7 @@ describe("quota failures", () => {
 	it("leaves the retry available when no model has allowance yet", async () => {
 		failed("later");
 		const acb = acbFake();
-		const none = [reading("claude", 5, 5), reading("gemini", 5, 5)];
+		const none = [reading("claude", 4, 5), reading("gemini", 5, 1)];
 		const out = await retryQuotaFailure(acb, deps(none), "later", venice);
 		expect(out.record).toBeUndefined();
 		expect(readDelegation("later")?.retriedBy).toBeUndefined();
@@ -343,6 +347,7 @@ describe("usage report for the model", () => {
 		const text = JSON.stringify(report);
 		expect(text).toContain("5h");
 		expect(text).not.toContain("aaaa");
+		expect(report.policy).toContain(">=5% 5h and >=2% weekly");
 		expect(report.policy).toContain("Execution only");
 		for (const word of ["Bearer", "access_token", "api_key"]) expect(text).not.toContain(word);
 	});
