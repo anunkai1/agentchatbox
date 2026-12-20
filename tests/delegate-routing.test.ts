@@ -7,6 +7,7 @@ import {
 	inflight,
 	type LocalState,
 	type RouteInput,
+	VENICE_MAX_WORKERS,
 } from "../extensions/delegate/routing.js";
 import type { Allowance } from "../extensions/plan-usage/allowance.js";
 
@@ -51,7 +52,7 @@ function input(overrides: Partial<RouteInput> = {}): RouteInput {
 }
 
 function worker(
-	route: "claude" | "gemini" | "local",
+	route: "claude" | "gemini" | "local" | "venice",
 	overrides: Partial<Delegation> = {},
 ): Delegation {
 	const model =
@@ -59,7 +60,9 @@ function worker(
 			? { provider: "antigravity-acp", modelId: "gemini-4-hydrogen", thinkingLevel: "high" }
 			: route === "local"
 				? { provider: "local", modelId: "qwen4", thinkingLevel: "high" }
-				: { provider: "openai", modelId: "gpt-6.3-astra", thinkingLevel: "high" };
+				: route === "venice"
+					? { provider: "venice", modelId: "deepseek-v4-1-flash-1214", thinkingLevel: "high" }
+					: { provider: "openai", modelId: "gpt-6.3-astra", thinkingLevel: "high" };
 	return {
 		id: `w-${Math.random()}`,
 		title: "t",
@@ -195,6 +198,38 @@ describe("choosing an execution worker", () => {
 		expect((await chooseRoute(input({ snapshot: [venice], defaultRoute: undefined }))).ok).toBe(
 			false,
 		);
+	});
+
+	it("allows up to VENICE_MAX_WORKERS concurrent Venice workers and refuses beyond the cap", async () => {
+		const venice = {
+			provider: "venice",
+			status: "ok",
+			detail: "2 of 2 keys usable",
+			windows: [],
+			fetchedAt: NOW - 5,
+		} as Allowance;
+		const nine = Array.from({ length: VENICE_MAX_WORKERS - 1 }, () => worker("venice"));
+		const ok = await chooseRoute(
+			input({
+				snapshot: [venice],
+				records: nine,
+				explicit: { route: "venice", label: "venice/deepseek-v4-1-flash-1214" },
+			}),
+		);
+		expect(ok.ok).toBe(true);
+		expect(ok.route).toBe("venice");
+		expect(ok.reason).toContain(`${VENICE_MAX_WORKERS - 1}/${VENICE_MAX_WORKERS} running`);
+
+		const ten = [...nine, worker("venice")];
+		const full = await chooseRoute(
+			input({
+				snapshot: [venice],
+				records: ten,
+				explicit: { route: "venice", label: "venice/deepseek-v4-1-flash-1214" },
+			}),
+		);
+		expect(full.ok).toBe(false);
+		expect(full.reason).toContain(`Venice worker limit reached (${VENICE_MAX_WORKERS}/${VENICE_MAX_WORKERS} running)`);
 	});
 });
 

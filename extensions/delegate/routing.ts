@@ -31,6 +31,8 @@ const COORDINATOR_LOW = 25;
 export const SIZE_COST = { short: 5, medium: 12, substantial: 25 } as const;
 /** A `working` record older than this is treated as dead, not as consuming allowance. */
 export const INFLIGHT_MAX_AGE_MS = 6 * 3600 * 1000;
+/** Maximum concurrent workers drawing on the pay-per-use Venice key pool. */
+export const VENICE_MAX_WORKERS = 10;
 
 export type TaskSize = keyof typeof SIZE_COST;
 export const TASK_SIZES = Object.keys(SIZE_COST) as TaskSize[];
@@ -172,10 +174,20 @@ function evaluate(
 		return { route: id, eligible: false, reason: "reading is stale" };
 	}
 	if (id === "venice") {
-		// A positive balance is not a task budget. Don't queue several jobs against the same key pool.
-		if (running.get(id)?.workers)
-			return { route: id, eligible: false, reason: "Venice pool already assigned" };
-		return { route: id, eligible: true, reason: allowance.detail ?? "balance available" };
+		const active = running.get(id)?.workers ?? 0;
+		if (active >= VENICE_MAX_WORKERS) {
+			return {
+				route: id,
+				eligible: false,
+				reason: `Venice worker limit reached (${active}/${VENICE_MAX_WORKERS} running)`,
+			};
+		}
+		const note = active ? ` (${active}/${VENICE_MAX_WORKERS} running)` : "";
+		return {
+			route: id,
+			eligible: true,
+			reason: `${allowance.detail ?? "balance available"}${note}`,
+		};
 	}
 	const five = allowance.windows.find((w) => w.name === "5h");
 	const week = allowance.windows.find((w) => w.name === "weekly");
