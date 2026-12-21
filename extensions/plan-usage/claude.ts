@@ -78,9 +78,11 @@ export function parseClaudeScreen(
 	if (rows.some((row) => /^Refreshing usage(?:\.\.\.|…)$/.test(row))) return undefined;
 	const found: ClaudeWindowRow[] = [];
 	for (const [i, row] of rows.entries()) {
-		const model = row.match(/^Current week \(([A-Za-z][A-Za-z0-9 .-]{0,30}) only\)$/)?.[1];
-		const session = row === "Current session";
-		const week = row === "Current week (all models)" || row === "Current week";
+		const model = row.match(
+			/^Current week \(([A-Za-z][A-Za-z0-9 .-]{0,30}) only\)(?:\s+·.*)?$/,
+		)?.[1];
+		const session = /^Current session(?:\s+·.*)?$/.test(row);
+		const week = /^Current week(?: \(all models\))?(?:\s+·.*)?$/.test(row);
 		if (!session && !week && !model) continue;
 		// Screen-reader mode can show the percentage twice: "69% 69% used".
 		const percent = rows[i + 1]?.match(/^(?:\d+%\s+)?(\d{1,3})% used$/)?.[1];
@@ -147,6 +149,15 @@ export function parseClaudeAllowance(
 	return { provider: "claude", status: "ok", windows, fetchedAt: now };
 }
 
+/** True only when the trust prompt is asking about our own home directory. */
+export function isHomeTrustPrompt(screen: string, home: string): boolean {
+	if (!screen.includes("y. Yes, I trust this folder")) return false;
+	return (
+		screen.includes(`Permission Required: Accessing workspace:\n${home}\n`) ||
+		screen.includes(`Permission Required: Trust this folder?\n> ${home}\n`)
+	);
+}
+
 /** Open only the official CLI's /usage panel in a disposable, private terminal. */
 export const loadClaudeUsage = (): Promise<string[]> => readClaudePanel(parseClaudeUsage);
 
@@ -205,11 +216,7 @@ async function readClaudePanel<T>(parse: (screen: string) => T | undefined): Pro
 		const deadline = performance.now() + 18_000;
 		while (performance.now() < deadline) {
 			const screen = await tmux("capture-pane", "-p");
-			if (
-				!confirmedHome &&
-				screen.includes(`Permission Required: Accessing workspace:\n${home}\n`) &&
-				screen.includes("y. Yes, I trust this folder")
-			) {
+			if (!confirmedHome && isHomeTrustPrompt(screen, home)) {
 				// Only our own home folder, only for this CLI session, with tools off.
 				await tmux("send-keys", "y", "Enter");
 				confirmedHome = true;

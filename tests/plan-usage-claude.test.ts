@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseClaudeUsage } from "../extensions/plan-usage/claude.js";
+import { isHomeTrustPrompt, parseClaudeUsage } from "../extensions/plan-usage/claude.js";
 
 describe("Claude Code quota panel", () => {
 	it("reads quota windows and reset times without copying other terminal text", () => {
@@ -47,6 +47,26 @@ Resets Dec 14, 2pm (Australia/Brisbane) · day 2 of 7
 		]);
 	});
 
+	it("parses window headers with promotional multiplier suffixes", () => {
+		const screen = `
+Current session · 2x
+0% used
+Resets 1:40pm (Australia/Brisbane) · 10m of 5h
+Current week (all models) · Up to 2x
+4% used
+Resets Dec 28, 2pm (Australia/Brisbane) · day 1 of 7
+Current week (Sonnet only) · Up to 2x
+12% used
+Resets Dec 28, 2pm (Australia/Brisbane) · day 1 of 7
+`;
+		expect(parseClaudeUsage(screen)).toEqual([
+			"**📊 /usage-claude** — Claude Code",
+			"5-hour window: 0% used · resets 13:40 AEST",
+			"Weekly window: 4% used · resets 28/12 14:00 AEST",
+			"Weekly Sonnet: 12% used · resets 28/12 14:00 AEST",
+		]);
+	});
+
 	it("waits while Claude Code is still refreshing cached usage", () => {
 		const screen = `
 Current session
@@ -85,5 +105,26 @@ Showing last-known usage as of 9:27am (couldn't refresh)
 		expect(
 			parseClaudeUsage("Current session\n5% used\nCurrent week (all models)\n105% used"),
 		).toBeUndefined();
+	});
+
+	it("recognises both legacy and 2.1.354 home-folder trust prompts and rejects other paths", () => {
+		expect(
+			isHomeTrustPrompt(
+				"Permission Required: Accessing workspace:\n/home/example\ny. Yes, I trust this folder",
+				"/home/example",
+			),
+		).toBe(true);
+		expect(
+			isHomeTrustPrompt(
+				"Permission Required: Trust this folder?\n> /home/example\nThis is your home folder\ny. Yes, I trust this folder",
+				"/home/example",
+			),
+		).toBe(true);
+		expect(
+			isHomeTrustPrompt(
+				"Permission Required: Trust this folder?\n> /tmp/other\ny. Yes, I trust this folder",
+				"/home/example",
+			),
+		).toBe(false);
 	});
 });
