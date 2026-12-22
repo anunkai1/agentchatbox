@@ -1502,6 +1502,26 @@ describe("conversation continuity", () => {
 		expect(calls[1][calls[1].indexOf("--model") + 1]).toBe("claude-opus-5-5");
 	});
 
+	it("keeps the newest version on the label when an older pinned chat runs", async () => {
+		const known: Record<string, string> = { opus: "claude-opus-5-6" };
+		const h = harness("opus", known, async (args) => {
+			const model = args[args.indexOf("--model") + 1];
+			return {
+				resultText: "ok",
+				isError: false,
+				claudeSessionId: "s-1",
+				model: model === "opus" ? "claude-opus-5-7" : model,
+			};
+		});
+		h.sessions["chat-1"] = "s-1";
+		h.pins["chat-1:opus"] = "claude-opus-5-5";
+		await h.cc("carry on", h.uiCtx);
+		expect(known.opus).toBe("claude-opus-5-6");
+		await h.cc("new", h.uiCtx);
+		await h.cc("start over", h.uiCtx);
+		expect(known.opus).toBe("claude-opus-5-7");
+	});
+
 	it("sends the owner context once, not on every resumed run", async () => {
 		const prompts: string[] = [];
 		const h = harness("sonnet", {}, async (_args, options) => {

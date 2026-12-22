@@ -222,17 +222,19 @@ export async function performDelegation(
 	const mode = request.mode;
 	mkdirSync(workspace, { recursive: true });
 
+	let pinnedModel: string | undefined;
 	const attempt = async (resumeId: string | undefined) => {
 		const newSessionId = resumeId ? undefined : randomUUID();
+		// A resumed chat stays on the model it started on, even after the
+		// alias moves to a newer version.
+		pinnedModel = resumeId ? store.readPinnedModel(key, mode) : undefined;
 		const plan = buildClaudeSpawn({
 			task: request.task,
 			mode,
 			workspace,
 			catchUp: request.catchUp?.(!resumeId),
 			chatCwd: request.chatCwd,
-			// A resumed chat stays on the model it started on, even after the
-			// alias moves to a newer version.
-			model: resumeId ? store.readPinnedModel(key, mode) : undefined,
+			model: pinnedModel,
 			resumeSessionId: resumeId,
 			newSessionId,
 			effort: store.readEffort(mode),
@@ -275,7 +277,9 @@ export async function performDelegation(
 			outcome.model ? { mode, model: outcome.model } : undefined,
 		);
 	}
-	if (outcome.model) store.writeModel(mode, outcome.model);
+	// A pinned chat runs its own older version, which says nothing about where
+	// the alias points now, so it must not relabel the mode for every chat.
+	if (outcome.model && !pinnedModel) store.writeModel(mode, outcome.model);
 
 	return {
 		outcome,
