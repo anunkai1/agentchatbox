@@ -132,9 +132,32 @@ function harness(model = cloudModel, qwenAvailable = true) {
 const suggestion = "FOLD\nToo weak to call the raise.";
 
 describe("PokerBench prompt and advice", () => {
+	const seat = (bigBlinds: number, extra = {}) => ({ remainingCents: bigBlinds * 40, ...extra });
+	it.each([
+		["the hero is the short one", [seat(15, { hero: true }), seat(100)], "15.0"],
+		[
+			"one opponent is all in and another is deep",
+			[seat(80, { hero: true }), seat(0, { allIn: true }), seat(90)],
+			"80.0",
+		],
+		[
+			"the only opponent is all in for 50",
+			[seat(80, { hero: true }), seat(0, { allIn: true, streetBetCents: 2000 })],
+			"50.0",
+		],
+		[
+			"bets are already in front",
+			[seat(98, { hero: true, streetBetCents: 80 }), seat(120)],
+			"100.0",
+		],
+	])("gives the effective stack when %s", (_, seats, chips) => {
+		const prompt = buildPokerBenchPrompt({ ...turnSpot, spot: { ...turnSpot.spot, seats } });
+		expect(prompt).toContain(`The effective stack is ${chips} chips.`);
+	});
+
 	it("serialises chronological streets, card words, raise-to totals and BB units without HUD stats", () => {
 		const prompt = buildPokerBenchPrompt(turnSpot);
-		expect(prompt).toContain("The effective stack is 85.75 chips.");
+		expect(prompt).toContain("The effective stack is 14.5 chips. This is a short stack");
 		expect(prompt).toContain(
 			"your position is BTN, and your holding is [Queen of Spade and Ace of Club]",
 		);
@@ -148,7 +171,7 @@ describe("PokerBench prompt and advice", () => {
 			"The turn comes King Of Spade, then SB check, BB bet 2.0 chips, BTN call, SB raise 6.0 chips, and BB call.",
 		);
 		expect(prompt).toContain("the current pot size is 16.55 chips");
-		expect(prompt).not.toMatch(/equity|botLike|vpip|short stack|river/);
+		expect(prompt).not.toMatch(/equity|botLike|vpip|river/);
 		expect(prompt?.endsWith("Do not explain your answer.\nYour optimal action is:")).toBe(true);
 	});
 

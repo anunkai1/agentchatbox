@@ -54,11 +54,20 @@ export function buildPokerBenchPrompt({ cards, spot }: Turn): string | undefined
 
 	const chips = (cents: number) => (cents / bigBlindCents).toFixed(2).replace(/0$/, "");
 	const opponents = spot.seats?.filter((seat) => !seat.hero) ?? [];
-	const stacks = opponents.map((seat) => seat.remainingCents).filter(isAmount);
-	const effectiveStack = Math.min(...stacks);
-	const stack = stacks.length ? `${chips(effectiveStack)} chips` : "unknown";
+	// The most the hero can still win or lose: the smaller of their own stack and the
+	// deepest opponent's. This street's bets count, so facing an all-in isn't "0 chips".
+	const stackOf = (seat?: (typeof opponents)[number]) =>
+		isAmount(seat?.remainingCents) ? [seat.remainingCents + (seat.streetBetCents ?? 0)] : [];
+	const heroStack = stackOf(spot.seats?.find((seat) => seat.hero));
+	const opponentStacks = opponents.flatMap(stackOf);
+	const effectiveStack = opponentStacks.length
+		? Math.min(...heroStack, Math.max(...opponentStacks))
+		: undefined;
+	const stack = effectiveStack === undefined ? "unknown" : `${chips(effectiveStack)} chips`;
 	const short =
-		effectiveStack < 80 * bigBlindCents ? " This is a short stack, below 100 chips." : "";
+		effectiveStack !== undefined && effectiveStack < 80 * bigBlindCents
+			? " This is a short stack, below 100 chips."
+			: "";
 	const holding = `[${cards.map((card) => cardWords(card, "of")).join(" and ")}]`;
 	const history = spot.actionLine ?? [];
 	const actionProse = (onStreet: string) =>
