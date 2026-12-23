@@ -26,6 +26,7 @@ import {
 	DISPATCH_GUIDANCE,
 	delegatePrompt,
 	delegationsDir,
+	ENDED_EARLY,
 	formatReport,
 	formatStatusList,
 	lastAssistant,
@@ -491,6 +492,40 @@ export default function registerDelegate(
 		publish(ctx, record);
 	}
 
+	/** Replies to the worker's Telegram notification continue in the worker chat. */
+	function tellOwner(record: Delegation, text: string): void {
+		if (notifyOwner) notifyOwner(text);
+		else sendTelegram(text, record.id, record.workerModel);
+	}
+
+	async function reportToParent(ctx: ExtensionContext, record: Delegation): Promise<void> {
+		try {
+			await acb.prompt(record.parentSessionId, `/delegate report ${record.id}`, record.parentModel);
+		} catch (error) {
+			// Usually the chat limit. Nobody may be watching this worker, so
+			// tell the owner directly.
+			const reason = error instanceof Error ? error.message : String(error);
+			ctx.ui.notify(`Could not reach the main chat: ${reason}`, "warning");
+			tellOwner(
+				record,
+				`⚠️ Worker "${record.title}" could not report to the main chat: ${reason}\n\n${PUBLIC_URL}/s/${record.id}`,
+			);
+		}
+	}
+
+	/**
+	 * Stopped and closed workers stay quiet, except when their parent is itself a
+	 * worker waiting on nothing else: no other report would ever resume it.
+	 */
+	async function wakeWaitingParent(ctx: ExtensionContext, record: Delegation): Promise<void> {
+		if (readDelegation(record.parentSessionId)?.status !== "waiting") return;
+		if (pendingChild(record.parentSessionId)) return;
+		record.oneLiner = ENDED_EARLY;
+		record.reportSeq++;
+		writeDelegation(record);
+		await reportToParent(ctx, record);
+	}
+
 	/** A worker run ended: record the outcome, tell the owner and send the one-liner to the main chat. */
 	async function settle(
 		ctx: ExtensionContext,
@@ -532,11 +567,11 @@ export default function registerDelegate(
 		if (record.status !== "stopped") record.reportSeq++;
 		writeDelegation(record);
 		publish(ctx, record);
-		if (record.status === "stopped") return;
-		// Replies to the worker's Telegram notification continue in the worker chat.
-		const notify = (text: string) =>
-			notifyOwner ? notifyOwner(text) : sendTelegram(text, record.id, record.workerModel);
-		notify(telegramText(record, PUBLIC_URL));
+		if (record.status === "stopped") {
+			await wakeWaitingParent(ctx, record);
+			return;
+		}
+		tellOwner(record, telegramText(record, PUBLIC_URL));
 		const details = { source: "delegate-telegram", worker: record.id, seq: record.reportSeq };
 		pi.sendMessage(
 			{ customType: "note", content: workerTelegramNote(record), display: true, details },
@@ -550,17 +585,7 @@ export default function registerDelegate(
 				ctx.ui.setStatus(WORKER_REPORT_ENTRY_STATUS_KEY, entry.id);
 			}
 		}
-		try {
-			await acb.prompt(record.parentSessionId, `/delegate report ${record.id}`, record.parentModel);
-		} catch (error) {
-			// Usually the chat limit. Nobody may be watching this worker, so
-			// tell the owner directly.
-			const reason = error instanceof Error ? error.message : String(error);
-			ctx.ui.notify(`Could not reach the main chat: ${reason}`, "warning");
-			notify(
-				`⚠️ Worker "${record.title}" could not report to the main chat: ${reason}\n\n${PUBLIC_URL}/s/${record.id}`,
-			);
-		}
+		await reportToParent(ctx, record);
 	}
 
 	// Every pi worker run starts with a user message: the brief, the owner, or
@@ -711,6 +736,8 @@ export default function registerDelegate(
 			ctx.ui.setStatus("delegation", self(ctx)?.status);
 		}
 		ctx.ui.notify(`Marked "${record.title}" as ${targetStatus}.${hint}`, "info");
+		// Not awaited: the parent may be this very chat, busy with this command.
+		void wakeWaitingParent(ctx, record);
 	}
 
 	const delegateCommand: Parameters<ExtensionAPI["registerCommand"]>[1] = {
@@ -740,7 +767,8 @@ export default function registerDelegate(
 					if (
 						record.status !== "done" &&
 						record.status !== "failed" &&
-						record.status !== "needs_input"
+						record.status !== "needs_input" &&
+						!(record.status === "stopped" && self(ctx)?.status === "waiting")
 					)
 						return;
 					if (record.reportSeq <= readDelivered(record.id)) return;

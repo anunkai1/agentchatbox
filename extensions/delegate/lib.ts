@@ -169,6 +169,10 @@ export const ROLE_GUIDANCE =
 export const CHILD_WAIT_GUIDANCE =
 	"If your next step depends on a child worker you delegated to, end the turn without a final report while waiting for it. Its report will resume this chat. Do not use needs_input just to wait for a child.";
 
+/** Tells a waiting worker that a child was stopped or closed instead of reporting. */
+export const ENDED_EARLY =
+	"Stopped or closed early, so no result is coming. Finish without it, or report needs_input if you cannot.";
+
 export const REPORT_FOLLOW_UP =
 	"This is a worker report, not a new instruction from the owner. Use it to advance the original task if there is a useful next step already in scope. Read the full report if needed. If another worker still needs to finish, don't poll or send a redundant status update. Ask the owner only for decisions you actually need.";
 

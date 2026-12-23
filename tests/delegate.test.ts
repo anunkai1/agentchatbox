@@ -1219,6 +1219,62 @@ describe("parent continuation on worker reports", () => {
 		);
 	});
 
+	// A child that ends without a report must not leave its waiting parent asleep.
+	const endings: Array<[string, (h: ReturnType<typeof harness>) => Promise<unknown>]> = [
+		[
+			"the Stop button",
+			async (h) => {
+				const child = h.ctx("child");
+				const user = { message: { role: "user", content: "go" } };
+				await h.events.get("message_end")!(user, child);
+				await h.events.get("agent_settled")!({ aborted: true }, child);
+			},
+		],
+		["/d stop", (h) => h.commands.get("d")!("stop child", h.ctx("root"))],
+		["/d done", (h) => h.commands.get("d")!("done child", h.ctx("root"))],
+	];
+	it.each(endings)("resumes a waiting parent worker when its child ends by %s", async (_, end) => {
+		saveWorker("parent-worker", { parentSessionId: "root", status: "waiting" });
+		saveWorker("child", { parentSessionId: "parent-worker", oneLiner: "Old report" });
+		const h = harness();
+		await end(h);
+		await vi.waitFor(() => expect(h.acb.prompt).toHaveBeenCalledOnce());
+		expect(h.acb.prompt).toHaveBeenCalledWith(
+			"parent-worker",
+			"/delegate report child",
+			expect.anything(),
+		);
+		expect(h.telegram).not.toHaveBeenCalled();
+
+		const parent = harness();
+		const report = parent.commands.get("delegate")!;
+		await report("report child", parent.ctx("parent-worker"));
+		await report("report child", parent.ctx("parent-worker"));
+		expect(parent.pi.sendMessage).toHaveBeenCalledOnce();
+		const [note, options] = parent.pi.sendMessage.mock.lastCall!;
+		expect(note.content).toContain("no result is coming");
+		expect(note.content).not.toContain("Old report");
+		expect(options).toEqual({ triggerTurn: true, deliverAs: "followUp" });
+
+		// With nothing left to wait for, the resumed parent always reports.
+		await parent.events.get("agent_settled")!({}, parent.ctx("parent-worker"));
+		expect(readDelegation("parent-worker")).toMatchObject({ status: "needs_input", reportSeq: 1 });
+	});
+
+	it.each([
+		["the parent still has another child running", "waiting", "working"],
+		["the parent is not waiting", "needs_input", "done"],
+	] as const)("stays quiet about a stopped child when %s", async (_, parentStatus, sibling) => {
+		saveWorker("parent-worker", { parentSessionId: "root", status: parentStatus });
+		saveWorker("child", { parentSessionId: "parent-worker" });
+		saveWorker("sibling", { parentSessionId: "parent-worker", status: sibling });
+		const h = harness();
+		await h.commands.get("d")!("stop child", h.ctx("root"));
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(h.acb.prompt).not.toHaveBeenCalled();
+		expect(readDelegation("child")).toMatchObject({ status: "stopped", reportSeq: 0 });
+	});
+
 	it("does not wake a stopped parent or re-deliver a stopped child's old report", async () => {
 		const h = harness();
 		saveWorker("parent-1", { status: "stopped" });
