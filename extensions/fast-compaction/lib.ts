@@ -324,41 +324,47 @@ export function stripFileOperationTags(summary: string): string {
 		.trim();
 }
 
+/** Newest paths each carried file list keeps; older ones stay in the saved chat. */
+export const MAX_CARRIED_FILES = 60;
+
+/** Both lists run oldest to newest, so the cap drops the files touched longest ago. */
 export function mergeFileOps(
 	baseOps: FileOps,
 	branchEntries: readonly SessionEntry[],
 	previousSummary?: string,
 ): { readFiles: string[]; modifiedFiles: string[] } {
-	const read = new Set(baseOps.read);
-	const modified = new Set([...baseOps.written, ...baseOps.edited]);
-
-	// Pi skips previous compaction details when fromHook is true; carry them forward here.
-	for (let i = branchEntries.length - 1; i >= 0; i--) {
-		const entry = branchEntries[i];
-		if (entry.type !== "compaction") continue;
-		const details = entry.details as { readFiles?: unknown; modifiedFiles?: unknown } | undefined;
-		if (details && typeof details === "object") {
-			if (Array.isArray(details.readFiles)) {
-				for (const path of details.readFiles) {
-					if (typeof path === "string" && path.trim()) read.add(path.trim());
-				}
-			}
-			if (Array.isArray(details.modifiedFiles)) {
-				for (const path of details.modifiedFiles) {
-					if (typeof path === "string" && path.trim()) modified.add(path.trim());
-				}
-			}
+	const read = new Set<string>();
+	const modified = new Set<string>();
+	const add = (target: Set<string>, paths: Iterable<unknown>) => {
+		for (const value of paths) {
+			const path = typeof value === "string" ? value.trim() : "";
+			if (!path) continue;
+			target.delete(path); // Re-adding moves it to the newest end.
+			target.add(path);
 		}
-		break;
-	}
+	};
 
 	const fromTags = extractFileTagPaths(previousSummary);
-	for (const path of fromTags.readFiles) read.add(path);
-	for (const path of fromTags.modifiedFiles) modified.add(path);
+	add(read, fromTags.readFiles);
+	add(modified, fromTags.modifiedFiles);
 
-	const readFiles = [...read].filter((path) => !modified.has(path)).sort();
-	const modifiedFiles = [...modified].sort();
-	return { readFiles, modifiedFiles };
+	// Pi skips previous compaction details when fromHook is true; carry them forward here.
+	const previous = branchEntries.filter((entry) => entry.type === "compaction").at(-1);
+	const details = previous?.details as
+		| { readFiles?: unknown; modifiedFiles?: unknown }
+		| null
+		| undefined;
+	if (Array.isArray(details?.readFiles)) add(read, details.readFiles);
+	if (Array.isArray(details?.modifiedFiles)) add(modified, details.modifiedFiles);
+
+	add(read, baseOps.read);
+	add(modified, baseOps.written);
+	add(modified, baseOps.edited);
+
+	return {
+		readFiles: [...read].filter((path) => !modified.has(path)).slice(-MAX_CARRIED_FILES),
+		modifiedFiles: [...modified].slice(-MAX_CARRIED_FILES),
+	};
 }
 
 export function formatFileOperations(readFiles: string[], modifiedFiles: string[]): string {

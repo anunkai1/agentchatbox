@@ -61,6 +61,8 @@ Pi saves conversations as JSONL. Pinned chats come first, then recent message ac
 
 [Delegated workers](extensions/delegate/README.md) appear under their parent, even across projects. The displayed folder is where the worker runs and loads instructions. Pinning a worker keeps it first within its family. Deleting the parent leaves the worker in its own project. Recorded status isn't proof of live activity.
 
+When a chat's compaction summary passes 48,000 characters, a card above the composer offers a fresh chat with a checked handover, a shorter summary, or carrying on. Type `/summary` to open it any time. Shortening never changes the saved chat.
+
 A saved transcript doesn't guarantee interrupted work will run again. See [normal-chat restart recovery](extensions/session-recovery/README.md) for eligible requests and controls on deployments with recovery enabled.
 
 ## Semantic session search (optional)

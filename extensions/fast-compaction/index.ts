@@ -1,10 +1,4 @@
 import {
-	normalizeContext,
-	type RetryPolicy,
-	retryAssistantCall,
-	uuidv7,
-} from "@earendil-works/pi-ai";
-import {
 	convertToLlm,
 	type ExtensionAPI,
 	serializeConversation,
@@ -18,19 +12,13 @@ import {
 	getConcurrencyForModel,
 	mergeFileOps,
 	resolveCompactionThinkingLevel,
-	SUMMARIZATION_SYSTEM_PROMPT,
 	shouldUseFastCompaction,
 	stripFileOperationTags,
 } from "./lib.js";
+import registerLongSummary from "./long-summary.js";
+import { promptModel } from "./model-call.js";
 
 const STATUS_KEY = "fast-compaction";
-
-const COMPACTION_RETRY_POLICY: RetryPolicy = {
-	enabled: true,
-	maxRetries: 2,
-	baseDelayMs: 2000,
-	maxAgentDelayMs: 15_000,
-};
 
 /**
  * Speeds up compaction on large-context models by:
@@ -40,6 +28,9 @@ const COMPACTION_RETRY_POLICY: RetryPolicy = {
  *    (or overflows), summarizing balanced chunks concurrently and merging once.
  */
 export default function registerFastCompaction(pi: ExtensionAPI): void {
+	// First, so a shortened summary is what the handler below builds on.
+	registerLongSummary(pi);
+
 	pi.on("session_before_compact", async (event, ctx) => {
 		const model = ctx.model;
 		if (!shouldUseFastCompaction(model)) return;
@@ -67,29 +58,8 @@ export default function registerFastCompaction(pi: ExtensionAPI): void {
 			ctx.ui?.setStatus?.(STATUS_KEY, text);
 		};
 
-		const completePrompt = async (prompt: string, signal: AbortSignal) => {
-			const context = normalizeContext({
-				systemPrompt: SUMMARIZATION_SYSTEM_PROMPT,
-				messages: [
-					{
-						role: "user",
-						content: [{ type: "text", text: prompt }],
-						timestamp: Date.now(),
-					},
-				],
-			});
-			const options = {
-				signal,
-				cacheRetention: "none" as const,
-				sessionId: uuidv7(),
-				...(reasoning ? { reasoning } : {}),
-			};
-			return retryAssistantCall(
-				() => ctx.modelRegistry.streamSimple(model, context, options).result(),
-				COMPACTION_RETRY_POLICY,
-				signal,
-			);
-		};
+		const completePrompt = (prompt: string, signal: AbortSignal) =>
+			promptModel(ctx, model, reasoning, prompt, signal);
 
 		try {
 			let summaryBody: string;

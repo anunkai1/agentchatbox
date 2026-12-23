@@ -2282,6 +2282,69 @@ body.sidebar-resizing iframe {
 	cursor: wait;
 }
 
+/* A question from an extension, answered by clicking (see choice-card.ts). */
+.choice-card {
+	max-width: var(--chat-max);
+	max-height: 45dvh;
+	margin: 0 auto 8px;
+	padding: 12px 14px;
+	overflow-y: auto;
+	border: 1px solid var(--border-strong);
+	border-radius: var(--radius);
+	background: var(--surface);
+	line-height: 1.45;
+}
+.choice-card[hidden] {
+	display: none;
+}
+.choice-card-title {
+	font-size: 14px;
+}
+.choice-card-message {
+	margin: 4px 0 0;
+	color: var(--text-secondary);
+	font-size: 13px;
+}
+.choice-card-actions {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+	gap: 8px;
+	margin-top: 10px;
+}
+.choice-card-actions:empty {
+	display: none;
+}
+.choice-card-btn {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-height: 44px;
+	padding: 9px 12px;
+	border: 1px solid var(--border-strong);
+	border-radius: var(--radius-sm);
+	background: var(--surface-hover);
+	color: var(--text);
+	font: inherit;
+	font-size: 13px;
+	text-align: left;
+	text-decoration: none;
+	cursor: pointer;
+}
+.choice-card-btn span {
+	color: var(--text-secondary);
+	font-size: 12px;
+}
+.choice-card-primary {
+	border-color: var(--accent);
+}
+.choice-card-btn:hover:not(:disabled) {
+	border-color: var(--text-muted);
+}
+.choice-card-btn:disabled {
+	opacity: 0.6;
+	cursor: wait;
+}
+
 /* Slash-command autocomplete. It is anchored to the composer so it stays
    attached to the input on desktop and mobile, without taking over the
    conversation like a modal would. */

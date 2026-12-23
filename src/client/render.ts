@@ -18,6 +18,7 @@
 import type { PiCommand, ProjectSummary, SessionSummary } from "../shared/protocol.js";
 import { type SessionSearchHit, searchSessions } from "./api.js";
 import { createChatFindBar, refreshChatFind } from "./chat-find.js";
+import { createChoiceCard, refreshChoiceCard } from "./choice-card.js";
 import { $, el, escapeHtml, type LiveAssistantDom, mountModal } from "./dom.js";
 import {
 	ARROW_DOWN_ICON,
@@ -1838,6 +1839,7 @@ const voiceSlotHtml = new WeakMap<HTMLElement, string>();
 export function refreshStatus(): void {
 	refreshNotices();
 	refreshWorkerStatusBar();
+	refreshChoiceCard();
 	const runner = externalRunner();
 	const usingClaudeCode = Boolean(runner?.active);
 	const modelLabel = activeChatModelLabel();
@@ -2972,7 +2974,7 @@ export function renderShell(): void {
 	});
 	composerWrap.append(notices);
 	mountNotices(notices);
-	composerWrap.append(createWorkerStatusBar());
+	composerWrap.append(createWorkerStatusBar(), createChoiceCard());
 	// A textarea cannot paint an inline image. Keep each attached image as a
 	// removable thumbnail just above the composer; its transport reference is
 	// kept out of the visible draft.

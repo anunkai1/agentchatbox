@@ -8,6 +8,7 @@ import {
 	FastCompactionError,
 	fastSummarize,
 	getConcurrencyForModel,
+	MAX_CARRIED_FILES,
 	MAX_PROMPT_BYTES,
 	mergeFileOps,
 	resolveCompactionThinkingLevel,
@@ -175,13 +176,31 @@ describe("fast-compaction helpers", () => {
 			"old\n\n<read-files>\nfrom-tag.ts\n</read-files>\n\n<modified-files>\nmod-tag.ts\n</modified-files>",
 		);
 
-		expect(merged.modifiedFiles).toEqual(["b.ts", "c.ts", "e.ts", "mod-tag.ts"]);
-		expect(merged.readFiles).toEqual(["a.ts", "d.ts", "from-tag.ts"]);
+		expect(merged.modifiedFiles).toEqual(["mod-tag.ts", "b.ts", "c.ts", "e.ts"]);
+		expect(merged.readFiles).toEqual(["from-tag.ts", "a.ts", "d.ts"]);
 
 		const cleaned = stripFileOperationTags(
 			`${VALID_CHECKPOINT}\n\n<read-files>\na.ts\n</read-files>\n\n<modified-files>\nb.ts\n</modified-files>`,
 		);
 		expect(cleaned).toBe(VALID_CHECKPOINT);
+	});
+});
+
+describe("carried file lists", () => {
+	it("keeps only the most recently touched files, newest last", () => {
+		const old = Array.from({ length: 300 }, (_, i) => `old-${i}.ts`);
+		const previous = {
+			type: "compaction",
+			id: "cmp-1",
+			details: { readFiles: old, modifiedFiles: [] },
+		} as unknown as SessionEntry;
+		const { readFiles } = mergeFileOps(
+			{ read: new Set(["old-0.ts", "a-new.ts"]), written: new Set(), edited: new Set() },
+			[previous],
+		);
+		expect(readFiles).toHaveLength(MAX_CARRIED_FILES);
+		expect(readFiles.slice(-3)).toEqual(["old-299.ts", "old-0.ts", "a-new.ts"]);
+		expect(readFiles).not.toContain("old-1.ts");
 	});
 });
 
@@ -422,8 +441,10 @@ describe("registerFastCompaction extension integration", () => {
 			| undefined;
 		const pi = {
 			on: vi.fn((eventName: string, handler: typeof compactHandler) => {
+				// The last registration is the one that builds the summary.
 				if (eventName === "session_before_compact") compactHandler = handler;
 			}),
+			registerCommand: vi.fn(),
 			getThinkingLevel: vi.fn(() => "high"),
 		} as unknown as ExtensionAPI;
 
@@ -543,7 +564,7 @@ describe("registerFastCompaction extension integration", () => {
 		expect(result.compaction.summary).not.toContain("ignored-duplicate.ts");
 		expect(result.compaction.details).toEqual({
 			readFiles: ["carried.ts", "read-only.ts"],
-			modifiedFiles: ["edited.ts", "old-mod.ts", "written.ts"],
+			modifiedFiles: ["old-mod.ts", "written.ts", "edited.ts"],
 		});
 		// Status cleared in finally
 		expect(statuses[statuses.length - 1]).toBeUndefined();

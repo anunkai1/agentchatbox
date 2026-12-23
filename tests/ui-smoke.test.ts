@@ -25,6 +25,7 @@ import {
 	type WebSocketRoute,
 } from "playwright-core";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { longSummaryCard } from "../extensions/fast-compaction/long-summary.js";
 
 const root = resolve(import.meta.dirname, "..");
 const SEEDED_ID = "seeded-session-001";
@@ -2526,6 +2527,50 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await expect.poll(() => page.locator(".composer-notice-warning").count()).toBe(0);
 			expect(await page.locator(".composer-notice-error").innerText()).toContain("Earlier failure");
 			expect(await page.locator("#input").inputValue()).toBe("draft for reconnect");
+		} finally {
+			await page.close();
+		}
+	});
+
+	it("shows an extension's choice card and answers it with one click", async () => {
+		const { page, sockets } = await openPage(`/s/${SEEDED_ID}`);
+		const publish = (card?: object) =>
+			sockets.at(-1)!.send(
+				JSON.stringify({
+					type: "event",
+					event: {
+						type: "extension_ui_request",
+						method: "setStatus",
+						statusKey: "choice-card",
+						...(card ? { statusText: JSON.stringify(card) } : {}),
+					},
+				}),
+			);
+		try {
+			await expect.poll(() => messages(page).innerText()).toContain("stored answer");
+			const card = page.locator("#choice-card");
+			expect(await card.isVisible()).toBe(false);
+			const question = longSummaryCard(52_000, 272_000);
+			publish({ ...question, rev: 1 });
+			await expect.poll(() => card.getByRole("button").count()).toBe(3);
+			// The chat stays usable while the question waits.
+			await page.locator("#input").fill("still typing");
+			await card.getByRole("button", { name: "Keep going" }).click();
+			await expect.poll(() => lastPrompt().message).toBe("/summary keep");
+			expect(await card.getByRole("button").first().isDisabled()).toBe(true);
+			expect(await page.locator("#input").inputValue()).toBe("still typing");
+
+			// Asking the same thing again makes the buttons usable again.
+			publish({ ...question, rev: 2 });
+			await expect.poll(() => card.getByRole("button").first().isEnabled()).toBe(true);
+			publish({
+				title: "Ready",
+				message: "Done.",
+				choices: [{ label: "Open the new chat", href: "/s/new-chat" }],
+			});
+			await expect.poll(() => card.getByRole("link").getAttribute("href")).toBe("/s/new-chat");
+			publish();
+			await expect.poll(() => card.isVisible()).toBe(false);
 		} finally {
 			await page.close();
 		}
