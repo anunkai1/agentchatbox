@@ -6,7 +6,8 @@ const gemini = vi.hoisted(() => ({ request: vi.fn(), format: vi.fn() }));
 const venice = vi.hoisted(() => ({ load: vi.fn() }));
 
 vi.mock("../extensions/plan-usage/gpt.js", () => ({
-	fetchFirstUsage: gpt.fetch,
+	fetchUsage: gpt.fetch,
+	limitReached: vi.fn(),
 	formatUsage: gpt.format,
 }));
 vi.mock("../extensions/plan-usage/claude.js", () => ({

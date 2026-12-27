@@ -1,182 +1,115 @@
 /**
- * ChatGPT (Codex OAuth) allowance reporting.
+ * ChatGPT plan allowance, read through the Codex CLI.
  *
- * `GET /backend-api/wham/usage` is the endpoint Codex's own status panel reads:
- * it reports the rolling five-hour window, the weekly window, credit balance and
- * remaining rate-limit reset credits for the signed-in ChatGPT plan. Tokens come
- * from the Codex CLI credential (refreshed by any Codex run) with pi's own
- * OpenAI OAuth copy as a fallback; they are only ever sent as an Authorization
- * header — never printed, never passed as argv.
+ * `codex app-server` answers `account/rateLimits/read` without a model prompt.
+ * Codex owns the login and renews it when it has expired, so this never touches
+ * a token. (Reading the token file directly broke whenever Codex had been idle
+ * for ten days, and pi's own OpenAI login is refused by the usage endpoint.)
  */
-import { readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { resetAt } from "./format.js";
 
-export const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
-export const CODEX_AUTH_FILE = join(homedir(), ".secrets", "llm", "codex-auth.json");
-export const PI_AUTH_FILE = join(homedir(), ".secrets", "llm", "pi-auth.json");
-
-const USER_AGENT = "codex-cli";
+const TIMEOUT_MS = 20_000;
+const READ_ID = 2;
 
 export interface RateLimitWindow {
-	used_percent?: number;
-	limit_window_seconds?: number;
-	reset_at?: number;
+	usedPercent: number;
+	windowDurationMins?: number | null;
+	/** Epoch seconds. */
+	resetsAt?: number | null;
 }
 
+/** The parts of Codex's `GetAccountRateLimitsResponse` used here. */
 export interface UsageReport {
-	email?: string;
-	plan_type?: string;
-	rate_limit?: {
-		allowed?: boolean;
-		limit_reached?: boolean;
-		primary_window?: RateLimitWindow | null;
-		secondary_window?: RateLimitWindow | null;
-	} | null;
-	credits?: {
-		has_credits?: boolean;
-		unlimited?: boolean;
-		overage_limit_reached?: boolean;
-		balance?: string;
-	} | null;
-	rate_limit_reset_credits?: {
-		available_count?: number;
-		applicable_available_count?: number;
-	} | null;
-	spend_control?: { reached?: boolean } | null;
+	/** false = the plan refuses requests; null = not reported. */
+	ordinaryUsageAllowed?: boolean | null;
+	rateLimits: {
+		primary?: RateLimitWindow | null;
+		secondary?: RateLimitWindow | null;
+		credits?: { hasCredits: boolean; unlimited: boolean; balance?: string | null } | null;
+		planType?: string | null;
+		rateLimitReachedType?: string | null;
+	};
+	rateLimitResetCredits?: { availableCount: number } | null;
 }
 
-interface Credential {
-	label: string;
-	token: string;
-	accountId?: string;
+export function limitReached(report: UsageReport): boolean {
+	return report.ordinaryUsageAllowed === false || Boolean(report.rateLimits.rateLimitReachedType);
 }
 
-function readJson<T>(path: string): T | null {
-	try {
-		return JSON.parse(readFileSync(path, "utf8")) as T;
-	} catch {
-		return null;
-	}
-}
-
-/** Account id and expiry live in the access token's claims, not the file. */
-function tokenClaims(token: string): {
-	exp?: number;
-	plan?: string;
-	accountId?: string;
-} {
-	const payload = token.split(".")[1];
-	if (!payload) return {};
-	try {
-		const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as {
-			exp?: number;
-			"https://api.openai.com/auth"?: { chatgpt_account_id?: string; chatgpt_plan_type?: string };
-		};
-		const auth = claims["https://api.openai.com/auth"] ?? {};
-		return { exp: claims.exp, plan: auth.chatgpt_plan_type, accountId: auth.chatgpt_account_id };
-	} catch {
-		return {};
-	}
-}
-
-/**
- * Every stored ChatGPT credential that has not expired. Codex's copy is tried
- * first: pi only refreshes its own OAuth token when it serves a request, so that
- * copy is usually stale.
- */
-export function readCredentials(
-	codexFile = CODEX_AUTH_FILE,
-	piFile = PI_AUTH_FILE,
-	now = Date.now() / 1000,
-): Credential[] {
-	const credentials: Credential[] = [];
-	const codex = readJson<{ tokens?: { access_token?: string; account_id?: string } }>(codexFile);
-	const codexToken = codex?.tokens?.access_token;
-	if (typeof codexToken === "string" && codexToken.length > 0) {
-		const claims = tokenClaims(codexToken);
-		if (!claims.exp || claims.exp > now) {
-			credentials.push({
-				label: "codex",
-				token: codexToken,
-				accountId: codex?.tokens?.account_id ?? claims.accountId,
-			});
-		}
-	}
-	const pi = readJson<{ openai?: { access?: string } }>(piFile)?.openai?.access;
-	if (typeof pi === "string" && pi.length > 0) {
-		const claims = tokenClaims(pi);
-		if (!claims.exp || claims.exp > now) {
-			credentials.push({ label: "pi", token: pi, accountId: claims.accountId });
-		}
-	}
-	return credentials;
-}
-
-export async function fetchUsage(
-	credential: Credential,
-	signal: AbortSignal = AbortSignal.timeout(15000),
+/** One live reading. `command` is a test seam. */
+export function fetchUsage(
+	command: readonly [string, ...string[]] = ["codex", "app-server"],
+	timeoutMs = TIMEOUT_MS,
 ): Promise<UsageReport> {
-	const response = await fetch(USAGE_URL, {
-		headers: {
-			Authorization: `Bearer ${credential.token}`,
-			"chatgpt-account-id": credential.accountId ?? "",
-			"User-Agent": USER_AGENT,
-			Accept: "application/json",
-		},
-		signal,
+	const [file, ...args] = command;
+	return new Promise((resolve, reject) => {
+		const child = spawn(file, args, { cwd: homedir(), stdio: ["pipe", "pipe", "ignore"] });
+		const timer = setTimeout(() => {
+			child.kill();
+			reject(new Error("Codex did not report usage in time"));
+		}, timeoutMs);
+		child.on("error", (error: NodeJS.ErrnoException) => {
+			clearTimeout(timer);
+			reject(error.code === "ENOENT" ? new Error("Codex CLI is not installed") : error);
+		});
+		child.on("close", () => {
+			clearTimeout(timer);
+			reject(new Error("Codex exited without reporting usage"));
+		});
+		// A child that dies early surfaces through "close", not as a write error.
+		child.stdin.on("error", () => {});
+		createInterface({ input: child.stdout }).on("line", (line) => {
+			let message: { id?: number; result?: UsageReport; error?: { message?: string } };
+			try {
+				message = JSON.parse(line);
+			} catch {
+				return;
+			}
+			if (message.id !== READ_ID) return;
+			if (message.result?.rateLimits) resolve(message.result);
+			else {
+				const reason = message.error?.message ?? "no usage in reply";
+				const hint = /auth|log ?in|token/i.test(reason) ? " — run `codex login`" : "";
+				reject(new Error(`Codex could not read usage: ${reason}${hint}`));
+			}
+			// Codex exits by itself once its input closes; the timer covers a hang.
+			child.stdin.end();
+		});
+		const requests = [
+			{
+				id: 1,
+				method: "initialize",
+				params: { clientInfo: { name: "acb-plan-usage", version: "1" } },
+			},
+			{ method: "initialized" },
+			{ id: READ_ID, method: "account/rateLimits/read" },
+		];
+		child.stdin.write(requests.map((request) => `${JSON.stringify(request)}\n`).join(""));
 	});
-	if (!response.ok) {
-		throw new Error(`${credential.label} credential refused: HTTP ${response.status}`);
-	}
-	return (await response.json()) as UsageReport;
-}
-
-/** First credential that the endpoint accepts. */
-export async function fetchFirstUsage(
-	credentials: Credential[] = readCredentials(),
-): Promise<UsageReport> {
-	const errors: string[] = [];
-	for (const credential of credentials) {
-		try {
-			return await fetchUsage(credential);
-		} catch (error) {
-			errors.push((error as Error).message);
-		}
-	}
-	throw new Error(
-		errors.length > 0
-			? errors.join("; ")
-			: "no ChatGPT credential found — run `codex login`, or send any openai request from pi to refresh its token",
-	);
 }
 
 function windowLine(name: string, window: RateLimitWindow, now: number): string {
-	const used = Math.round(window.used_percent ?? 0);
+	const used = Math.round(window.usedPercent);
 	const flag = used >= 95 ? " 🚫" : used >= 80 ? " ⚠️" : "";
-	return `${name}: ${used}% used${flag} · resets ${resetAt(window.reset_at, now)}`;
+	return `${name}: ${used}% used${flag} · resets ${resetAt(window.resetsAt ?? undefined, now)}`;
 }
 
 export function formatUsage(report: UsageReport, now = Date.now() / 1000): string[] {
-	const plan = report.plan_type
-		? report.plan_type.replace(/^./, (c) => c.toUpperCase())
-		: "unknown plan";
+	const { planType, primary, secondary, credits } = report.rateLimits;
+	const plan = planType ? planType.replace(/^./, (c) => c.toUpperCase()) : "unknown plan";
 	const lines = [`**📊 /usage-gpt** — ChatGPT ${plan}`];
-	const limits = report.rate_limit;
-	const primary = limits?.primary_window;
-	const secondary = limits?.secondary_window;
 	if (primary) lines.push(windowLine("5-hour window", primary, now));
 	if (secondary) lines.push(windowLine("Weekly window", secondary, now));
-	if (limits?.limit_reached)
+	if (limitReached(report))
 		lines.push("**Limit reached** — requests are refused until the window resets.");
-	const credits = report.credits;
 	if (credits) {
 		const balance = credits.unlimited ? "unlimited" : (credits.balance ?? "0");
-		const overage = credits.overage_limit_reached ? ", overage limit reached" : "";
-		lines.push(`Credits: ${balance}${credits.has_credits ? "" : " (no top-up)"}${overage}`);
+		lines.push(`Credits: ${balance}${credits.hasCredits ? "" : " (no top-up)"}`);
 	}
-	const reset = report.rate_limit_reset_credits;
-	if (reset) lines.push(`Reset credits available: ${reset.available_count ?? 0}`);
+	const reset = report.rateLimitResetCredits;
+	if (reset) lines.push(`Reset credits available: ${reset.availableCount}`);
 	return lines;
 }

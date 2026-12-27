@@ -18,15 +18,10 @@ describe("allowance readings", () => {
 	it("reads the ChatGPT plan's two windows from the owner's real shape", () => {
 		const reading = gptAllowance(
 			{
-				rate_limit: {
-					allowed: true,
-					limit_reached: false,
-					primary_window: { used_percent: 97, limit_window_seconds: 18000, reset_at: NOW + 9000 },
-					secondary_window: {
-						used_percent: 65,
-						limit_window_seconds: 604800,
-						reset_at: NOW + 99999,
-					},
+				ordinaryUsageAllowed: true,
+				rateLimits: {
+					primary: { usedPercent: 97, windowDurationMins: 300, resetsAt: NOW + 9000 },
+					secondary: { usedPercent: 65, windowDurationMins: 10080, resetsAt: NOW + 99999 },
 				},
 			},
 			NOW,
@@ -38,11 +33,11 @@ describe("allowance readings", () => {
 		]);
 		expect(
 			gptAllowance(
-				{ rate_limit: { limit_reached: true, primary_window: { used_percent: 100 } } },
+				{ ordinaryUsageAllowed: false, rateLimits: { primary: { usedPercent: 100 } } },
 				NOW,
 			).status,
 		).toBe("blocked");
-		expect(gptAllowance({}, NOW).status).toBe("unavailable");
+		expect(gptAllowance({ rateLimits: {} }, NOW).status).toBe("unavailable");
 	});
 
 	it("uses only Antigravity's Gemini group and treats unstarted windows as having no reset", () => {
@@ -159,7 +154,7 @@ describe("loading a snapshot", () => {
 			only: ["gpt", "claude"],
 			loaders: {
 				gpt: async () => {
-					throw new Error("gpt credential refused: HTTP 401");
+					throw new Error("Codex could not read usage");
 				},
 				claude: async () => ok("claude", NOW),
 			},

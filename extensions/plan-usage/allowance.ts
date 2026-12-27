@@ -13,7 +13,7 @@ import { writeFileAtomic } from "../../src/shared/file-state.js";
 import { fetchBalance, formatBalance, readVeniceKeys } from "../venice-key-pool/keys.js";
 import { loadClaudeAllowance } from "./claude.js";
 import { type QuotaSummary, requestQuota } from "./gemini.js";
-import { fetchFirstUsage, type UsageReport } from "./gpt.js";
+import { fetchUsage, limitReached, type UsageReport } from "./gpt.js";
 
 export const ALLOWANCE_PROVIDERS = ["gpt", "gemini", "claude", "venice"] as const;
 export type AllowanceProvider = (typeof ALLOWANCE_PROVIDERS)[number];
@@ -48,26 +48,18 @@ export function sanitiseDetail(text: string): string {
 }
 
 export function gptAllowance(report: UsageReport, now: number): Allowance {
-	const limits = report.rate_limit;
+	const { primary, secondary } = report.rateLimits;
 	const windows: AllowanceWindow[] = [];
-	for (const [index, window] of [limits?.primary_window, limits?.secondary_window].entries()) {
-		if (!window || typeof window.used_percent !== "number") continue;
-		const seconds = window.limit_window_seconds;
-		const name =
-			seconds === undefined
-				? index === 0
-					? "5h"
-					: "weekly"
-				: seconds <= 6 * 3600
-					? "5h"
-					: "weekly";
+	for (const [index, window] of [primary, secondary].entries()) {
+		if (!window) continue;
+		const minutes = window.windowDurationMins ?? (index === 0 ? 300 : 10_080);
 		windows.push({
-			name,
-			leftPercent: clampLeft(window.used_percent),
-			...(window.reset_at ? { resetsAt: window.reset_at } : {}),
+			name: minutes <= 360 ? "5h" : "weekly",
+			leftPercent: clampLeft(window.usedPercent),
+			...(window.resetsAt ? { resetsAt: window.resetsAt } : {}),
 		});
 	}
-	const blocked = limits?.limit_reached === true || limits?.allowed === false;
+	const blocked = limitReached(report);
 	return {
 		provider: "gpt",
 		status: blocked ? "blocked" : windows.length > 0 ? "ok" : "unavailable",
@@ -204,7 +196,7 @@ function unavailable(provider: AllowanceProvider, detail: string, now: number): 
 
 function liveLoaders(options: SnapshotOptions, now: number) {
 	const loaders: Partial<Record<AllowanceProvider, () => Promise<Allowance>>> = {
-		gpt: async () => gptAllowance(await fetchFirstUsage(), now),
+		gpt: async () => gptAllowance(await fetchUsage(), now),
 		claude: loadClaudeAllowance,
 		venice: () => loadVeniceAllowance(now),
 	};

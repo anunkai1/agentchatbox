@@ -28,7 +28,7 @@ import { loadVeniceUsage } from "../venice-key-pool/usage.js";
 import { loadAllowances } from "./allowance.js";
 import { loadClaudeUsage } from "./claude.js";
 import { formatQuota, requestQuota } from "./gemini.js";
-import { fetchFirstUsage, formatUsage } from "./gpt.js";
+import { fetchUsage, formatUsage } from "./gpt.js";
 
 interface UsageProvider {
 	name: string;
@@ -42,7 +42,7 @@ function usageProviders(pi: ExtensionAPI): UsageProvider[] {
 		{
 			name: "gpt",
 			description: "Show ChatGPT (GPT/Codex) plan usage: 5-hour and weekly allowance, credits",
-			load: async () => formatUsage(await fetchFirstUsage()),
+			load: async () => formatUsage(await fetchUsage()),
 		},
 		{
 			name: "gemini",
