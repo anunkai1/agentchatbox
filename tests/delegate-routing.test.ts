@@ -259,67 +259,32 @@ describe("explicit selections", () => {
 
 describe("local AI (Server4)", () => {
 	const none = (availability: LocalState["availability"]) => vi.fn(async () => ({ availability }));
-	const exhausted = [reading("claude", 4, 5)];
 
-	it("is an ordinary choice, only when the model is already serving", async () => {
+	const named = (state: LocalState["availability"], records: Delegation[] = []) =>
+		chooseRoute(
+			input({ explicit: { route: "local", label: "local/qwen" }, local: none(state), records }),
+		);
+
+	it("is never picked automatically, even when nothing else has allowance", async () => {
 		const local = none("ready");
 		const decision = await chooseRoute(
-			input({ snapshot: exhausted, defaultRoute: undefined, local }),
+			input({ snapshot: [reading("claude", 4, 5)], defaultRoute: undefined, local }),
 		);
-		expect(decision.route).toBe("local");
-		expect(local).toHaveBeenCalledTimes(1);
-	});
-
-	it("is never started or woken: an off or stopped Server4 is simply not a candidate", async () => {
-		for (const availability of ["unreachable", "stopped", "unavailable", "unknown"] as const) {
-			const decision = await chooseRoute(
-				input({
-					snapshot: exhausted,
-					defaultRoute: undefined,
-					local: none(availability),
-				}),
-			);
-			expect(decision.ok).toBe(false);
-			expect(decision.candidates.find((c) => c.route === "local")?.eligible).toBe(false);
-		}
-		const off = await chooseRoute(
-			input({
-				snapshot: exhausted,
-				defaultRoute: undefined,
-				local: none("unreachable"),
-			}),
-		);
-		expect(off.reason).toContain("never wakes it");
-	});
-
-	it("is picked over a part-used plan, but not over a healthy default", async () => {
-		const local = none("ready");
-		const snapshot = [reading("claude", 45, 68)];
-		const pick = await chooseRoute(input({ snapshot, defaultRoute: undefined, local }));
-		expect(pick.route).toBe("local");
-		local.mockClear();
-		expect((await chooseRoute(input({ snapshot, defaultRoute: "claude", local }))).route).toBe(
-			"claude",
-		);
+		expect(decision.ok).toBe(false);
 		expect(local).not.toHaveBeenCalled();
 	});
 
-	it("takes one worker at a time", async () => {
-		const decision = await chooseRoute(
-			input({
-				snapshot: exhausted,
-				defaultRoute: undefined,
-				records: [worker("local")],
-				local: none("ready"),
-			}),
-		);
-		expect(decision.ok).toBe(false);
+	it("runs when named, only if already serving, one worker at a time", async () => {
+		expect((await named("ready")).route).toBe("local");
+		for (const state of ["unreachable", "stopped", "unavailable", "unknown"] as const) {
+			expect((await named(state)).ok).toBe(false);
+		}
+		expect((await named("unreachable")).reason).toContain("never wakes it");
+		expect((await named("ready", [worker("local")])).ok).toBe(false);
 	});
 
 	it("an explicit local request is refused when Server4 is off, not rerouted", async () => {
-		const decision = await chooseRoute(
-			input({ explicit: { route: "local", label: "local/qwen" }, local: none("unreachable") }),
-		);
+		const decision = await named("unreachable");
 		expect(decision.ok).toBe(false);
 		expect(decision.reason).toContain("no other model was substituted");
 	});

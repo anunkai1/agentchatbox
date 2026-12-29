@@ -217,7 +217,7 @@ export default function registerDelegate(
 			task: Type.String({ description: BRIEF_GUIDANCE }),
 			cwd: Type.String({ description: "Absolute path of the folder the worker runs in" }),
 			model: Type.Optional(
-				Type.String({ description: `provider/model-id. ACB's own picks: ${MODEL_CHOICES}` }),
+				Type.String({ description: `provider/model-id. Choices: ${MODEL_CHOICES}` }),
 			),
 			thinkingLevel: Type.Optional(Type.String({ description: "Thinking level" })),
 		}),

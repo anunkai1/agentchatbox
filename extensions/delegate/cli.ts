@@ -40,7 +40,7 @@ const HELP = `Delegate work to worker chats (ordinary ACB chats that report back
   ${CLI} usage                 plan allowances and running workers (read-only)
   ${CLI} retry <worker id>     re-run one worker that failed on a quota/balance refusal, once, through routing
 
-start: choose a --model for the task, or omit it and ACB picks one with adequate allowance (see usage) and reports it. ACB's own picks: ${MODEL_CHOICES}. If none has enough, nothing starts. A named --model is honoured or refused, never replaced. --thinking sets a Pi worker's thinking level (Claude Code workers use their saved per-model effort).
+start: choose a --model for the task, or omit it and ACB picks one with adequate allowance (see usage) and reports it. Choices: ${MODEL_CHOICES}. If none has enough, nothing starts. A named --model is honoured or refused, never replaced. --thinking sets a Pi worker's thinking level (Claude Code workers use their saved per-model effort).
 --${cwdGuidance()}
 After starting, give the owner the link and end your turn: a one-line summary with a link back to the worker arrives here when it finishes.
 

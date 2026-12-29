@@ -49,7 +49,7 @@ export const ROUTES: Record<RouteId, Route> = {
 	},
 };
 
-/** The models routing picks from, as a worker's model can be named. */
+/** One model per route, as a worker's model can be named. */
 export const MODEL_CHOICES = Object.values(ROUTES)
 	.map(({ claude, model }) => claude ?? `${model?.provider}/${model?.modelId}`)
 	.join(", ");
@@ -205,7 +205,6 @@ async function evaluateLocal(
 		return {
 			route: "local",
 			eligible: true,
-			usable: 100, // no allowance to run down
 			reason: "Server4 up, model serving (no wake, no mode change)",
 		};
 	}
@@ -261,7 +260,8 @@ export async function chooseRoute(input: RouteInput): Promise<Decision> {
 		);
 	}
 
-	// Keep a healthy default first; otherwise the route with the most spare allowance.
+	// Keep a healthy default first; otherwise the plan with the most spare allowance.
+	// Local AI is only used when chosen by name (owner, 29/12/2026).
 	if (input.defaultRoute) {
 		const candidate = await check(input.defaultRoute);
 		if (candidate.eligible) {
@@ -269,7 +269,7 @@ export async function chooseRoute(input: RouteInput): Promise<Decision> {
 		}
 	}
 	const eligible: Candidate[] = [];
-	for (const id of ["claude", "gpt", "gemini", "venice", "local"] as const) {
+	for (const id of ["claude", "gpt", "gemini", "venice"] as const) {
 		const candidate = await check(id);
 		if (candidate.eligible) eligible.push(candidate);
 	}
