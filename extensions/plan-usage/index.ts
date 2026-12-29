@@ -18,7 +18,7 @@
  * provider, add one entry to usageProviders below.
  *
  * `plan_usage` is the model-callable, read-only version: sanitised numbers for
- * every provider plus the coordinator's own allowance, used to plan delegation.
+ * every provider, used to plan delegation.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import Type from "typebox";
@@ -96,7 +96,7 @@ export default function registerPlanUsage(pi: ExtensionAPI): void {
 		label: "Plan usage",
 		exposure: "deferred",
 		description:
-			"Read-only allowance check: percent left in each provider's 5-hour and weekly windows with reset times (Australia/Brisbane), plus the coordinator's (openai/gpt-6.3-astra) own allowance and what to do about it, and which workers are counted as running. Use before planning delegation or when the owner asks about usage. Contains no credentials. Never wakes Server4.",
+			"Read-only allowance check: percent left in each provider's 5-hour and weekly windows with reset times (Australia/Brisbane), plus which workers are counted as running. Use before planning delegation or when the owner asks about usage. Contains no credentials. Never wakes Server4.",
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
 		parameters: Type.Object({}),
 		async execute() {

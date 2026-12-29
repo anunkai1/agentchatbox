@@ -1,9 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Delegation } from "../extensions/delegate/lib.js";
 import {
-	COORDINATOR_NAME,
 	chooseRoute,
-	coordinatorStatus,
 	inflight,
 	type LocalState,
 	type RouteInput,
@@ -81,14 +79,14 @@ function worker(
 }
 
 describe("choosing an execution worker", () => {
-	it("on the owner's readings the blocked Venice default yields to Claude, not to the coordinator's plan", async () => {
+	it("on the owner's readings the blocked Venice default yields to Claude, not to the ChatGPT plan", async () => {
 		const decision = await chooseRoute(input());
 		expect(decision).toMatchObject({ ok: true, route: "claude", size: "medium" });
 		expect(decision.reason).toContain("45% 5h / 68% weekly");
 		const venice = decision.candidates.find((c) => c.route === "venice");
 		expect(venice).toMatchObject({ eligible: false });
 		expect(venice?.reason).toContain("blocked");
-		// GPT is the coordinator: never an automatic worker route.
+		// The owner keeps the ChatGPT quota for the hardest tasks: never an automatic route.
 		expect(decision.candidates.find((c) => c.route === "gpt")).toBeUndefined();
 	});
 
@@ -229,7 +227,9 @@ describe("choosing an execution worker", () => {
 			}),
 		);
 		expect(full.ok).toBe(false);
-		expect(full.reason).toContain(`Venice worker limit reached (${VENICE_MAX_WORKERS}/${VENICE_MAX_WORKERS} running)`);
+		expect(full.reason).toContain(
+			`Venice worker limit reached (${VENICE_MAX_WORKERS}/${VENICE_MAX_WORKERS} running)`,
+		);
 	});
 });
 
@@ -255,22 +255,17 @@ describe("explicit selections", () => {
 		expect(decision.candidates.map((c) => c.route)).toEqual(["gemini"]);
 	});
 
-	it("an explicit coordinator-plan worker is held to the coordinator's reserve and warned about", async () => {
-		const low = await chooseRoute(input({ explicit: { route: "gpt", label: "openai/x" } }));
-		expect(low.ok).toBe(false);
-		const rich = await chooseRoute(
-			input({
-				snapshot: [reading("gpt", 90, 90)],
-				explicit: { route: "gpt", label: "openai/x" },
-			}),
-		);
-		expect(rich.ok).toBe(true);
-		expect(rich.warnings.join()).toContain("coordinator's own");
-		// 24 left minus the 20% coordinator hold = 4: below the five-hour minimum.
-		const tight = await chooseRoute(
-			input({ snapshot: [reading("gpt", 24, 40)], explicit: { route: "gpt", label: "openai/x" } }),
-		);
-		expect(tight.ok).toBe(false);
+	it("a named ChatGPT worker needs only the ordinary minimums, with nothing held back", async () => {
+		const named = (five: number, week: number) =>
+			chooseRoute(
+				input({
+					snapshot: [reading("gpt", five, week)],
+					explicit: { route: "gpt", label: "openai/x" },
+				}),
+			);
+		expect(await named(5, 2)).toMatchObject({ ok: true, route: "gpt", warnings: [] });
+		expect((await named(4, 40)).ok).toBe(false);
+		expect((await named(40, 1)).ok).toBe(false);
 	});
 
 	it("models with no measured allowance proceed with a note", async () => {
@@ -287,7 +282,7 @@ describe("local AI (Server4)", () => {
 	const none = (availability: LocalState["availability"]) => vi.fn(async () => ({ availability }));
 	const exhausted = [reading("claude", 4, 5)];
 
-	it("is a fallback for short and medium tasks only when the model is already serving", async () => {
+	it("is a fallback for tasks of any size, only when the model is already serving", async () => {
 		const local = none("ready");
 		const decision = await chooseRoute(
 			input({ snapshot: exhausted, defaultRoute: undefined, size: "short", local }),
@@ -297,7 +292,7 @@ describe("local AI (Server4)", () => {
 		const big = await chooseRoute(
 			input({ snapshot: exhausted, defaultRoute: undefined, size: "substantial", local }),
 		);
-		expect(big.ok).toBe(false);
+		expect(big.route).toBe("local");
 	});
 
 	it("is never started or woken: an off or stopped Server4 is simply not a candidate", async () => {
@@ -349,34 +344,5 @@ describe("local AI (Server4)", () => {
 		);
 		expect(decision.ok).toBe(false);
 		expect(decision.reason).toContain("no other model was substituted");
-	});
-});
-
-describe("coordinator status", () => {
-	it("pauses major planning below the owner reserve until the reset, and never hands decisions on", () => {
-		const status = coordinatorStatus(OWNER_DAY, NOW);
-		expect(status).toMatchObject({ model: COORDINATOR_NAME, state: "paused", leftPercent: 3 });
-		expect(status.resetsAt).toBe(NOW + 3600);
-		expect(status.guidance).toContain("Pause major planning and decisions");
-		expect(status.guidance).toContain("do not pass them to another model");
-		expect(status.guidance).toContain("handoff note");
-	});
-
-	it("reports low, ok and unknown", () => {
-		expect(coordinatorStatus([reading("gpt", 20, 70)], NOW).state).toBe("low");
-		expect(coordinatorStatus([reading("gpt", 80, 70)], NOW).state).toBe("ok");
-		expect(coordinatorStatus([], NOW).state).toBe("unknown");
-		expect(coordinatorStatus([reading("gpt", 80, 70, { fetchedAt: NOW - 3600 })], NOW).state).toBe(
-			"unknown",
-		);
-		expect(coordinatorStatus([reading("gpt", 80, 70, { status: "blocked" })], NOW).state).toBe(
-			"paused",
-		);
-	});
-
-	it("uses the tighter window's reset", () => {
-		const status = coordinatorStatus([reading("gpt", 80, 8)], NOW);
-		expect(status.state).toBe("paused");
-		expect(status.resetsAt).toBe(WEEK);
 	});
 });

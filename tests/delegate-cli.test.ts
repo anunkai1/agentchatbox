@@ -263,7 +263,6 @@ describe("delegate CLI allowance checks", () => {
 		const out = await run(["start", "--title", "Short", "--cwd", tmpdir()], "The brief");
 		expect(out.code).not.toBe(0);
 		expect(out.stderr).toContain("Not started");
-		expect(out.stderr).toContain("Pause major planning");
 		expect(requests).toHaveLength(0);
 	});
 
@@ -317,12 +316,11 @@ describe("delegate CLI allowance checks", () => {
 		expect(requests).toHaveLength(0);
 	});
 
-	it("prints a sanitised usage report with the coordinator's own allowance", async () => {
+	it("prints a sanitised usage report", async () => {
 		writeReadings({ gpt: [3, 35] });
 		const out = await run(["usage"], "");
 		expect(out.code, out.stderr).toBe(0);
 		const report = JSON.parse(out.stdout);
-		expect(report.coordinator).toMatchObject({ model: "openai/gpt-6.3-astra", state: "paused" });
 		expect(report.providers.map((p: { provider: string }) => p.provider)).toContain("claude");
 		expect(out.stdout).not.toMatch(/token|secret|Bearer/i);
 	});

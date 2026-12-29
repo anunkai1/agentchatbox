@@ -164,7 +164,7 @@ export const DISPATCH_GUIDANCE = [
 ];
 
 export const ROLE_GUIDANCE =
-	"Roles: openai/gpt-6.3-astra is the owner's decision-maker and planner. Other models execute the approved plan: surface significant decisions (strategy or scope changes, approvals, spending, irreversible or external actions) to the delegating chat with needs_input instead of deciding them, and never approve your own work.";
+	"Surface significant decisions (strategy or scope changes, approvals, spending, irreversible or external actions) to the delegating chat with needs_input instead of deciding them, and never approve your own work.";
 
 export const CHILD_WAIT_GUIDANCE =
 	"If your next step depends on a child worker you delegated to, end the turn without a final report while waiting for it. Its report will resume this chat. Do not use needs_input just to wait for a child.";

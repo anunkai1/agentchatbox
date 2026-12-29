@@ -1,37 +1,18 @@
 /**
  * Quota-aware choice of an execution worker. Pure: it reads a usage snapshot and
  * the records of work already running, and returns a decision with reasons.
- *
- * Roles: the coordinator (GPT Astra) makes the important decisions and plans and
- * is never chosen, replaced or downgraded here. This module only picks which
- * model executes an already-approved task.
  */
 import type { Allowance, AllowanceProvider } from "../plan-usage/allowance.js";
 import { MAX_DECISION_AGE_SECONDS } from "../plan-usage/allowance.js";
-import { brisbane } from "../plan-usage/format.js";
 import type { Delegation, ModelChoice } from "./lib.js";
 
-/** The boss. Its allowance is the ChatGPT plan. */
-export const COORDINATOR = {
-	provider: "openai",
-	modelId: "gpt-6.3-astra",
-	allowance: "gpt",
-} as const;
-export const COORDINATOR_NAME = `${COORDINATOR.provider}/${COORDINATOR.modelId}`;
-
-/** Pause major coordinator decisions below this level, independently of worker admission. */
-export const OWNER_RESERVE = 10;
-/** Extra headroom on the coordinator's own plan, so workers cannot starve it. */
-export const COORDINATOR_HOLD = 20;
-/** Minimum remaining in each window after in-flight work and any coordinator hold. */
+/** Minimum remaining in each window after in-flight work (owner, 19/12/2026). */
 export const WORKER_FLOOR = { five: 5, weekly: 2 } as const;
-/** Advisory only; independent of the worker eligibility thresholds. */
-const COORDINATOR_LOW = 25;
 /** Planning allowance each running worker is assumed to use, in percentage points per window. */
 export const SIZE_COST = { short: 5, medium: 12, substantial: 25 } as const;
 /** A `working` record older than this is treated as dead, not as consuming allowance. */
 export const INFLIGHT_MAX_AGE_MS = 6 * 3600 * 1000;
-/** Maximum concurrent workers drawing on the pay-per-use Venice key pool. */
+/** Maximum concurrent workers drawing on the pay-per-use Venice key pool (owner, 20/12/2026). */
 export const VENICE_MAX_WORKERS = 10;
 
 export type TaskSize = keyof typeof SIZE_COST;
@@ -118,7 +99,7 @@ export interface RouteInput {
 export interface Candidate {
 	route: RouteId;
 	eligible: boolean;
-	/** Tighter remaining window after hold and in-flight work, for ranking eligible routes. */
+	/** Tighter remaining window after in-flight work, for ranking eligible routes. */
 	usable?: number;
 	reason: string;
 }
@@ -196,14 +177,11 @@ function evaluate(
 	}
 	// The two windows have different admission thresholds. Only collapse them for ranking.
 	const reserved = running.get(id)?.points ?? 0;
-	const hold = id === COORDINATOR.allowance ? COORDINATOR_HOLD : 0;
-	const fiveLeft = five.leftPercent - reserved - hold;
-	const weekLeft = week.leftPercent - reserved - hold;
+	const fiveLeft = five.leftPercent - reserved;
+	const weekLeft = week.leftPercent - reserved;
 	const usable = Math.min(fiveLeft, weekLeft);
 	const fits = fiveLeft >= WORKER_FLOOR.five && weekLeft >= WORKER_FLOOR.weekly;
-	const detail = `${five.leftPercent}% 5h / ${week.leftPercent}% weekly left${
-		hold ? `, ${hold}% held for the coordinator` : ""
-	}${reserved ? `, ${reserved}% set aside for ${running.get(id)?.workers} running worker(s)` : ""} = ${Math.max(fiveLeft, 0)}% 5h / ${Math.max(weekLeft, 0)}% weekly available (need ${WORKER_FLOOR.five}% 5h / ${WORKER_FLOOR.weekly}% weekly)`;
+	const detail = `${five.leftPercent}% 5h / ${week.leftPercent}% weekly left${reserved ? `, ${reserved}% set aside for ${running.get(id)?.workers} running worker(s)` : ""} = ${Math.max(fiveLeft, 0)}% 5h / ${Math.max(weekLeft, 0)}% weekly available (need ${WORKER_FLOOR.five}% 5h / ${WORKER_FLOOR.weekly}% weekly)`;
 	return {
 		route: id,
 		eligible: fits,
@@ -216,13 +194,6 @@ async function evaluateLocal(
 	input: RouteInput,
 	running: ReturnType<typeof inflight>,
 ): Promise<Candidate> {
-	if (input.size === "substantial") {
-		return {
-			route: "local",
-			eligible: false,
-			reason: "local model is for short/medium tasks only",
-		};
-	}
 	if (running.get("local")?.workers) {
 		return {
 			route: "local",
@@ -246,7 +217,7 @@ async function evaluateLocal(
 	}
 	const why =
 		state.availability === "unreachable"
-			? "Server4 is off (routing never wakes it; that needs the on-demand orchestration Astra must approve)"
+			? "Server4 is off (routing never wakes it)"
 			: `Server4 model is ${state.availability}; routing will not start it or change modes`;
 	return { route: "local", eligible: false, reason: why };
 }
@@ -289,9 +260,6 @@ export async function chooseRoute(input: RouteInput): Promise<Decision> {
 		}
 		const candidate = await check(route);
 		if (candidate.eligible) {
-			if (route === "gpt") {
-				warnings.push(`${label} draws on the coordinator's own ChatGPT allowance.`);
-			}
 			return done(route, `Explicitly requested ${label}: ${candidate.reason}.`);
 		}
 		return done(
@@ -304,7 +272,7 @@ export async function chooseRoute(input: RouteInput): Promise<Decision> {
 	if (input.defaultRoute) order.push(input.defaultRoute);
 	const bySpare = ["claude", ...(input.autoGemini ? ["gemini"] : [])] as RouteId[];
 	for (const id of bySpare) if (!order.includes(id)) order.push(id);
-	// The coordinator's own plan is never an automatic worker route.
+	// Owner, 19/12/2026: use up the other plans first and keep the ChatGPT quota for the hardest tasks.
 	const auto = order.filter((id) => id !== "gpt" || id === input.defaultRoute);
 	const eligible: Candidate[] = [];
 	for (const id of auto) {
@@ -342,58 +310,6 @@ export const ROUTE_NAMES: Record<RouteId, string> = {
 	local: ROUTES.local.label,
 	venice: "Venice (pay-per-use)",
 };
-
-// ---- coordinator status ------------------------------------------------------
-
-export interface CoordinatorStatus {
-	model: string;
-	state: "ok" | "low" | "paused" | "unknown";
-	leftPercent?: number;
-	resetsAt?: number;
-	resetsAtAest?: string;
-	guidance: string;
-}
-
-/** What the boss has left. Below the owner reserve, major planning waits for the reset. */
-export function coordinatorStatus(snapshot: readonly Allowance[], now: number): CoordinatorStatus {
-	const gpt = snapshot.find((entry) => entry.provider === "gpt");
-	const base = { model: COORDINATOR_NAME };
-	if (!gpt || gpt.status === "unavailable" || now - gpt.fetchedAt > MAX_DECISION_AGE_SECONDS) {
-		return {
-			...base,
-			state: "unknown",
-			guidance: `${COORDINATOR_NAME}'s allowance could not be read. Treat it as possibly short: keep decisions small and do not hand them to another model.`,
-		};
-	}
-	const binding = [...gpt.windows].sort((a, b) => a.leftPercent - b.leftPercent)[0];
-	const left = gpt.status === "blocked" ? 0 : (binding?.leftPercent ?? 0);
-	const resetsAt = binding?.resetsAt;
-	const when = resetsAt ? `${brisbane(resetsAt)} AEST` : "its next reset";
-	const fields = {
-		...base,
-		leftPercent: left,
-		...(resetsAt ? { resetsAt, resetsAtAest: when } : {}),
-	};
-	if (left < OWNER_RESERVE) {
-		return {
-			...fields,
-			state: "paused",
-			guidance: `${COORDINATOR_NAME} has ${left}% left until ${when}. Pause major planning and decisions until then; do not pass them to another model. Approved work may continue on workers. Before pausing, write the current plan, approved decisions and pending decisions into a handoff note for ${COORDINATOR_NAME} to resume.`,
-		};
-	}
-	if (left < COORDINATOR_LOW) {
-		return {
-			...fields,
-			state: "low",
-			guidance: `${COORDINATOR_NAME} has ${left}% left until ${when}. Spend it on decisions only: delegate execution, keep replies short, and queue anything non-essential.`,
-		};
-	}
-	return {
-		...fields,
-		state: "ok",
-		guidance: `${COORDINATOR_NAME} has ${left}% left until ${when}.`,
-	};
-}
 
 /** One line per running worker, for the report. */
 export function describeInflight(records: readonly Delegation[], now: number): string {

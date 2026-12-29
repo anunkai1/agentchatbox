@@ -95,8 +95,6 @@ describe("quota-aware start", () => {
 		});
 		expect(out.text).toContain("Claude Code sonnet");
 		expect(out.text).toContain("45% 5h / 68% weekly");
-		// The coordinator's own warning is part of every report.
-		expect(out.text).toContain("Pause major planning and decisions");
 		expect(readDelegation("w-1")?.routing?.reason).toContain("45% 5h");
 	});
 
@@ -332,7 +330,7 @@ describe("quota failures", () => {
 });
 
 describe("usage report for the model", () => {
-	it("is sanitised and carries the coordinator's own allowance and reset", () => {
+	it("is sanitised and carries each plan's allowance and reset", () => {
 		const leaky: Allowance[] = [
 			{
 				...reading("claude", 45, 68),
@@ -341,14 +339,12 @@ describe("usage report for the model", () => {
 			...OWNER_DAY().filter((a) => a.provider !== "claude"),
 		];
 		const report = usageReport(leaky, NOW);
-		expect(report.coordinator.state).toBe("paused");
-		expect(report.coordinator.resetsAtAest).toMatch(/AEST$/);
+		expect(report.providers[0].windows[0].resets).toMatch(/AEST$/);
 		expect(report.providers.map((p) => p.provider)).toEqual(["claude", "gpt", "gemini", "venice"]);
 		const text = JSON.stringify(report);
 		expect(text).toContain("5h");
 		expect(text).not.toContain("aaaa");
 		expect(report.policy).toContain(">=5% 5h and >=2% weekly");
-		expect(report.policy).toContain("Execution only");
 		for (const word of ["Bearer", "access_token", "api_key"]) expect(text).not.toContain(word);
 	});
 });

@@ -27,9 +27,7 @@ import {
 	writeDelegation,
 } from "./lib.js";
 import {
-	type CoordinatorStatus,
 	chooseRoute,
-	coordinatorStatus,
 	DEFAULT_SIZE,
 	type Decision,
 	describeInflight,
@@ -98,7 +96,7 @@ export interface RoutedRequest {
 	cwd: string;
 	parentSessionId: string;
 	parentModel: ModelChoice;
-	/** A model or Claude Code mode the owner or coordinator asked for by name. */
+	/** A model or Claude Code mode the owner asked for by name. */
 	explicit?: { model?: ModelChoice; claude?: string };
 	/** ACB's saved default model (or the parent's) used when nothing is explicit. */
 	defaultModel: ModelChoice;
@@ -111,23 +109,17 @@ export interface RoutedRequest {
 export interface RoutedStart {
 	record?: Delegation;
 	decision: Decision;
-	coordinator: CoordinatorStatus;
 	/** Human-readable outcome for the tool result or CLI output. */
 	text: string;
 }
 
-export function formatDecision(
-	decision: Decision,
-	coordinator: CoordinatorStatus,
-	load: string,
-): string {
+export function formatDecision(decision: Decision, load: string): string {
 	return [
 		decision.ok
 			? `Routing (${decision.size} task): ${decision.reason}`
 			: `Not started. ${decision.reason}`,
 		...decision.warnings.map((warning) => `Note: ${warning}`),
 		`Running workers: ${load}.`,
-		`Coordinator: ${coordinator.guidance}`,
 	].join("\n");
 }
 
@@ -187,7 +179,6 @@ export async function startRoutedWorker(
 	const size = request.size ?? DEFAULT_SIZE;
 	// Slow readings happen before the lock; the decision and the start happen inside it.
 	const snapshot = await deps.snapshot();
-	const coordinator = coordinatorStatus(snapshot, deps.now());
 	return withRoutingLock(async () => {
 		const explicitRoute = request.explicit
 			? request.explicit.claude
@@ -218,7 +209,7 @@ export async function startRoutedWorker(
 			);
 		}
 		if (!decision.ok) {
-			return { decision, coordinator, text: formatDecision(decision, coordinator, load) };
+			return { decision, text: formatDecision(decision, load) };
 		}
 		// An unmeasured model (no allowance to check) is used exactly as named or saved.
 		const route = decision.route;
@@ -245,8 +236,7 @@ export async function startRoutedWorker(
 		return {
 			record,
 			decision,
-			coordinator,
-			text: `${formatDecision(decision, coordinator, load)}\nWorker model: ${named}.`,
+			text: `${formatDecision(decision, load)}\nWorker model: ${named}.`,
 		};
 	});
 }
@@ -331,7 +321,6 @@ export async function retryQuotaFailure(
 	const none = (refusal: string) => ({
 		refusal,
 		decision: { ok: false, size: DEFAULT_SIZE, reason: refusal, candidates: [], warnings: [] },
-		coordinator: coordinatorStatus([], deps.now()),
 		text: refusal,
 	});
 	if (!failed) return none(`no worker with id ${id}`);
@@ -391,7 +380,6 @@ export async function retryQuotaFailure(
 export function usageReport(snapshot: readonly Allowance[], now: number) {
 	return {
 		asOf: `${brisbane(now)} AEST`,
-		coordinator: coordinatorStatus(snapshot, now),
 		providers: snapshot.map((entry) => ({
 			provider: entry.provider,
 			status: entry.status,
@@ -404,6 +392,6 @@ export function usageReport(snapshot: readonly Allowance[], now: number) {
 			readingAgeSeconds: Math.max(0, Math.round(now - entry.fetchedAt)),
 		})),
 		runningWorkers: describeInflight(listDelegations(Number.POSITIVE_INFINITY), now),
-		policy: `After running workers and the coordinator's hold, all task sizes require >=${WORKER_FLOOR.five}% 5h and >=${WORKER_FLOOR.weekly}% weekly. Stale, unreadable or blocked readings count as unavailable. Execution only: decisions and planning stay with the coordinator.`,
+		policy: `After running workers, all task sizes require >=${WORKER_FLOOR.five}% 5h and >=${WORKER_FLOOR.weekly}% weekly. Stale, unreadable or blocked readings count as unavailable.`,
 	};
 }

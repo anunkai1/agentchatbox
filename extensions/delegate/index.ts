@@ -209,7 +209,7 @@ export default function registerDelegate(
 		description: [
 			"Start a worker: a separate ACB chat that does a task in the background while this chat stays free.",
 			cwdGuidance(),
-			"The worker's full report stays in its own chat; a one-line summary with a link resumes this chat. Omit model and thinkingLevel unless the owner specified one. Without a named model, plan allowances are checked first: ACB's default model is kept while it has allowance, otherwise a model with adequate allowance in both windows is chosen, and the choice and reason are reported. If none has enough, nothing starts and the error says why: do not work around it. A named model is honoured or refused, never replaced. Workers execute approved plans; significant decisions go back to the coordinator.",
+			"The worker's full report stays in its own chat; a one-line summary with a link resumes this chat. Omit model and thinkingLevel unless the owner specified one. Without a named model, plan allowances are checked first: ACB's default model is kept while it has allowance, otherwise a model with adequate allowance in both windows is chosen, and the choice and reason are reported. If none has enough, nothing starts and the error says why: do not work around it. A named model is honoured or refused, never replaced. Workers execute approved plans; significant decisions go back to the delegating chat.",
 		].join(" "),
 		promptGuidelines: [...DISPATCH_GUIDANCE, BRIEF_GUIDANCE],
 		parameters: Type.Object({

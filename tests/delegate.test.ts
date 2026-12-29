@@ -618,11 +618,10 @@ describe("quota-aware delegation in the extension", () => {
 	const run = (h: ReturnType<typeof harness>, name: string, params: object) =>
 		h.tools.get(name)!.execute("call", params, undefined, undefined, h.ctx("parent-1"));
 
-	it("tells the model which worker model was chosen, why, and the coordinator's state", async () => {
+	it("tells the model which worker model was chosen and why", async () => {
 		const h = harness();
 		const result = (await run(h, "delegate", startArgs())) as { content: Array<{ text: string }> };
 		expect(result.content[0].text).toContain("Routing (medium task)");
-		expect(result.content[0].text).toContain("Coordinator: ");
 		expect(readDelegation("worker-1")?.routing).toMatchObject({ size: "medium" });
 	});
 
@@ -690,7 +689,7 @@ describe("quota-aware delegation in the extension", () => {
 		await expect(run(h, "delegate_retry", { worker: "old" })).rejects.toThrow(/already re-run/);
 	});
 
-	it("keeps execution workers under the coordinator: every brief says who decides", () => {
+	it("sends significant decisions to the delegating chat, without reserving them for one model", () => {
 		const brief = buildBrief({
 			title: "T",
 			task: "t",
@@ -698,9 +697,9 @@ describe("quota-aware delegation in the extension", () => {
 			parentSessionId: "p",
 			claude: undefined,
 		});
-		expect(brief).toContain("openai/gpt-6.3-astra is the owner's decision-maker and planner");
+		expect(brief).not.toMatch(/astra/i);
 		expect(brief).toContain("never approve your own work");
-		expect(brief).toContain("surface significant decisions");
+		expect(brief).toContain("Surface significant decisions");
 	});
 });
 

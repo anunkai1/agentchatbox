@@ -35,7 +35,7 @@ const HELP = `Delegate work to worker chats (ordinary ACB chats that report back
   ${CLI} start --title "<short title>" --cwd <folder> [--model ${CLAUDE_MODES}|<provider/model>] [--thinking ${THINKING_LIST}] [--size ${TASK_SIZES.join("|")}] < brief
   ${CLI} message <worker id> < message
   ${CLI} status [words]
-  ${CLI} usage                 plan allowances, the coordinator's own allowance and running workers (read-only)
+  ${CLI} usage                 plan allowances and running workers (read-only)
   ${CLI} retry <worker id>     re-run one worker that failed on a quota/balance refusal, once, through routing
 
 start: without --model, plan allowances are checked first (see usage): in /cc chats the Claude Code route must have allowance, otherwise ACB's default model is kept while it has allowance, else a model with adequate allowance in both windows is chosen and reported. If none has enough, nothing starts. A named --model is honoured or refused, never replaced. --size says how big the task is (default medium). --thinking sets a Pi worker's thinking level (Claude Code workers use their saved per-model effort).
