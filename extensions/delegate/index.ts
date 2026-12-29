@@ -53,6 +53,7 @@ import {
 	writeDelegation,
 	writeDelivered,
 } from "./lib.js";
+import { MODEL_CHOICES } from "./routing.js";
 
 const PUBLIC_URL =
 	process.env.ACB_PUBLIC_URL?.trim() ||
@@ -208,7 +209,7 @@ export default function registerDelegate(
 		description: [
 			"Start a worker: a separate ACB chat that does a task in the background while this chat stays free.",
 			cwdGuidance(),
-			"The worker's full report stays in its own chat; a one-line summary with a link resumes this chat. Omit model and thinkingLevel unless the owner specified one. Without a named model, plan allowances are checked first: ACB's default model is kept while it has allowance, otherwise a model with adequate allowance in both windows is chosen, and the choice and reason are reported. If none has enough, nothing starts and the error says why: do not work around it. A named model is honoured or refused, never replaced. Workers execute approved plans; significant decisions go back to the delegating chat.",
+			"The worker's full report stays in its own chat; a one-line summary with a link resumes this chat. Choose a model for the task, or omit it: ACB's default model is then kept while it has allowance, otherwise a model with adequate allowance in both windows is chosen, and the choice and reason are reported. If none has enough, nothing starts and the error says why. A named model is honoured or refused, never replaced. Workers execute approved plans; significant decisions go back to the delegating chat.",
 		].join(" "),
 		promptGuidelines: [...DISPATCH_GUIDANCE, BRIEF_GUIDANCE],
 		parameters: Type.Object({
@@ -216,19 +217,14 @@ export default function registerDelegate(
 			task: Type.String({ description: BRIEF_GUIDANCE }),
 			cwd: Type.String({ description: "Absolute path of the folder the worker runs in" }),
 			model: Type.Optional(
-				Type.String({ description: "provider/model-id, only if the owner asked for a model" }),
+				Type.String({ description: `provider/model-id. ACB's own picks: ${MODEL_CHOICES}` }),
 			),
-			thinkingLevel: Type.Optional(
-				Type.String({ description: "Thinking level, only if the owner asked for one" }),
-			),
+			thinkingLevel: Type.Optional(Type.String({ description: "Thinking level" })),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			const parentModel = currentModel(ctx);
-			// A chat in Claude Code mode (/cc on) gets Claude Code workers too.
-			const sticky = claudeMode();
-			const named = params.model?.toLowerCase();
-			const claude =
-				sticky && (!named || parseDelegationMode(named)) ? (named ?? sticky) : undefined;
+			const chatClaude = claudeMode();
+			const claude = chatClaude && params.model ? parseDelegationMode(params.model) : undefined;
 			const explicit = claude
 				? { claude }
 				: params.model
@@ -243,12 +239,13 @@ export default function registerDelegate(
 				parentSessionId: sessionId(ctx),
 				parentModel,
 				explicit,
-				defaultModel: (await acb.defaultModel?.()) ?? parentModel,
+				defaultModel: chatClaude ? undefined : ((await acb.defaultModel?.()) ?? parentModel),
+				chatClaude,
 				thinking:
 					!explicit && params.thinkingLevel ? validateThinking(params.thinkingLevel) : undefined,
 			});
 			const { record } = outcome;
-			// Fail closed: the caller sees why nothing started and must not work around it.
+			// Fail closed: the caller sees why nothing started.
 			if (!record) throw new Error(outcome.text);
 			return {
 				content: [
@@ -277,7 +274,7 @@ export default function registerDelegate(
 				acb,
 				routing,
 				params.worker,
-				(await acb.defaultModel?.()) ?? parentModel,
+				claudeMode() ? undefined : ((await acb.defaultModel?.()) ?? parentModel),
 			);
 			if (!outcome.record) throw new Error(outcome.text);
 			return {

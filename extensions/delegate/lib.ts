@@ -158,7 +158,7 @@ export const BRIEF_GUIDANCE =
 
 export const DISPATCH_GUIDANCE = [
 	"Before spawning, use delegate_status to find relevant existing workers by topic. Prefer delegate_message for the same topic to retain context; compare the title, task and parent chat, not just the repository. Do not reuse an unrelated worker merely because it shares a repo.",
-	"Workers execute the plan you or the owner approved; keep strategy and approvals in this chat. Omit the model unless the owner named one: starting a worker then checks plan allowances, picks a model with adequate allowance in both windows and says which and why, or refuses without starting anything. Never start workers to work around a refusal; wait for the reset or ask the owner.",
+	"Workers execute the plan you or the owner approved; keep strategy and approvals in this chat. Choose a model for the task, or omit it and ACB picks one with adequate allowance and says which and why.",
 	"When delegating independent tasks, split and dispatch them independently/concurrently where appropriate. Do not split tightly dependent work unnecessarily. After all dispatches, briefly give the owner the session links and end your turn; do not wait or poll for completion. Reports resume the original delegating chat so it can take the next step.",
 ];
 
@@ -179,7 +179,7 @@ export const ONE_LINER_GUIDANCE =
 	"One short single-line summary for the main chat (no line breaks, under ~180 chars): state the outcome and any critical, medium, or low priority issues (e.g. 'Done; 0 critical, 1 medium, 2 low issues'). The full report stays in this worker chat.";
 
 export const REPORT_GUIDANCE =
-	"Full report for this worker chat, normally under 300 words: result, evidence (changes and checks actually run), then open questions. Never guess results. For needs_input give the exact decision, findings and recommendation; for failed give the blocker, partial work and next step; for stopped say what was completed before cancellation.";
+	"Full report for this worker chat: result, evidence (changes and checks actually run), then open questions. Never guess results. For needs_input give the exact decision, findings and recommendation; for failed give the blocker, partial work and next step; for stopped say what was completed before cancellation.";
 
 export function formatStatusList(records: Delegation[], now = Date.now()): string {
 	if (records.length === 0) return "No delegations yet.";

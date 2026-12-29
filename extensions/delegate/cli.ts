@@ -24,10 +24,13 @@ import {
 	messageWorker,
 	workerLabel,
 } from "./lib.ts";
+import { MODEL_CHOICES } from "./routing.ts";
 
 const CLI = `node ${DELEGATE_CLI_PATH}`;
 const CLAUDE_MODES = DELEGATION_MODES.join("|");
 const THINKING_LIST = THINKING_LEVELS.join("|");
+/** Set when the delegating chat runs in Claude Code mode. */
+const chatClaude = process.env.ACB_CLAUDE_MODE || undefined;
 
 const HELP = `Delegate work to worker chats (ordinary ACB chats that report back here).
 
@@ -37,7 +40,7 @@ const HELP = `Delegate work to worker chats (ordinary ACB chats that report back
   ${CLI} usage                 plan allowances and running workers (read-only)
   ${CLI} retry <worker id>     re-run one worker that failed on a quota/balance refusal, once, through routing
 
-start: without --model, plan allowances are checked first (see usage): in /cc chats the Claude Code route must have allowance, otherwise ACB's default model is kept while it has allowance, else a model with adequate allowance in both windows is chosen and reported. If none has enough, nothing starts. A named --model is honoured or refused, never replaced. --thinking sets a Pi worker's thinking level (Claude Code workers use their saved per-model effort).
+start: choose a --model for the task, or omit it and ACB picks one with adequate allowance (see usage) and reports it. ACB's own picks: ${MODEL_CHOICES}. If none has enough, nothing starts. A named --model is honoured or refused, never replaced. --thinking sets a Pi worker's thinking level (Claude Code workers use their saved per-model effort).
 --${cwdGuidance()}
 After starting, give the owner the link and end your turn: a one-line summary with a link back to the worker arrives here when it finishes.
 
@@ -92,7 +95,7 @@ async function main(args: string[]): Promise<string> {
 				throw new Error(`--thinking must be one of: ${THINKING_LIST}`);
 			}
 			const parentModel = chatModel();
-			const claude = model ? requestedClaude : process.env.ACB_CLAUDE_MODE || undefined;
+			const claude = requestedClaude;
 			if (claude && thinking) {
 				throw new Error(
 					"--thinking only applies to Pi models (provider/model); Claude Code workers use their saved per-model effort",
@@ -116,7 +119,8 @@ async function main(args: string[]): Promise<string> {
 				parentSessionId: env("ACB_CHAT_ID"),
 				parentModel,
 				explicit: claude ? { claude } : explicitModel ? { model: explicitModel } : undefined,
-				defaultModel: (await acb.defaultModel()) ?? parentModel,
+				defaultModel: chatClaude ? undefined : ((await acb.defaultModel()) ?? parentModel),
+				chatClaude,
 				thinking: !claude && !explicitModel ? thinking : undefined,
 			});
 			const { record } = outcome;
@@ -144,7 +148,7 @@ async function main(args: string[]): Promise<string> {
 				acb,
 				defaultRouting(),
 				args[1],
-				(await acb.defaultModel()) ?? chatModel(),
+				chatClaude ? undefined : ((await acb.defaultModel()) ?? chatModel()),
 			);
 			if (!outcome.record) throw new Error(outcome.text);
 			return `Re-run started: ${chatLink(outcome.record.title, outcome.record.id)}. Worker id: ${outcome.record.id}\n${outcome.text}`;

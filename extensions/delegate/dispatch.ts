@@ -92,10 +92,12 @@ export interface RoutedRequest {
 	cwd: string;
 	parentSessionId: string;
 	parentModel: ModelChoice;
-	/** A model or Claude Code mode the owner asked for by name. */
+	/** A model or Claude Code mode asked for by name. */
 	explicit?: { model?: ModelChoice; claude?: string };
-	/** ACB's saved default model (or the parent's) used when nothing is explicit. */
-	defaultModel: ModelChoice;
+	/** Kept first when nothing is explicit; absent for a Claude Code chat, which has no Pi default. */
+	defaultModel?: ModelChoice;
+	/** The delegating chat's Claude Code model, used if the Claude route is chosen. */
+	chatClaude?: string;
 	thinking?: string;
 	retryOf?: string;
 	exclude?: RouteId;
@@ -127,9 +129,12 @@ function workerFor(
 	}
 	if (route === "claude") {
 		// Claude Code runs the work; the Pi-side model is only the chat's placeholder.
-		return { model: parentModel, claude: explicit?.claude ?? ROUTES.claude.claude };
+		return {
+			model: parentModel,
+			claude: explicit?.claude ?? request.chatClaude ?? ROUTES.claude.claude,
+		};
 	}
-	if (!explicit && routeOfModel(defaultModel.provider) === route) {
+	if (!explicit && defaultModel && routeOfModel(defaultModel.provider) === route) {
 		return { model: thinking ? { ...defaultModel, thinkingLevel: thinking } : defaultModel };
 	}
 	const chosen = ROUTES[route].model;
@@ -140,7 +145,7 @@ function workerFor(
 			thinkingLevel:
 				thinking ??
 				readModelThinking(chosen.provider, chosen.modelId) ??
-				defaultModel.thinkingLevel,
+				(defaultModel ?? parentModel).thinkingLevel,
 		},
 	};
 }
@@ -177,12 +182,10 @@ export async function startRoutedWorker(
 				? "claude"
 				: routeOfModel(request.explicit.model?.provider ?? "")
 			: undefined;
-		const defaultRoute = routeOfModel(request.defaultModel.provider);
-		const label = request.explicit
-			? request.explicit.claude
-				? `Claude Code ${request.explicit.claude}`
-				: `${request.explicit.model?.provider}/${request.explicit.model?.modelId}`
-			: `default ${request.defaultModel.provider}/${request.defaultModel.modelId}`;
+		const defaultRoute = request.defaultModel && routeOfModel(request.defaultModel.provider);
+		const label = request.explicit?.claude
+			? `Claude Code ${request.explicit.claude}`
+			: `${request.explicit?.model?.provider}/${request.explicit?.model?.modelId}`;
 		const workers = deps.records();
 		const decision = await chooseRoute({
 			snapshot,
@@ -193,11 +196,6 @@ export async function startRoutedWorker(
 			...(request.explicit ? { explicit: { route: explicitRoute, label } } : { defaultRoute }),
 		});
 		const load = describeInflight(workers, deps.now());
-		if (decision.ok && request.explicit?.claude === "fable") {
-			decision.warnings.push(
-				"Fable can spend paid credits; the allowance check does not cover that.",
-			);
-		}
 		if (!decision.ok) {
 			return { decision, text: formatDecision(decision, load) };
 		}
@@ -205,7 +203,12 @@ export async function startRoutedWorker(
 		const route = decision.route;
 		const target: { model: ModelChoice; claude?: string } = route
 			? workerFor(request, route)
-			: { model: request.explicit?.model ?? request.defaultModel };
+			: { model: request.explicit?.model ?? request.defaultModel ?? request.parentModel };
+		if (target.claude === "fable") {
+			decision.warnings.push(
+				"Fable can spend paid credits; the allowance check does not cover that.",
+			);
+		}
 		const record = await startWorker(acb, {
 			title: request.title,
 			task: request.task,
@@ -304,7 +307,7 @@ export async function retryQuotaFailure(
 	acb: WorkerClient,
 	deps: RoutingDeps,
 	id: string,
-	defaultModel: ModelChoice,
+	defaultModel?: ModelChoice,
 ): Promise<RoutedStart & { refusal?: string }> {
 	const failed = readDelegation(id);
 	const none = (refusal: string) => ({

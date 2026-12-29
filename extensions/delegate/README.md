@@ -20,9 +20,9 @@ Starting a worker without a named model checks allowances first (`extensions/pla
 
 - **Both windows count.** A provider is eligible only with a fresh (under 15 minutes), readable 5-hour **and** weekly reading. Stale, missing, unreadable, cached-only or blocked/402 readings fail closed.
 - **Minimums:** at least 5% left in the five-hour window and 2% weekly (owner, 19/12/2026).
-- **Order.** ACB's saved default model stays first while it is healthy. Otherwise the route with the most spare allowance wins: the ChatGPT plan, Antigravity Gemini, or Claude Code `sonnet` through the existing `/cc` path (the subscription, never the Anthropic API and never Fable on its own; Fable named explicitly gets a paid-credits warning). Venice (`deepseek-v4-1-flash-1214`, up to 10 workers at once) has no percentage to compare, so it comes after the plans.
+- **Order.** ACB's saved default model stays first while it is healthy; a chat in Claude Code mode has no such default. Otherwise the route with the most spare allowance wins: the ChatGPT plan, Antigravity Gemini, or Claude Code (the chat's own Claude model, else `sonnet`) through the existing `/cc` path (the subscription, never the Anthropic API and never Fable on its own; Fable named explicitly gets a paid-credits warning). Venice (`deepseek-v4-1-flash-1214`, up to 10 workers at once) has no percentage to compare, so it comes after the plans.
 - **Explicit models are honoured or refused**, never replaced: a named model or mode that is blocked or too low starts nothing and says why. A model with no measured allowance goes through as named, with a note.
-- **Local AI (Server4)** is a last-resort execution option, only when `ssh server4 local-ai status` already shows the model serving, one worker at a time. Routing never wakes Server4, starts the model, switches its mode or probes it while a subscription route can serve; a usage lookup never touches it. Waking it on assignment would need an on-demand orchestration step (wake, wait for readiness, take the GPU lock without disturbing training) that does not exist yet.
+- **Local AI (Server4)** is ranked with the others as having its full allowance, only when `ssh server4 local-ai status` already shows the model serving, one worker at a time. Routing never wakes Server4, starts the model or switches its mode; a usage lookup never touches it. Waking it on assignment would need an on-demand orchestration step (wake, wait for readiness, take the GPU lock without disturbing training) that does not exist yet.
 - **Every start reports** the choice, the reason (percent left per window) and running workers. Parallel starts are serialised by a lock under the delegations folder, so they cannot exceed the Venice or local worker limits.
 
 `plan_usage` (deferred Pi tool) and `cli.mjs usage` give the same sanitised, read-only numbers, with resets in Brisbane time. Gemini can only be read inside Pi (through the Antigravity provider); outside Pi it comes from a cached reading under 15 minutes old, else it is unavailable. Readings are cached in `~/.config/acb/plan-usage/snapshot.json` (numbers only, `ACB_PLAN_USAGE_CACHE` overrides); `ACB_ROUTING_OFFLINE=1` uses the cache only and never contacts Server4 (tests).
@@ -33,7 +33,7 @@ A worker that fails with a provider refusal (402/429, balance, usage limit) is r
 
 ## Reports
 
-Call `delegation_report` with a short `oneLiner` and a full `summary`, then end the turn. Keep the full report in the worker chat, normally under 300 words: result, evidence including checks not run, then open questions.
+Call `delegation_report` with a short `oneLiner` and a full `summary`, then end the turn. Keep the full report in the worker chat: result, evidence including checks not run, then open questions.
 
 | Outcome | When to use it |
 |---|---|
@@ -65,7 +65,7 @@ Deterministic request IDs and durable receipts under `~/.config/acb/transport/<p
 
 ## Claude Code mode
 
-`/cc on` delegates to Claude Code on the parent's Claude model unless another is named. The worker switches mode with `/delegate start <id>`; reports resume a Claude parent through Claude Code. Claude starts in the browser-harness workspace: work in the task folder and read its `AGENTS.md` first.
+`/cc on` chats choose a worker model like any other chat. The worker switches mode with `/delegate start <id>`; reports resume a Claude parent through Claude Code. Claude starts in the browser-harness workspace: work in the task folder and read its `AGENTS.md` first.
 
 Claude Code can't call Pi tools. Use `node /absolute/path/to/agentchatbox/extensions/delegate/cli.mjs help` to delegate, list or message workers. Put the full report in the final reply, then end with these lines (choose one outcome above):
 

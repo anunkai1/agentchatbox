@@ -16,7 +16,6 @@ export function resolveColabBin(): string {
 export const DEFAULT_IDLE_MINUTES = 30;
 export const MAX_IDLE_MINUTES = 240;
 export const DEFAULT_TASK_TIMEOUT_MS = 20 * 60 * 1000;
-export const MAX_TASK_TIMEOUT_MS = 60 * 60 * 1000;
 export const PROVISION_TIMEOUT_MS = 3 * 60 * 1000;
 export const CONTROL_TIMEOUT_MS = 30 * 1000;
 

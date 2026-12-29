@@ -232,7 +232,7 @@ describe("delegate CLI (Claude Code's way to delegate)", () => {
 			expect(requests).toHaveLength(0);
 		}
 
-		for (const modelArgs of [[], ["--model", "sonnet"]]) {
+		{
 			requests.length = 0;
 			const out = await run(
 				[
@@ -241,7 +241,8 @@ describe("delegate CLI (Claude Code's way to delegate)", () => {
 					"Claude thinking",
 					"--cwd",
 					tmpdir(),
-					...modelArgs,
+					"--model",
+					"sonnet",
 					"--thinking",
 					"low",
 				],
@@ -257,13 +258,24 @@ describe("delegate CLI (Claude Code's way to delegate)", () => {
 describe("delegate CLI allowance checks", () => {
 	afterAll(() => writeReadings());
 
-	it("refuses a Claude Code worker, starting nothing, when its allowance is short", async () => {
+	it("refuses a named Claude Code worker, starting nothing, when its allowance is short", async () => {
 		writeReadings({ claude: [90, 1], gpt: [3, 35] });
 		requests.length = 0;
-		const out = await run(["start", "--title", "Short", "--cwd", tmpdir()], "The brief");
+		const out = await run(
+			["start", "--title", "Short", "--cwd", tmpdir(), "--model", "opus"],
+			"The brief",
+		);
 		expect(out.code).not.toBe(0);
 		expect(out.stderr).toContain("Not started");
 		expect(requests).toHaveLength(0);
+	});
+
+	it("moves an unnamed worker from a Claude Code chat to another plan when Claude is short", async () => {
+		writeReadings({ claude: [90, 1], gemini: [50, 50] });
+		requests.length = 0;
+		const out = await run(["start", "--title", "Moved", "--cwd", tmpdir()], "The brief");
+		expect(out.code, out.stderr).toBe(0);
+		expect(requests[0].body).toMatchObject({ provider: "openai", modelId: "gpt-6.3-astra" });
 	});
 
 	it("honours or refuses a named model; it never swaps it for another", async () => {

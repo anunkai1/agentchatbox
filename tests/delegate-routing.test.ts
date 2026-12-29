@@ -261,7 +261,7 @@ describe("local AI (Server4)", () => {
 	const none = (availability: LocalState["availability"]) => vi.fn(async () => ({ availability }));
 	const exhausted = [reading("claude", 4, 5)];
 
-	it("is a fallback, only when the model is already serving", async () => {
+	it("is an ordinary choice, only when the model is already serving", async () => {
 		const local = none("ready");
 		const decision = await chooseRoute(
 			input({ snapshot: exhausted, defaultRoute: undefined, local }),
@@ -292,9 +292,15 @@ describe("local AI (Server4)", () => {
 		expect(off.reason).toContain("never wakes it");
 	});
 
-	it("is not even probed while a subscription route can take the task", async () => {
+	it("is picked over a part-used plan, but not over a healthy default", async () => {
 		const local = none("ready");
-		await chooseRoute(input({ local }));
+		const snapshot = [reading("claude", 45, 68)];
+		const pick = await chooseRoute(input({ snapshot, defaultRoute: undefined, local }));
+		expect(pick.route).toBe("local");
+		local.mockClear();
+		expect((await chooseRoute(input({ snapshot, defaultRoute: "claude", local }))).route).toBe(
+			"claude",
+		);
 		expect(local).not.toHaveBeenCalled();
 	});
 

@@ -12,7 +12,6 @@ import {
 	GPU_TYPES,
 	type GpuType,
 	getColabStatus,
-	MAX_TASK_TIMEOUT_MS,
 	makeEphemeralSessionName,
 	resolveLocalInputPath,
 	startColabSession,
@@ -27,11 +26,12 @@ import {
 
 const DEFAULT_WARM_SESSION = "colab";
 
-function clampTimeoutMs(timeoutSeconds?: number): number {
+function taskTimeoutMs(timeoutSeconds?: number): number {
 	if (!timeoutSeconds || !Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) {
 		return DEFAULT_TASK_TIMEOUT_MS;
 	}
-	return Math.min(Math.round(timeoutSeconds * 1000), MAX_TASK_TIMEOUT_MS);
+	// A longer Node timer would overflow and fire at once.
+	return Math.min(Math.round(timeoutSeconds * 1000), 2 ** 31 - 1);
 }
 
 function truncateOutput(text: string, maxChars = 16_000): string {
@@ -130,7 +130,7 @@ const COLAB_PARAMS = Type.Object({
 	),
 	timeout_seconds: Type.Optional(
 		Type.Number({
-			description: "Execution/transfer timeout in seconds (default 1200, max 3600).",
+			description: "Execution/transfer timeout in seconds (default 1200).",
 		}),
 	),
 	all: Type.Optional(
@@ -160,7 +160,7 @@ export default function registerColab(pi: ExtensionAPI): void {
 			"unique names in /uploads/ so browsers never serve stale cached copies.",
 		parameters: COLAB_PARAMS,
 		async execute(_toolCallId, params, signal) {
-			const timeoutMs = clampTimeoutMs(params.timeout_seconds);
+			const timeoutMs = taskTimeoutMs(params.timeout_seconds);
 
 			try {
 				if (params.action === "status") {

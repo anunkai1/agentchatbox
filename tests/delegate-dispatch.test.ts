@@ -183,10 +183,17 @@ describe("quota-aware start", () => {
 		expect(acb.create).toHaveBeenCalledTimes(10);
 	});
 
-	it("does not wake or probe Server4 while a subscription route can serve", async () => {
-		const routing = deps();
-		await startRoutedWorker(acbFake(), routing, request());
-		expect(routing.local).not.toHaveBeenCalled();
+	it("lets a Claude Code chat use any plan, and keeps its own Claude model for the Claude route", async () => {
+		const chat = request({ defaultModel: undefined, chatClaude: "opus" });
+		const gpt = await startRoutedWorker(
+			acbFake(),
+			deps([reading("claude", 45, 68), reading("gpt", 90, 90)]),
+			chat,
+		);
+		expect(gpt.record?.claude).toBeUndefined();
+		expect(gpt.record?.workerModel.provider).toBe("openai");
+		const claude = await startRoutedWorker(acbFake(), deps(), chat);
+		expect(claude.record?.claude).toBe("opus");
 	});
 });
 

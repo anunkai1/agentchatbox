@@ -126,7 +126,7 @@ async function loadVeniceAllowance(now: number): Promise<Allowance> {
 		provider: "venice",
 		status,
 		windows: [],
-		detail: `${usable} of ${keys.length} keys usable (pay-per-use credits, not a plan window)`,
+		detail: `${usable} of ${keys.length} keys usable`,
 		fetchedAt: now,
 	};
 }

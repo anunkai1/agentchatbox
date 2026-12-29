@@ -10,7 +10,7 @@ import type { Delegation, ModelChoice } from "./lib.js";
 export const WORKER_FLOOR = { five: 5, weekly: 2 } as const;
 /** A `working` record older than this is treated as dead, not as running. */
 export const INFLIGHT_MAX_AGE_MS = 6 * 3600 * 1000;
-/** Maximum concurrent workers drawing on the pay-per-use Venice key pool (owner, 20/12/2026). */
+/** Maximum concurrent workers drawing on the Venice key pool (owner, 20/12/2026). */
 export const VENICE_MAX_WORKERS = 10;
 
 export type RouteId = "gpt" | "gemini" | "claude" | "local" | "venice";
@@ -43,11 +43,16 @@ export const ROUTES: Record<RouteId, Route> = {
 	},
 	venice: {
 		id: "venice",
-		label: "Venice (pay-per-use)",
+		label: "Venice",
 		// The only Venice model for workers (owner, 20/12/2026).
 		model: { provider: "venice", modelId: "deepseek-v4-1-flash-1214" },
 	},
 };
+
+/** The models routing picks from, as a worker's model can be named. */
+export const MODEL_CHOICES = Object.values(ROUTES)
+	.map(({ claude, model }) => claude ?? `${model?.provider}/${model?.modelId}`)
+	.join(", ");
 
 /** Which route's allowance a model draws on; undefined = not measured. */
 export function routeOfModel(provider: string, claude?: string): RouteId | undefined {
@@ -200,6 +205,7 @@ async function evaluateLocal(
 		return {
 			route: "local",
 			eligible: true,
+			usable: 100, // no allowance to run down
 			reason: "Server4 up, model serving (no wake, no mode change)",
 		};
 	}
@@ -255,23 +261,20 @@ export async function chooseRoute(input: RouteInput): Promise<Decision> {
 		);
 	}
 
-	const order: RouteId[] = [];
-	if (input.defaultRoute) order.push(input.defaultRoute);
-	const bySpare = ["claude", "gpt", "gemini", "venice"] as const;
-	for (const id of bySpare) if (!order.includes(id)) order.push(id);
+	// Keep a healthy default first; otherwise the route with the most spare allowance.
+	if (input.defaultRoute) {
+		const candidate = await check(input.defaultRoute);
+		if (candidate.eligible) {
+			return done(candidate.route, `${ROUTE_NAMES[candidate.route]}: ${candidate.reason}.`);
+		}
+	}
 	const eligible: Candidate[] = [];
-	for (const id of order) {
+	for (const id of ["claude", "gpt", "gemini", "venice", "local"] as const) {
 		const candidate = await check(id);
 		if (candidate.eligible) eligible.push(candidate);
 	}
-	// Keep a healthy default first; otherwise the route with the most spare allowance.
-	const defaultPick = eligible.find((c) => c.route === input.defaultRoute);
-	const pick = defaultPick ?? [...eligible].sort((a, b) => (b.usable ?? 0) - (a.usable ?? 0))[0];
-	if (pick) {
-		return done(pick.route, `${ROUTE_NAMES[pick.route]}: ${pick.reason}.`);
-	}
-	const local = await check("local");
-	if (local.eligible) return done("local", `${ROUTE_NAMES.local}: ${local.reason}.`);
+	const [pick] = eligible.sort((a, b) => (b.usable ?? 0) - (a.usable ?? 0));
+	if (pick) return done(pick.route, `${ROUTE_NAMES[pick.route]}: ${pick.reason}.`);
 	return done(
 		undefined,
 		`No execution model has enough allowance. Nothing was started. ${candidates
