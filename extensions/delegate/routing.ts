@@ -270,12 +270,10 @@ export async function chooseRoute(input: RouteInput): Promise<Decision> {
 
 	const order: RouteId[] = [];
 	if (input.defaultRoute) order.push(input.defaultRoute);
-	const bySpare = ["claude", ...(input.autoGemini ? ["gemini"] : [])] as RouteId[];
+	const bySpare = ["claude", "gpt", ...(input.autoGemini ? ["gemini"] : [])] as RouteId[];
 	for (const id of bySpare) if (!order.includes(id)) order.push(id);
-	// Owner, 19/12/2026: use up the other plans first and keep the ChatGPT quota for the hardest tasks.
-	const auto = order.filter((id) => id !== "gpt" || id === input.defaultRoute);
 	const eligible: Candidate[] = [];
-	for (const id of auto) {
+	for (const id of order) {
 		const candidate = await check(id);
 		if (candidate.eligible) eligible.push(candidate);
 	}

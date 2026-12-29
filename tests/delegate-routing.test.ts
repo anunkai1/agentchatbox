@@ -79,15 +79,23 @@ function worker(
 }
 
 describe("choosing an execution worker", () => {
-	it("on the owner's readings the blocked Venice default yields to Claude, not to the ChatGPT plan", async () => {
+	it("on the owner's readings the blocked Venice default yields to Claude, the plan with the most left", async () => {
 		const decision = await chooseRoute(input());
 		expect(decision).toMatchObject({ ok: true, route: "claude", size: "medium" });
 		expect(decision.reason).toContain("45% 5h / 68% weekly");
 		const venice = decision.candidates.find((c) => c.route === "venice");
 		expect(venice).toMatchObject({ eligible: false });
 		expect(venice?.reason).toContain("blocked");
-		// The owner keeps the ChatGPT quota for the hardest tasks: never an automatic route.
-		expect(decision.candidates.find((c) => c.route === "gpt")).toBeUndefined();
+	});
+
+	it("picks the ChatGPT plan automatically when it has the most left", async () => {
+		const decision = await chooseRoute(
+			input({
+				snapshot: [reading("claude", 45, 68), reading("gpt", 80, 70)],
+				defaultRoute: undefined,
+			}),
+		);
+		expect(decision).toMatchObject({ ok: true, route: "gpt" });
 	});
 
 	it("needs room in BOTH windows: a healthy 5-hour window cannot hide a low weekly one", async () => {
