@@ -28,7 +28,6 @@ import {
 } from "./lib.js";
 import {
 	chooseRoute,
-	DEFAULT_SIZE,
 	type Decision,
 	describeInflight,
 	type LocalState,
@@ -36,7 +35,6 @@ import {
 	ROUTES,
 	type RouteId,
 	routeOfModel,
-	type TaskSize,
 	WORKER_FLOOR,
 } from "./routing.js";
 
@@ -47,7 +45,6 @@ export interface RoutingDeps {
 	local(): Promise<LocalState>;
 	records(): Delegation[];
 	now(): number;
-	autoGemini: boolean;
 }
 
 /**
@@ -86,7 +83,6 @@ export function defaultRouting(
 		local: probeLocalAi,
 		records: () => listDelegations(Number.POSITIVE_INFINITY),
 		now: () => Date.now() / 1000,
-		autoGemini: process.env.ACB_DELEGATE_AUTO_ANTIGRAVITY === "1",
 	};
 }
 
@@ -101,7 +97,6 @@ export interface RoutedRequest {
 	/** ACB's saved default model (or the parent's) used when nothing is explicit. */
 	defaultModel: ModelChoice;
 	thinking?: string;
-	size?: TaskSize;
 	retryOf?: string;
 	exclude?: RouteId;
 }
@@ -115,9 +110,7 @@ export interface RoutedStart {
 
 export function formatDecision(decision: Decision, load: string): string {
 	return [
-		decision.ok
-			? `Routing (${decision.size} task): ${decision.reason}`
-			: `Not started. ${decision.reason}`,
+		decision.ok ? `Routing: ${decision.reason}` : `Not started. ${decision.reason}`,
 		...decision.warnings.map((warning) => `Note: ${warning}`),
 		`Running workers: ${load}.`,
 	].join("\n");
@@ -176,7 +169,6 @@ export async function startRoutedWorker(
 	deps: RoutingDeps,
 	request: RoutedRequest,
 ): Promise<RoutedStart> {
-	const size = request.size ?? DEFAULT_SIZE;
 	// Slow readings happen before the lock; the decision and the start happen inside it.
 	const snapshot = await deps.snapshot();
 	return withRoutingLock(async () => {
@@ -196,9 +188,7 @@ export async function startRoutedWorker(
 			snapshot,
 			records: workers,
 			now: deps.now(),
-			size,
 			local: deps.local,
-			autoGemini: deps.autoGemini,
 			exclude: request.exclude,
 			...(request.explicit ? { explicit: { route: explicitRoute, label } } : { defaultRoute }),
 		});
@@ -226,7 +216,6 @@ export async function startRoutedWorker(
 			claude: target.claude,
 			routing: {
 				route: route ?? "unmeasured",
-				size,
 				...(request.explicit ? { pinned: true } : {}),
 				reason: decision.reason.slice(0, 400),
 				...(request.retryOf ? { retryOf: request.retryOf } : {}),
@@ -320,7 +309,7 @@ export async function retryQuotaFailure(
 	const failed = readDelegation(id);
 	const none = (refusal: string) => ({
 		refusal,
-		decision: { ok: false, size: DEFAULT_SIZE, reason: refusal, candidates: [], warnings: [] },
+		decision: { ok: false, reason: refusal, candidates: [], warnings: [] },
 		text: refusal,
 	});
 	if (!failed) return none(`no worker with id ${id}`);
@@ -358,7 +347,6 @@ export async function retryQuotaFailure(
 			parentSessionId: failed.parentSessionId,
 			parentModel: failed.parentModel,
 			defaultModel,
-			size: failed.routing?.size ?? DEFAULT_SIZE,
 			retryOf: failed.id,
 		});
 	} catch (error) {
@@ -392,6 +380,6 @@ export function usageReport(snapshot: readonly Allowance[], now: number) {
 			readingAgeSeconds: Math.max(0, Math.round(now - entry.fetchedAt)),
 		})),
 		runningWorkers: describeInflight(listDelegations(Number.POSITIVE_INFINITY), now),
-		policy: `After running workers, all task sizes require >=${WORKER_FLOOR.five}% 5h and >=${WORKER_FLOOR.weekly}% weekly. Stale, unreadable or blocked readings count as unavailable.`,
+		policy: `Workers require >=${WORKER_FLOOR.five}% 5h and >=${WORKER_FLOOR.weekly}% weekly. Stale, unreadable or blocked readings count as unavailable.`,
 	};
 }

@@ -59,7 +59,6 @@ export interface Delegation {
 	/** Why this worker's model was chosen, set by quota-aware routing (see routing.ts). */
 	routing?: {
 		route: string;
-		size: "short" | "medium" | "substantial";
 		reason: string;
 		/** A named model must not be silently substituted on failure. */
 		pinned?: boolean;
@@ -159,7 +158,7 @@ export const BRIEF_GUIDANCE =
 
 export const DISPATCH_GUIDANCE = [
 	"Before spawning, use delegate_status to find relevant existing workers by topic. Prefer delegate_message for the same topic to retain context; compare the title, task and parent chat, not just the repository. Do not reuse an unrelated worker merely because it shares a repo.",
-	"Workers execute the plan you or the owner approved; keep strategy and approvals in this chat. Omit the model unless the owner named one: starting a worker then checks plan allowances, picks a model with adequate allowance in both windows and says which and why, or refuses without starting anything. Give the task size (short, medium or substantial) when it is clearly smaller or larger than medium. Never start workers to work around a refusal; wait for the reset or ask the owner.",
+	"Workers execute the plan you or the owner approved; keep strategy and approvals in this chat. Omit the model unless the owner named one: starting a worker then checks plan allowances, picks a model with adequate allowance in both windows and says which and why, or refuses without starting anything. Never start workers to work around a refusal; wait for the reset or ask the owner.",
 	"When delegating independent tasks, split and dispatch them independently/concurrently where appropriate. Do not split tightly dependent work unnecessarily. After all dispatches, briefly give the owner the session links and end your turn; do not wait or poll for completion. Reports resume the original delegating chat so it can take the next step.",
 ];
 

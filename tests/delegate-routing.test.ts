@@ -43,7 +43,6 @@ function input(overrides: Partial<RouteInput> = {}): RouteInput {
 		snapshot: OWNER_DAY,
 		records: [],
 		now: NOW,
-		size: "medium",
 		defaultRoute: "venice",
 		...overrides,
 	};
@@ -81,7 +80,7 @@ function worker(
 describe("choosing an execution worker", () => {
 	it("on the owner's readings the blocked Venice default yields to Claude, the plan with the most left", async () => {
 		const decision = await chooseRoute(input());
-		expect(decision).toMatchObject({ ok: true, route: "claude", size: "medium" });
+		expect(decision).toMatchObject({ ok: true, route: "claude" });
 		expect(decision.reason).toContain("45% 5h / 68% weekly");
 		const venice = decision.candidates.find((c) => c.route === "venice");
 		expect(venice).toMatchObject({ eligible: false });
@@ -100,27 +99,18 @@ describe("choosing an execution worker", () => {
 
 	it("needs room in BOTH windows: a healthy 5-hour window cannot hide a low weekly one", async () => {
 		const decision = await chooseRoute(
-			input({ snapshot: [reading("claude", 90, 1)], defaultRoute: undefined, size: "short" }),
+			input({ snapshot: [reading("claude", 90, 1)], defaultRoute: undefined }),
 		);
 		expect(decision.ok).toBe(false);
 		expect(decision.reason).toContain("Nothing was started");
 	});
 
-	it("checks both minimums after subtracting in-flight work", async () => {
-		for (const size of ["short", "medium", "substantial"] as const) {
-			const route = (five: number, week: number) =>
-				chooseRoute(
-					input({
-						size,
-						snapshot: [reading("claude", five, week)],
-						records: [worker("claude")],
-					}),
-				);
-			expect((await route(52, 23)).route).toBe("claude");
-			expect((await route(17, 14)).route).toBe("claude");
-			expect((await route(16, 90)).ok).toBe(false);
-			expect((await route(90, 13)).ok).toBe(false);
-		}
+	it("checks both minimums", async () => {
+		const route = (five: number, week: number) =>
+			chooseRoute(input({ snapshot: [reading("claude", five, week)] }));
+		expect((await route(5, 2)).route).toBe("claude");
+		expect((await route(4, 90)).ok).toBe(false);
+		expect((await route(90, 1)).ok).toBe(false);
 	});
 
 	it("keeps a healthy default instead of switching to whichever has most spare", async () => {
@@ -129,30 +119,16 @@ describe("choosing an execution worker", () => {
 		expect(decision.route).toBe("gemini");
 	});
 
-	it("only offers Antigravity automatically when the owner has approved it", async () => {
+	it("picks Antigravity automatically when it has the most left", async () => {
 		const snapshot = [reading("claude", 12, 12), reading("gemini", 90, 90)];
-		const off = await chooseRoute(input({ snapshot, defaultRoute: undefined, size: "short" }));
-		expect(off.ok).toBe(true);
-		expect(off.route).toBe("claude");
-		const claudeOut = [reading("claude", 4, 5), reading("gemini", 90, 90)];
-		const refused = await chooseRoute(
-			input({ snapshot: claudeOut, defaultRoute: undefined, size: "short" }),
-		);
-		expect(refused.ok).toBe(false);
-		expect(refused.candidates.find((c) => c.route === "gemini")?.reason).toContain(
-			"owner approval",
-		);
-		const on = await chooseRoute(
-			input({ snapshot: claudeOut, defaultRoute: undefined, size: "short", autoGemini: true }),
-		);
-		expect(on.route).toBe("gemini");
+		const decision = await chooseRoute(input({ snapshot, defaultRoute: undefined }));
+		expect(decision.route).toBe("gemini");
 	});
 
-	it("allows a named substantial worker at exactly 5% five-hour and 2% weekly", async () => {
+	it("allows a named worker at exactly 5% five-hour and 2% weekly", async () => {
 		const decision = await chooseRoute(
 			input({
 				snapshot: [reading("claude", 5, 2)],
-				size: "substantial",
 				explicit: { route: "claude", label: "Claude Code opus" },
 			}),
 		);
@@ -160,14 +136,13 @@ describe("choosing an execution worker", () => {
 		expect(decision.reason).toContain("need 5% 5h / 2% weekly");
 	});
 
-	it("counts running workers against the allowance, so parallel dispatch cannot oversubscribe", async () => {
-		const running = [worker("claude"), worker("claude")];
-		expect([...inflight(running, NOW).values()][0]).toEqual({ workers: 2, points: 24 });
-		// 45 - 24 = 21: both short and medium fit. Two more workers exhaust the window.
-		expect((await chooseRoute(input({ records: running, size: "medium" }))).route).toBe("claude");
-		expect((await chooseRoute(input({ records: running, size: "short" }))).route).toBe("claude");
-		running.push(worker("claude"), worker("claude"));
-		expect((await chooseRoute(input({ records: running }))).ok).toBe(false);
+	it("does not guess what running workers will use", async () => {
+		const running = Array.from({ length: 4 }, () => worker("claude"));
+		expect(inflight(running, NOW).get("claude")).toBe(4);
+		const decision = await chooseRoute(
+			input({ snapshot: [reading("claude", 5, 2)], records: running }),
+		);
+		expect(decision.route).toBe("claude");
 	});
 
 	it("ignores finished and long-dead workers", () => {
@@ -290,17 +265,13 @@ describe("local AI (Server4)", () => {
 	const none = (availability: LocalState["availability"]) => vi.fn(async () => ({ availability }));
 	const exhausted = [reading("claude", 4, 5)];
 
-	it("is a fallback for tasks of any size, only when the model is already serving", async () => {
+	it("is a fallback, only when the model is already serving", async () => {
 		const local = none("ready");
 		const decision = await chooseRoute(
-			input({ snapshot: exhausted, defaultRoute: undefined, size: "short", local }),
+			input({ snapshot: exhausted, defaultRoute: undefined, local }),
 		);
 		expect(decision.route).toBe("local");
 		expect(local).toHaveBeenCalledTimes(1);
-		const big = await chooseRoute(
-			input({ snapshot: exhausted, defaultRoute: undefined, size: "substantial", local }),
-		);
-		expect(big.route).toBe("local");
 	});
 
 	it("is never started or woken: an off or stopped Server4 is simply not a candidate", async () => {
@@ -309,7 +280,6 @@ describe("local AI (Server4)", () => {
 				input({
 					snapshot: exhausted,
 					defaultRoute: undefined,
-					size: "short",
 					local: none(availability),
 				}),
 			);
@@ -320,7 +290,6 @@ describe("local AI (Server4)", () => {
 			input({
 				snapshot: exhausted,
 				defaultRoute: undefined,
-				size: "short",
 				local: none("unreachable"),
 			}),
 		);
@@ -338,7 +307,6 @@ describe("local AI (Server4)", () => {
 			input({
 				snapshot: exhausted,
 				defaultRoute: undefined,
-				size: "short",
 				records: [worker("local")],
 				local: none("ready"),
 			}),

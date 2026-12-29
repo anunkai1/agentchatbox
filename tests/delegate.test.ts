@@ -60,7 +60,6 @@ function healthyRouting(): RoutingDeps {
 		local: async () => ({ availability: "unreachable" }),
 		records: () => listDelegations(Number.POSITIVE_INFINITY),
 		now: () => now,
-		autoGemini: false,
 	};
 }
 
@@ -621,8 +620,8 @@ describe("quota-aware delegation in the extension", () => {
 	it("tells the model which worker model was chosen and why", async () => {
 		const h = harness();
 		const result = (await run(h, "delegate", startArgs())) as { content: Array<{ text: string }> };
-		expect(result.content[0].text).toContain("Routing (medium task)");
-		expect(readDelegation("worker-1")?.routing).toMatchObject({ size: "medium" });
+		expect(result.content[0].text).toContain("Routing: ");
+		expect(readDelegation("worker-1")?.routing).toBeDefined();
 	});
 
 	it("starts nothing and says why when no model has enough allowance", async () => {
@@ -633,11 +632,6 @@ describe("quota-aware delegation in the extension", () => {
 		);
 		expect(create).not.toHaveBeenCalled();
 		expect(listDelegations(10)).toHaveLength(0);
-	});
-
-	it("rejects an unknown task size", async () => {
-		const h = harness();
-		await expect(run(h, "delegate", startArgs({ size: "huge" }))).rejects.toThrow(/size must be/);
 	});
 
 	it("marks a provider quota refusal as such and points at the single safe re-run", async () => {

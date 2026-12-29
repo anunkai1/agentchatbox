@@ -14,7 +14,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
 	ACTIVITY_STATUS_KEY,
 	formatElapsed,
-	MAX_QUIET_MS,
 	MIRROR_PROVIDER,
 	mirrorReplyToSession,
 	PROMPT_MESSAGE_TYPE,
@@ -379,7 +378,7 @@ function harness(
 		model?: string;
 	}>,
 	entries: Array<{ type: string; customType?: string; data?: unknown }> = [],
-	options: { maxQuietMs?: number; branch?: unknown[] } = {},
+	options: { branch?: unknown[] } = {},
 ) {
 	let current = mode;
 	const sessions: Record<string, string> = {};
@@ -457,7 +456,6 @@ function harness(
 		"/tmp/claude-delegate-workspace",
 		runTask as never,
 		registry,
-		options.maxQuietMs,
 	);
 	const ui = {
 		notify,
@@ -1360,47 +1358,6 @@ describe("stopping runs", () => {
 		await h.cc("stop", h.uiCtx);
 		await Promise.all([first, second]);
 		expect(seen).toEqual([0]);
-	});
-
-	it("stops a silent run as stuck and says why", async () => {
-		const h = harness("opus", {}, hanging() as never, [], { maxQuietMs: 30 });
-		const ended: unknown[] = [];
-		h.events.on("claude-delegate:run-end", (d) => ended.push(d));
-		await h.cc("do a long thing", h.uiCtx);
-		expect(h.ui.notify).toHaveBeenCalledWith(expect.stringContaining("looked stuck"), "warning");
-		// Longer than Claude Code's 2-hour cap on a silent background command.
-		expect(MAX_QUIET_MS).toBeGreaterThan(2 * 60 * 60 * 1000);
-		// Not an owner's stop: a worker reports it as a failure (extensions/delegate).
-		expect(ended).toEqual([
-			expect.objectContaining({ error: expect.stringContaining("looked stuck") }),
-		]);
-		expect(ended[0]).not.toHaveProperty("cancelled");
-	});
-
-	it("never stops a run that keeps working, however long it takes", async () => {
-		const quiet = 200;
-		const h = harness(
-			"opus",
-			{},
-			(async (
-				_args: string[],
-				options: { onEvent?: (event: unknown) => void; signal?: AbortSignal },
-			) => {
-				// Works for three times the quiet limit without ever being silent that long.
-				for (let step = 0; step < 24; step++) {
-					await new Promise((resolve) => setTimeout(resolve, quiet / 8));
-					if (options.signal?.aborted) break;
-					options.onEvent?.({ kind: "thinking", text: `step ${step}` });
-				}
-				return { resultText: "finished", isError: false, model: "claude-opus-5-5" };
-			}) as never,
-			[],
-			{ maxQuietMs: quiet },
-		);
-		const ended: unknown[] = [];
-		h.events.on("claude-delegate:run-end", (d) => ended.push(d));
-		await h.cc("do a long thing", h.uiCtx);
-		expect(ended).toEqual([expect.objectContaining({ text: "finished", error: undefined })]);
 	});
 
 	it("registers a run for /cc ps and removes it when the run ends", async () => {

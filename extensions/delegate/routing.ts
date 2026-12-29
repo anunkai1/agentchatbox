@@ -6,18 +6,12 @@ import type { Allowance, AllowanceProvider } from "../plan-usage/allowance.js";
 import { MAX_DECISION_AGE_SECONDS } from "../plan-usage/allowance.js";
 import type { Delegation, ModelChoice } from "./lib.js";
 
-/** Minimum remaining in each window after in-flight work (owner, 19/12/2026). */
+/** Minimum remaining in each window (owner, 19/12/2026). */
 export const WORKER_FLOOR = { five: 5, weekly: 2 } as const;
-/** Planning allowance each running worker is assumed to use, in percentage points per window. */
-export const SIZE_COST = { short: 5, medium: 12, substantial: 25 } as const;
-/** A `working` record older than this is treated as dead, not as consuming allowance. */
+/** A `working` record older than this is treated as dead, not as running. */
 export const INFLIGHT_MAX_AGE_MS = 6 * 3600 * 1000;
 /** Maximum concurrent workers drawing on the pay-per-use Venice key pool (owner, 20/12/2026). */
 export const VENICE_MAX_WORKERS = 10;
-
-export type TaskSize = keyof typeof SIZE_COST;
-export const TASK_SIZES = Object.keys(SIZE_COST) as TaskSize[];
-export const DEFAULT_SIZE: TaskSize = "medium";
 
 export type RouteId = "gpt" | "gemini" | "claude" | "local" | "venice";
 
@@ -83,15 +77,12 @@ export interface RouteInput {
 	/** Delegation records; only working/waiting ones count. */
 	records: readonly Delegation[];
 	now: number;
-	size: TaskSize;
 	/** Read lazily and only when local is a candidate. */
 	local?: () => Promise<LocalState>;
 	/** The owner's saved ACB default model, if any (kept first when healthy). */
 	defaultRoute?: RouteId;
 	/** Don't retry on a provider that refused the previous worker. */
 	exclude?: RouteId;
-	/** Antigravity automation needs the owner's say-so (see infra overview). */
-	autoGemini?: boolean;
 	/** An explicit model/mode: honoured or refused, never replaced. */
 	explicit?: { route?: RouteId; label: string };
 }
@@ -99,7 +90,7 @@ export interface RouteInput {
 export interface Candidate {
 	route: RouteId;
 	eligible: boolean;
-	/** Tighter remaining window after in-flight work, for ranking eligible routes. */
+	/** Tighter remaining window, for ranking eligible routes. */
 	usable?: number;
 	reason: string;
 }
@@ -107,24 +98,20 @@ export interface Candidate {
 export interface Decision {
 	ok: boolean;
 	route?: RouteId;
-	size: TaskSize;
 	reason: string;
 	candidates: Candidate[];
 	warnings: string[];
 }
 
-/** Workers still drawing on an allowance, per route. */
+/** Number of workers still running, per route. */
 export function inflight(records: readonly Delegation[], now: number) {
-	const counts = new Map<RouteId, { workers: number; points: number }>();
+	const counts = new Map<RouteId, number>();
 	for (const record of records) {
 		if (record.status !== "working" && record.status !== "waiting") continue;
 		if (now * 1000 - Date.parse(record.updatedAt) > INFLIGHT_MAX_AGE_MS) continue;
 		const id = routeOfRecord(record);
 		if (!id) continue;
-		const entry = counts.get(id) ?? { workers: 0, points: 0 };
-		entry.workers++;
-		entry.points += SIZE_COST[record.routing?.size ?? DEFAULT_SIZE];
-		counts.set(id, entry);
+		counts.set(id, (counts.get(id) ?? 0) + 1);
 	}
 	return counts;
 }
@@ -155,7 +142,7 @@ function evaluate(
 		return { route: id, eligible: false, reason: "reading is stale" };
 	}
 	if (id === "venice") {
-		const active = running.get(id)?.workers ?? 0;
+		const active = running.get(id) ?? 0;
 		if (active >= VENICE_MAX_WORKERS) {
 			return {
 				route: id,
@@ -176,17 +163,12 @@ function evaluate(
 		return { route: id, eligible: false, reason: "5-hour or weekly window unknown" };
 	}
 	// The two windows have different admission thresholds. Only collapse them for ranking.
-	const reserved = running.get(id)?.points ?? 0;
-	const fiveLeft = five.leftPercent - reserved;
-	const weekLeft = week.leftPercent - reserved;
-	const usable = Math.min(fiveLeft, weekLeft);
-	const fits = fiveLeft >= WORKER_FLOOR.five && weekLeft >= WORKER_FLOOR.weekly;
-	const detail = `${five.leftPercent}% 5h / ${week.leftPercent}% weekly left${reserved ? `, ${reserved}% set aside for ${running.get(id)?.workers} running worker(s)` : ""} = ${Math.max(fiveLeft, 0)}% 5h / ${Math.max(weekLeft, 0)}% weekly available (need ${WORKER_FLOOR.five}% 5h / ${WORKER_FLOOR.weekly}% weekly)`;
+	const fits = five.leftPercent >= WORKER_FLOOR.five && week.leftPercent >= WORKER_FLOOR.weekly;
 	return {
 		route: id,
 		eligible: fits,
-		usable,
-		reason: fits ? detail : `${detail}; too little for a ${input.size} task`,
+		usable: Math.min(five.leftPercent, week.leftPercent),
+		reason: `${five.leftPercent}% 5h / ${week.leftPercent}% weekly left (need ${WORKER_FLOOR.five}% 5h / ${WORKER_FLOOR.weekly}% weekly)`,
 	};
 }
 
@@ -194,7 +176,7 @@ async function evaluateLocal(
 	input: RouteInput,
 	running: ReturnType<typeof inflight>,
 ): Promise<Candidate> {
-	if (running.get("local")?.workers) {
+	if (running.get("local")) {
 		return {
 			route: "local",
 			eligible: false,
@@ -242,7 +224,6 @@ export async function chooseRoute(input: RouteInput): Promise<Decision> {
 	const done = (route: RouteId | undefined, reason: string): Decision => ({
 		ok: route !== undefined,
 		...(route ? { route } : {}),
-		size: input.size,
 		reason,
 		candidates,
 		warnings,
@@ -270,20 +251,12 @@ export async function chooseRoute(input: RouteInput): Promise<Decision> {
 
 	const order: RouteId[] = [];
 	if (input.defaultRoute) order.push(input.defaultRoute);
-	const bySpare = ["claude", "gpt", ...(input.autoGemini ? ["gemini"] : [])] as RouteId[];
+	const bySpare = ["claude", "gpt", "gemini"] as const;
 	for (const id of bySpare) if (!order.includes(id)) order.push(id);
 	const eligible: Candidate[] = [];
 	for (const id of order) {
 		const candidate = await check(id);
 		if (candidate.eligible) eligible.push(candidate);
-	}
-	if (!input.autoGemini && !candidates.some((c) => c.route === "gemini")) {
-		candidates.push({
-			route: "gemini",
-			eligible: false,
-			reason:
-				"automatic Antigravity routing is off (owner approval needed); explicit selection still works",
-		});
 	}
 	// Keep a healthy default first; otherwise the route with the most spare allowance.
 	const defaultPick = eligible.find((c) => c.route === input.defaultRoute);
@@ -295,7 +268,7 @@ export async function chooseRoute(input: RouteInput): Promise<Decision> {
 	if (local.eligible) return done("local", `${ROUTE_NAMES.local}: ${local.reason}.`);
 	return done(
 		undefined,
-		`No execution model has enough allowance for a ${input.size} task. Nothing was started. ${candidates
+		`No execution model has enough allowance. Nothing was started. ${candidates
 			.map((c) => `${ROUTE_NAMES[c.route]}: ${c.reason}`)
 			.join("; ")}.`,
 	);
@@ -312,8 +285,6 @@ export const ROUTE_NAMES: Record<RouteId, string> = {
 /** One line per running worker, for the report. */
 export function describeInflight(records: readonly Delegation[], now: number): string {
 	const running = inflight(records, now);
-	if (running.size === 0) return "no workers counted against allowance";
-	return [...running.entries()]
-		.map(([id, v]) => `${ROUTE_NAMES[id]}: ${v.workers} running (~${v.points}%)`)
-		.join("; ");
+	if (running.size === 0) return "none";
+	return [...running.entries()].map(([id, v]) => `${ROUTE_NAMES[id]}: ${v} running`).join("; ");
 }

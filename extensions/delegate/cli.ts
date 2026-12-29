@@ -24,7 +24,6 @@ import {
 	messageWorker,
 	workerLabel,
 } from "./lib.ts";
-import { TASK_SIZES } from "./routing.ts";
 
 const CLI = `node ${DELEGATE_CLI_PATH}`;
 const CLAUDE_MODES = DELEGATION_MODES.join("|");
@@ -32,13 +31,13 @@ const THINKING_LIST = THINKING_LEVELS.join("|");
 
 const HELP = `Delegate work to worker chats (ordinary ACB chats that report back here).
 
-  ${CLI} start --title "<short title>" --cwd <folder> [--model ${CLAUDE_MODES}|<provider/model>] [--thinking ${THINKING_LIST}] [--size ${TASK_SIZES.join("|")}] < brief
+  ${CLI} start --title "<short title>" --cwd <folder> [--model ${CLAUDE_MODES}|<provider/model>] [--thinking ${THINKING_LIST}] < brief
   ${CLI} message <worker id> < message
   ${CLI} status [words]
   ${CLI} usage                 plan allowances and running workers (read-only)
   ${CLI} retry <worker id>     re-run one worker that failed on a quota/balance refusal, once, through routing
 
-start: without --model, plan allowances are checked first (see usage): in /cc chats the Claude Code route must have allowance, otherwise ACB's default model is kept while it has allowance, else a model with adequate allowance in both windows is chosen and reported. If none has enough, nothing starts. A named --model is honoured or refused, never replaced. --size says how big the task is (default medium). --thinking sets a Pi worker's thinking level (Claude Code workers use their saved per-model effort).
+start: without --model, plan allowances are checked first (see usage): in /cc chats the Claude Code route must have allowance, otherwise ACB's default model is kept while it has allowance, else a model with adequate allowance in both windows is chosen and reported. If none has enough, nothing starts. A named --model is honoured or refused, never replaced. --thinking sets a Pi worker's thinking level (Claude Code workers use their saved per-model effort).
 --${cwdGuidance()}
 After starting, give the owner the link and end your turn: a one-line summary with a link back to the worker arrives here when it finishes.
 
@@ -99,11 +98,6 @@ async function main(args: string[]): Promise<string> {
 					"--thinking only applies to Pi models (provider/model); Claude Code workers use their saved per-model effort",
 				);
 			}
-			const sizeArg = option(args, "--size");
-			const size = TASK_SIZES.find((entry) => entry === sizeArg);
-			if (args.includes("--size") && !size) {
-				throw new Error(`--size must be one of: ${TASK_SIZES.join(", ")}`);
-			}
 			const [provider, ...rest] = (model && !claude ? model : "").split("/");
 			const modelId = rest.join("/");
 			const explicitModel: ModelChoice | undefined =
@@ -124,7 +118,6 @@ async function main(args: string[]): Promise<string> {
 				explicit: claude ? { claude } : explicitModel ? { model: explicitModel } : undefined,
 				defaultModel: (await acb.defaultModel()) ?? parentModel,
 				thinking: !claude && !explicitModel ? thinking : undefined,
-				size,
 			});
 			const { record } = outcome;
 			if (!record) throw new Error(outcome.text);

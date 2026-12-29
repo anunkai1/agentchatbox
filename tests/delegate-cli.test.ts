@@ -274,8 +274,6 @@ describe("delegate CLI allowance checks", () => {
 				"start",
 				"--title",
 				"Named",
-				"--size",
-				"substantial",
 				"--cwd",
 				tmpdir(),
 				"--model",
@@ -296,8 +294,6 @@ describe("delegate CLI allowance checks", () => {
 				tmpdir(),
 				"--model",
 				"antigravity-acp/gemini-4-hydrogen",
-				"--size",
-				"short",
 			],
 			"The brief",
 		);
@@ -306,14 +302,6 @@ describe("delegate CLI allowance checks", () => {
 			provider: "antigravity-acp",
 			modelId: "gemini-4-hydrogen",
 		});
-	});
-
-	it("validates --size", async () => {
-		requests.length = 0;
-		const out = await run(["start", "--title", "S", "--cwd", tmpdir(), "--size", "huge"], "b");
-		expect(out.code).not.toBe(0);
-		expect(out.stderr).toContain("--size must be one of");
-		expect(requests).toHaveLength(0);
 	});
 
 	it("prints a sanitised usage report", async () => {

@@ -53,7 +53,6 @@ import {
 	writeDelegation,
 	writeDelivered,
 } from "./lib.js";
-import { TASK_SIZES, type TaskSize } from "./routing.js";
 
 const PUBLIC_URL =
 	process.env.ACB_PUBLIC_URL?.trim() ||
@@ -222,12 +221,6 @@ export default function registerDelegate(
 			thinkingLevel: Type.Optional(
 				Type.String({ description: "Thinking level, only if the owner asked for one" }),
 			),
-			size: Type.Optional(
-				Type.String({
-					description:
-						"short, medium (default) or substantial: how much allowance the task needs. Used to pick a worker model with enough left.",
-				}),
-			),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			const parentModel = currentModel(ctx);
@@ -243,9 +236,6 @@ export default function registerDelegate(
 							model: pickModel(ctx, params.model, parentModel.thinkingLevel, params.thinkingLevel),
 						}
 					: undefined;
-			const size = params.size as TaskSize | undefined;
-			if (size && !TASK_SIZES.includes(size))
-				throw new Error(`size must be ${TASK_SIZES.join(", ")}`);
 			const outcome = await startRoutedWorker(acb, routing, {
 				title: params.title,
 				task: params.task,
@@ -256,7 +246,6 @@ export default function registerDelegate(
 				defaultModel: (await acb.defaultModel?.()) ?? parentModel,
 				thinking:
 					!explicit && params.thinkingLevel ? validateThinking(params.thinkingLevel) : undefined,
-				size,
 			});
 			const { record } = outcome;
 			// Fail closed: the caller sees why nothing started and must not work around it.

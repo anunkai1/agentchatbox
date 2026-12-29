@@ -48,13 +48,6 @@ export const STICKY_ENTRY_TYPE = "claude-sticky";
 const HEARTBEAT_MS = 5000;
 /** Silence on the stream beyond this is flagged in the status label. */
 const QUIET_WARNING_MS = 2 * 60 * 1000;
-/**
- * Only stuck runs are stopped; a working run has no time limit (owner, 29/12/2026).
- * The 3 hours is not the owner's number: it only has to exceed Claude Code's 2-hour
- * cap on a background command, which can be silent while it runs.
- */
-export const MAX_QUIET_MS = 3 * 60 * 60 * 1000;
-
 /** `45s`, `3m12s`, `1h05m`. */
 export function formatElapsed(ms: number): string {
 	const total = Math.max(0, Math.floor(ms / 1000));
@@ -736,7 +729,6 @@ export function registerClaudeDelegate(
 	workspace = DEFAULT_WORKSPACE,
 	runTask: typeof runClaudeTask = runClaudeTask,
 	registry: RunRegistry = new RunRegistry(),
-	maxQuietMs = MAX_QUIET_MS,
 ): { whenIdle(): Promise<void> } {
 	const modelModes = DELEGATION_MODES.join("|");
 	// The text includes the resolved model version once a run has reported it.
@@ -844,23 +836,10 @@ export function registerClaudeDelegate(
 			const startedAt = Date.now();
 			let replies = 0;
 			let pid: number | undefined;
-			let timedOut = false;
 			let observedSessionId: string | undefined = store.readClaudeSession(key);
 			let acknowledgedCursor: ClaudeHistoryCursor | undefined;
 			// What the delegate extension is told when the run ends.
 			const ended: { text?: string; error?: string; cancelled?: boolean } = {};
-			// Re-armed from the latest activity, so only a silent run is stopped.
-			let stuckTimer: ReturnType<typeof setTimeout> | undefined;
-			const watchForStuck = () => {
-				const left = trace.lastEventAt + maxQuietMs - Date.now();
-				if (left > 0) {
-					stuckTimer = setTimeout(watchForStuck, left);
-					return;
-				}
-				timedOut = true;
-				abort.abort();
-			};
-			watchForStuck();
 			// The status label doubles as a heartbeat: elapsed time, the tool in
 			// flight, follow-ups not yet taken in and how long the stream has been
 			// quiet, so a stuck run is visibly different from a busy one.
@@ -880,15 +859,8 @@ export function registerClaudeDelegate(
 				mirrorReplyToSession(ctx, `⚠ ${failure}`, model, trace.takeTrailingThinking());
 			};
 			const stopped = (model: string) => {
-				const why = timedOut
-					? `⏱ Stopped: the run looked stuck (no activity for ${formatElapsed(maxQuietMs)}).`
-					: "⏹ Stopped.";
-				// Only the owner stops a run on purpose; stopping a stuck run is a failure.
-				if (timedOut) ended.error = why;
-				else ended.cancelled = true;
-				// An explicit stop already has an inline confirmation. Only an
-				// unexpected stuck-run stop needs an additional warning.
-				if (timedOut) ctx.ui.notify(why, "warning");
+				const why = "⏹ Stopped.";
+				ended.cancelled = true;
 				const entryId = mirrorReplyToSession(ctx, why, model, trace.takeTrailingThinking());
 				pi.sendMessage({
 					customType: "note",
@@ -1021,7 +993,6 @@ export function registerClaudeDelegate(
 			} catch (error) {
 				fail(error instanceof Error ? error.message : String(error), mode);
 			} finally {
-				clearTimeout(stuckTimer);
 				channel.close();
 				if (pid !== undefined) {
 					livePids.delete(pid);

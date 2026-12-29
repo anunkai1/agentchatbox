@@ -62,7 +62,6 @@ function deps(snapshot: Allowance[] = OWNER_DAY()): RoutingDeps {
 		local: vi.fn(async () => ({ availability: "unreachable" as const })),
 		records: () => listDelegations(Number.POSITIVE_INFINITY),
 		now: () => NOW,
-		autoGemini: false,
 	};
 }
 
@@ -91,7 +90,7 @@ describe("quota-aware start", () => {
 		expect(out.record).toMatchObject({
 			claude: "sonnet",
 			workerModel: parent,
-			routing: { route: "claude", size: "medium" },
+			routing: { route: "claude" },
 		});
 		expect(out.text).toContain("Claude Code sonnet");
 		expect(out.text).toContain("45% 5h / 68% weekly");
@@ -127,16 +126,12 @@ describe("quota-aware start", () => {
 		const refused = await startRoutedWorker(
 			acb,
 			deps([reading("gemini", 4, 75)]),
-			request({ explicit: { model: gemini }, size: "substantial" }),
+			request({ explicit: { model: gemini } }),
 		);
 		expect(refused.record).toBeUndefined();
 		expect(refused.text).toContain("no other model was substituted");
 		expect(acb.create).not.toHaveBeenCalled();
-		const short = await startRoutedWorker(
-			acb,
-			deps(),
-			request({ explicit: { model: gemini }, size: "short" }),
-		);
+		const short = await startRoutedWorker(acb, deps(), request({ explicit: { model: gemini } }));
 		expect(short.record?.workerModel).toEqual(gemini);
 		expect(short.record?.claude).toBeUndefined();
 		// A named model with no measured allowance goes through exactly as named.
@@ -161,16 +156,16 @@ describe("quota-aware start", () => {
 		expect(named.decision.warnings.join()).toContain("paid credits");
 	});
 
-	it("serialises parallel dispatches, so they cannot oversubscribe one allowance", async () => {
+	it("serialises parallel dispatches, so they cannot exceed the Venice worker limit", async () => {
 		const acb = acbFake();
-		const routing = deps([reading("claude", 40, 68)]);
+		const routing = deps([{ provider: "venice", status: "ok", windows: [], fetchedAt: NOW }]);
 		const outcomes = await Promise.all(
-			["a", "b", "c", "d"].map((title) => startRoutedWorker(acb, routing, request({ title }))),
+			Array.from({ length: 12 }, (_, n) =>
+				startRoutedWorker(acb, routing, request({ title: `t${n}` })),
+			),
 		);
-		// Three medium workers leave 40 - 3 × 12 = 4%, below the five-hour minimum.
-		expect(outcomes.filter((o) => o.record)).toHaveLength(3);
-		expect(acb.create).toHaveBeenCalledTimes(3);
-		expect(outcomes.filter((o) => !o.record)).toHaveLength(1);
+		expect(outcomes.filter((o) => o.record)).toHaveLength(10);
+		expect(acb.create).toHaveBeenCalledTimes(10);
 	});
 
 	it("does not wake or probe Server4 while a subscription route can serve", async () => {
@@ -273,7 +268,7 @@ describe("quota failures", () => {
 			"already a retry",
 		);
 		failed("named", {
-			routing: { route: "venice", size: "medium", reason: "named", pinned: true },
+			routing: { route: "venice", reason: "named", pinned: true },
 		});
 		expect((await retryQuotaFailure(acb, cached, "named", venice)).refusal).toContain(
 			"named model",
