@@ -168,17 +168,13 @@ describe("choosing an execution worker", () => {
 		}
 	});
 
-	it("keeps Venice usable only as the owner's own default, never as an automatic fallback", async () => {
-		const venice = {
-			provider: "venice",
-			status: "ok",
-			windows: [],
-			fetchedAt: NOW - 5,
-		} as Allowance;
-		expect((await chooseRoute(input({ snapshot: [venice] }))).route).toBe("venice");
-		expect((await chooseRoute(input({ snapshot: [venice], defaultRoute: undefined }))).ok).toBe(
-			false,
-		);
+	it("uses Venice automatically when the plans are out of allowance", async () => {
+		const venice = { provider: "venice", status: "ok", windows: [], fetchedAt: NOW } as Allowance;
+		const pick = async (snapshot: Allowance[], defaultRoute?: "venice") =>
+			(await chooseRoute(input({ snapshot, defaultRoute }))).route;
+		expect(await pick([venice, reading("claude", 4, 5)])).toBe("venice");
+		expect(await pick([venice, reading("claude", 45, 68)])).toBe("claude");
+		expect(await pick([venice, reading("claude", 45, 68)], "venice")).toBe("venice");
 	});
 
 	it("allows up to VENICE_MAX_WORKERS concurrent Venice workers and refuses beyond the cap", async () => {

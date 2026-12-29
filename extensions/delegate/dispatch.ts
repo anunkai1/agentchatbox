@@ -132,7 +132,7 @@ function workerFor(
 	if (!explicit && routeOfModel(defaultModel.provider) === route) {
 		return { model: thinking ? { ...defaultModel, thinkingLevel: thinking } : defaultModel };
 	}
-	const chosen = ROUTES[route as keyof typeof ROUTES].model;
+	const chosen = ROUTES[route].model;
 	if (!chosen) throw new Error(`no model is configured for ${route}`);
 	return {
 		model: {

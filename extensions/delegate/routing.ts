@@ -24,7 +24,7 @@ export interface Route {
 	claude?: string;
 }
 
-export const ROUTES: Record<Exclude<RouteId, "venice">, Route> = {
+export const ROUTES: Record<RouteId, Route> = {
 	claude: { id: "claude", label: "Claude Code sonnet (subscription)", claude: "sonnet" },
 	gemini: {
 		id: "gemini",
@@ -40,6 +40,12 @@ export const ROUTES: Record<Exclude<RouteId, "venice">, Route> = {
 		id: "local",
 		label: "Server4 local Qwen",
 		model: { provider: "local", modelId: "qwen4-35b-a3b-ud-q3" },
+	},
+	venice: {
+		id: "venice",
+		label: "Venice (pay-per-use)",
+		// The only Venice model for workers (owner, 20/12/2026).
+		model: { provider: "venice", modelId: "deepseek-v4-1-flash-1214" },
 	},
 };
 
@@ -251,7 +257,7 @@ export async function chooseRoute(input: RouteInput): Promise<Decision> {
 
 	const order: RouteId[] = [];
 	if (input.defaultRoute) order.push(input.defaultRoute);
-	const bySpare = ["claude", "gpt", "gemini"] as const;
+	const bySpare = ["claude", "gpt", "gemini", "venice"] as const;
 	for (const id of bySpare) if (!order.includes(id)) order.push(id);
 	const eligible: Candidate[] = [];
 	for (const id of order) {
@@ -279,7 +285,7 @@ export const ROUTE_NAMES: Record<RouteId, string> = {
 	gemini: ROUTES.gemini.label,
 	gpt: ROUTES.gpt.label,
 	local: ROUTES.local.label,
-	venice: "Venice (pay-per-use)",
+	venice: ROUTES.venice.label,
 };
 
 /** One line per running worker, for the report. */

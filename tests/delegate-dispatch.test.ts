@@ -116,6 +116,21 @@ describe("quota-aware start", () => {
 		expect(out.record?.claude).toBeUndefined();
 	});
 
+	it("starts DeepSeek when Venice is chosen automatically", async () => {
+		const snapshot: Allowance[] = [
+			{ provider: "venice", status: "ok", windows: [], fetchedAt: NOW },
+		];
+		const out = await startRoutedWorker(
+			acbFake(),
+			deps(snapshot),
+			request({ defaultModel: parent }),
+		);
+		expect(out.record?.workerModel).toMatchObject({
+			provider: "venice",
+			modelId: "deepseek-v4-1-flash-1214",
+		});
+	});
+
 	it("honours an explicit model or refuses, and never substitutes", async () => {
 		const acb = acbFake();
 		const gemini: ModelChoice = {
