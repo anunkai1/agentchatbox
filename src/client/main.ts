@@ -1389,7 +1389,7 @@ function onEvent(event: Record<string, unknown>): void {
 				refreshStatus();
 				if (
 					e.statusKey === "local-ai" ||
-					e.statusKey === "local-ai-model" ||
+					e.statusKey.startsWith("local-ai-model:") ||
 					e.statusKey === "local-ai-activity"
 				) {
 					refreshLocalAiDisplay();

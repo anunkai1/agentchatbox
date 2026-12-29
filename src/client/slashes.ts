@@ -38,7 +38,7 @@ import {
 	GLOBAL_PROJECT_ID,
 	hasLocalAiExtension,
 	isActivePiModel,
-	isServer4Qwen,
+	isServer4Model,
 	localAiModelLabel,
 	type ModelOption,
 	refreshCurrentModelLabel,
@@ -750,7 +750,7 @@ function localAiSummary(): string {
 
 export function refreshLocalAiDisplay(): void {
 	for (const node of document.querySelectorAll<HTMLElement>("[data-local-ai-model]")) {
-		node.textContent = localAiModelLabel();
+		node.textContent = localAiModelLabel(node.dataset.localAiModel ?? "");
 	}
 	const summary = document.querySelector("[data-local-ai-summary]");
 	if (summary) summary.textContent = localAiSummary();
@@ -759,7 +759,7 @@ export function refreshLocalAiDisplay(): void {
 export function refreshVisibleLocalAi(): void {
 	if (document.hidden || state.connectionStatus !== "open" || !hasLocalAiExtension()) return;
 	if (
-		(!externalRunner()?.active && isServer4Qwen(state.currentProvider, state.currentModelId)) ||
+		(!externalRunner()?.active && isServer4Model(state.currentProvider)) ||
 		document.querySelector("[data-local-ai-model], [data-local-ai-summary]")
 	) {
 		services.sendSlashCommand?.("/localai report");
@@ -767,9 +767,10 @@ export function refreshVisibleLocalAi(): void {
 }
 
 function modelNameNode(tag: "div" | "span", className: string, model: ModelOption): HTMLElement {
-	const local = hasLocalAiExtension() && isServer4Qwen(model.provider, model.id);
+	const local = hasLocalAiExtension() && isServer4Model(model.provider);
 	const node = el(tag, { class: className });
-	if (local) node.append(el("span", { "data-local-ai-model": "" }, localAiModelLabel()));
+	if (local)
+		node.append(el("span", { "data-local-ai-model": model.id }, localAiModelLabel(model.id)));
 	else node.textContent = model.name ?? model.id;
 	return node;
 }
@@ -2107,7 +2108,7 @@ export function openOverflowMenu(): void {
 			"Server4 GPU",
 			localAiSummary(),
 			closeThen(() => services.sendSlashCommand?.("/localai menu")),
-			"Switch or stop the Qwen build shared across all local chats",
+			"Switch or stop the model shared across all local chats",
 		);
 		row.querySelector(".overflow-value")?.setAttribute("data-local-ai-summary", "");
 		box.append(section("Local AI", row));

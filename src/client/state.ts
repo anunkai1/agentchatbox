@@ -438,19 +438,24 @@ export function hasLocalAiExtension(): boolean {
 	);
 }
 
-export function isServer4Qwen(provider: string | null, id: string | null): boolean {
-	return provider === "local" && id === "qwen4-35b-a3b-ud-q3";
+export function isServer4Model(provider: string | null): boolean {
+	return provider === "local";
 }
 
-export function localAiModelLabel(): string {
-	return state.extensionStatusLabels["local-ai-model"] ?? "Qwen4 35B · Checking…";
+/** The local-AI extension's live label for a model (which one Server4 has loaded), else its name. */
+export function localAiModelLabel(id: string): string {
+	return (
+		state.extensionStatusLabels[`local-ai-model:${id}`] ??
+		state.availableModels.find((m) => m.provider === "local" && m.id === id)?.name ??
+		id
+	);
 }
 
 export function activeChatModelLabel(): string {
 	const runner = externalRunner();
 	if (runner?.activeLabel) return `${runner.runner} · ${runner.activeLabel}`;
-	return hasLocalAiExtension() && isServer4Qwen(state.currentProvider, state.currentModelId)
-		? localAiModelLabel()
+	return hasLocalAiExtension() && isServer4Model(state.currentProvider) && state.currentModelId
+		? localAiModelLabel(state.currentModelId)
 		: state.currentModelLabel;
 }
 

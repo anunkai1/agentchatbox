@@ -38,8 +38,8 @@ export const ROUTES: Record<RouteId, Route> = {
 	},
 	local: {
 		id: "local",
-		label: "Server4 local Qwen",
-		model: { provider: "local", modelId: "qwen4-35b-a3b-ud-q3" },
+		label: "Server4 local Muse Glimmer",
+		model: { provider: "local", modelId: "muse-glimmer-1.5-30b" },
 	},
 	venice: {
 		id: "venice",
@@ -79,8 +79,8 @@ export function routeOfRecord(
 }
 
 export interface LocalState {
-	/** ready = the model is already serving and nothing else holds the GPU. */
-	availability: "ready" | "stopped" | "unavailable" | "unreachable" | "unknown";
+	/** ready = the model is already serving; other = Server4 is serving a different local model. */
+	availability: "ready" | "other" | "stopped" | "unavailable" | "unreachable" | "unknown";
 }
 
 export interface RouteInput {
@@ -211,7 +211,9 @@ async function evaluateLocal(
 	const why =
 		state.availability === "unreachable"
 			? "Server4 is off (routing never wakes it)"
-			: `Server4 model is ${state.availability}; routing will not start it or change modes`;
+			: state.availability === "other"
+				? "Server4 has a different local model loaded; routing will not change it"
+				: `Server4 model is ${state.availability}; routing will not start it or change modes`;
 	return { route: "local", eligible: false, reason: why };
 }
 

@@ -3687,7 +3687,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 		}
 	});
 
-	it("shows one live Server4 Qwen entry and keeps build switching in Settings", async () => {
+	it("shows which Server4 model is loaded and keeps switching in Settings", async () => {
 		const { page } = await openPage("/");
 		try {
 			const qwen = {
@@ -3696,8 +3696,9 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 				name: "Qwen4",
 				reasoning: false,
 			};
+			const muse = { ...qwen, id: "muse-glimmer-1.5-30b", name: "Muse Glimmer" };
 			await page.route("**/api/models", (route) =>
-				route.fulfill({ json: { models: [MODELS[0], qwen] } }),
+				route.fulfill({ json: { models: [MODELS[0], muse, qwen] } }),
 			);
 			let chip = "Qwen4 35B · Poker";
 			let summary = "Poker selected · Ready";
@@ -3729,7 +3730,8 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 						if (message.text === "/localai report") {
 							for (const [statusKey, statusText] of [
 								["local-ai", summary],
-								["local-ai-model", chip],
+								[`local-ai-model:${qwen.id}`, chip],
+								[`local-ai-model:${muse.id}`, "Muse Glimmer 1.5 (not loaded)"],
 							]) {
 								send({
 									type: "event",
@@ -3749,7 +3751,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 									id: "gpu-menu",
 									method: "select",
 									title: `Server4 GPU (shared) — ${summary}`,
-									options: ["Switch to Stock", "Switch to Poker", "Stop local AI"],
+									options: ["Switch to Muse Glimmer", "Switch to Qwen", "Switch to Poker", "Stop local AI"],
 								},
 							});
 						}
@@ -3764,8 +3766,10 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await header.click();
 			const picker = page.getByRole("dialog", { name: "Choose model" });
 			await picker.getByRole("button", { name: "local models", exact: true }).click();
-			const row = picker.locator('.model-row[data-model-provider="local"]');
-			expect(await row.count()).toBe(1);
+			const rows = picker.locator('.model-row[data-model-provider="local"]');
+			expect(await rows.count()).toBe(2);
+			await rows.filter({ hasText: "Muse Glimmer 1.5 (not loaded)" }).waitFor();
+			const row = rows.filter({ hasText: "Qwen4" });
 			await expect.poll(() => row.innerText()).toContain(chip);
 			await row.locator(".model-row-info").click();
 			await expect.poll(() => selections).toEqual([{ modelId: qwen.id, provider: qwen.provider }]);
@@ -3773,8 +3777,8 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			expect(prompts.every((command) => command === "/localai report")).toBe(true);
 
 			await header.click();
-			chip = "Qwen4 35B · Stock (stopped)";
-			summary = "Stock selected · GPU stopped";
+			chip = "Qwen4 35B (stopped)";
+			summary = "Qwen selected · GPU stopped";
 			// Simulate coming back after a CLI switch, without re-opening the picker.
 			await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
 			await expect.poll(() => row.innerText()).toContain(chip);

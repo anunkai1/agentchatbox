@@ -42,7 +42,8 @@ const exec = promisify(execFile);
 
 export interface RoutingDeps {
 	snapshot(): Promise<Allowance[]>;
-	local(): Promise<LocalState>;
+	/** Whether Server4 is already serving this model. */
+	local(modelId: string): Promise<LocalState>;
 	records(): Delegation[];
 	now(): number;
 }
@@ -51,7 +52,7 @@ export interface RoutingDeps {
  * Server4's own read-only `local-ai status`. If the host is off the SSH attempt
  * just fails: nothing is woken, started or switched.
  */
-export async function probeLocalAi(): Promise<LocalState> {
+export async function probeLocalAi(modelId: string): Promise<LocalState> {
 	if (OFFLINE()) return { availability: "unknown" };
 	try {
 		const { stdout } = await exec(
@@ -59,8 +60,11 @@ export async function probeLocalAi(): Promise<LocalState> {
 			["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "server4", "local-ai", "status"],
 			{ timeout: 12_000, maxBuffer: 64 * 1024 },
 		);
-		const api = stdout.match(/^Qwen API[ \t]*:[ \t]*(ready|unavailable)[ \t]*\r?$/m)?.[1];
-		if (api === "ready") return { availability: "ready" };
+		const api = stdout.match(/^Text API[ \t]*:[ \t]*(ready|unavailable)[ \t]*\r?$/m)?.[1];
+		if (api === "ready") {
+			const muse = /^Selected[ \t]*:[ \t]*muse[ \t]*\r?$/m.test(stdout);
+			return { availability: modelId.startsWith("muse-") === muse ? "ready" : "other" };
+		}
 		if (api !== "unavailable") return { availability: "unknown" };
 		return {
 			availability: /^llama-server\.service[ \t]+inactive\b/m.test(stdout)
@@ -186,12 +190,15 @@ export async function startRoutedWorker(
 		const label = request.explicit?.claude
 			? `Claude Code ${request.explicit.claude}`
 			: `${request.explicit?.model?.provider}/${request.explicit?.model?.modelId}`;
+		const localModel =
+			[request.explicit?.model, request.defaultModel].find((m) => m?.provider === "local")
+				?.modelId ?? (ROUTES.local.model?.modelId as string);
 		const workers = deps.records();
 		const decision = await chooseRoute({
 			snapshot,
 			records: workers,
 			now: deps.now(),
-			local: deps.local,
+			local: () => deps.local(localModel),
 			exclude: request.exclude,
 			...(request.explicit ? { explicit: { route: explicitRoute, label } } : { defaultRoute }),
 		});

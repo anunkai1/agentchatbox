@@ -56,7 +56,7 @@ function worker(
 		route === "gemini"
 			? { provider: "antigravity-acp", modelId: "gemini-4-hydrogen", thinkingLevel: "high" }
 			: route === "local"
-				? { provider: "local", modelId: "qwen4", thinkingLevel: "high" }
+				? { provider: "local", modelId: "muse-glimmer-1.5-30b", thinkingLevel: "high" }
 				: route === "venice"
 					? { provider: "venice", modelId: "deepseek-v4-1-flash-1214", thinkingLevel: "high" }
 					: { provider: "openai", modelId: "gpt-6.3-astra", thinkingLevel: "high" };
@@ -262,7 +262,7 @@ describe("local AI (Server4)", () => {
 
 	const named = (state: LocalState["availability"], records: Delegation[] = []) =>
 		chooseRoute(
-			input({ explicit: { route: "local", label: "local/qwen" }, local: none(state), records }),
+			input({ explicit: { route: "local", label: "local/muse" }, local: none(state), records }),
 		);
 
 	it("is never picked automatically, even when nothing else has allowance", async () => {
@@ -276,7 +276,7 @@ describe("local AI (Server4)", () => {
 
 	it("runs when named, only if already serving, one worker at a time", async () => {
 		expect((await named("ready")).route).toBe("local");
-		for (const state of ["unreachable", "stopped", "unavailable", "unknown"] as const) {
+		for (const state of ["unreachable", "stopped", "unavailable", "unknown", "other"] as const) {
 			expect((await named(state)).ok).toBe(false);
 		}
 		expect((await named("unreachable")).reason).toContain("never wakes it");
