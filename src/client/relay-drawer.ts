@@ -2,7 +2,7 @@ import { el, type MountedModal } from "./dom.js";
 
 export interface RelayDrawer extends MountedModal {
 	reveal(): void;
-	setStatus(status: string, microphone: string): void;
+	setStatus(status: string, microphone: string, listening?: boolean): void;
 	setPause(paused: boolean, disabled: boolean): void;
 }
 
@@ -107,7 +107,7 @@ export function mountRelayDrawer(
 		observer.disconnect();
 		window.removeEventListener("resize", scheduleMeasure);
 		window.visualViewport?.removeEventListener("resize", scheduleMeasure);
-		document.body.classList.remove("relay-voice-expanded");
+		document.body.classList.remove("relay-voice-expanded", "relay-voice-listening");
 		document.documentElement.style.removeProperty("--relay-drawer-height");
 		document.getElementById("header-relay")?.setAttribute("aria-expanded", "false");
 		const focusWasInside = root.contains(document.activeElement);
@@ -145,14 +145,16 @@ export function mountRelayDrawer(
 	observer.observe(document.body, { childList: true });
 	window.addEventListener("resize", scheduleMeasure);
 	window.visualViewport?.addEventListener("resize", scheduleMeasure);
+	document.body.classList.remove("relay-voice-listening");
 	setExpanded(true);
 	return {
 		close,
 		dismiss,
 		reveal,
-		setStatus(status, microphone) {
+		setStatus(status, microphone, listening = false) {
 			toggle.textContent = `${microphone} · ${status}`;
 			toggle.setAttribute("aria-label", `Show voice controls. ${microphone}. ${status}`);
+			document.body.classList.toggle("relay-voice-listening", !ended && listening);
 		},
 		setPause(paused, disabled) {
 			pause.disabled = disabled;

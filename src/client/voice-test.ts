@@ -321,8 +321,20 @@ function openVoice(
 		socket.send(JSON.stringify(message));
 		return true;
 	};
+	const isListening = () =>
+		Boolean(stopCapture) &&
+		!voicePaused &&
+		!pausePending &&
+		!foregroundPending &&
+		!ending &&
+		ready &&
+		document.visibilityState === "visible";
 	const syncDrawer = () =>
-		drawer?.setStatus(status.textContent ?? "", micState.textContent ?? "Microphone off");
+		drawer?.setStatus(
+			status.textContent ?? "",
+			micState.textContent ?? "Microphone off",
+			isListening(),
+		);
 	const renderMic = () => {
 		start.disabled =
 			!ready ||

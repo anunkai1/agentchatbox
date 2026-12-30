@@ -975,6 +975,7 @@ body.sidebar-resizing iframe {
 	transition:
 		background 0.12s,
 		border-color 0.12s,
+		box-shadow 0.12s,
 		color 0.12s;
 }
 .header-voice:hover {
@@ -994,7 +995,7 @@ body.sidebar-resizing iframe {
 	box-shadow: none;
 }
 .header-voice.on,
-#header-relay[aria-expanded="true"] {
+body.relay-voice-listening #header-relay {
 	background: var(--brand-gradient);
 	border-color: transparent;
 	color: #fff;
