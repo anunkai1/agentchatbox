@@ -5,6 +5,8 @@ const drawerState = {
 	lastStatus: "",
 	statuses: [] as string[],
 	onDismiss: null as (() => void) | null,
+	mounts: 0,
+	reveals: 0,
 };
 
 function makeEl(tag: string) {
@@ -50,6 +52,7 @@ vi.mock("../src/client/linkify.js", () => ({
 }));
 vi.mock("../src/client/relay-drawer.js", () => ({
 	mountRelayDrawer: (_box: unknown, onDismiss: () => void) => {
+		drawerState.mounts++;
 		drawerState.onDismiss = onDismiss;
 		return {
 			setStatus: (text: string) => {
@@ -57,7 +60,9 @@ vi.mock("../src/client/relay-drawer.js", () => ({
 				drawerState.statuses.push(text);
 			},
 			setPause: vi.fn(),
-			reveal: vi.fn(),
+			reveal: () => {
+				drawerState.reveals++;
+			},
 			dismiss: () => onDismiss(),
 		};
 	},
@@ -90,12 +95,17 @@ import { services } from "../src/client/services.js";
 import { state } from "../src/client/state.js";
 import { endRelayVoice, openRelay } from "../src/client/voice-test.js";
 
-describe("Relay startup error handling", () => {
+describe("Relay startup and open behaviour", () => {
+	let storage: Map<string, string>;
+
 	beforeEach(() => {
 		vi.useFakeTimers();
+		storage = new Map();
 		drawerState.lastStatus = "";
 		drawerState.statuses = [];
 		drawerState.onDismiss = null;
+		drawerState.mounts = 0;
+		drawerState.reveals = 0;
 		state.currentProvider = "openai";
 		state.currentModelId = "work-model";
 		state.currentThinking = "high";
@@ -111,9 +121,13 @@ describe("Relay startup error handling", () => {
 			removeEventListener: vi.fn(),
 		});
 		vi.stubGlobal("localStorage", {
-			getItem: vi.fn(() => null),
-			setItem: vi.fn(),
-			removeItem: vi.fn(),
+			getItem: vi.fn((key: string) => storage.get(key) ?? null),
+			setItem: vi.fn((key: string, val: string) => {
+				storage.set(key, val);
+			}),
+			removeItem: vi.fn((key: string) => {
+				storage.delete(key);
+			}),
 		});
 	});
 
@@ -181,5 +195,115 @@ describe("Relay startup error handling", () => {
 		// startSent was reset to false, so a subsequent capabilities round-trip can retry /relay start.
 		onMessage({ type: "capabilities", commands: [{ name: "relay" }] });
 		expect(startPrompts()).toHaveLength(2);
+	});
+
+	it("forceNew clears remembered relay session and ignores the active chat even with messages", () => {
+		storage.set("acb-relay-session", "old-relay-session");
+		state.sessionId = "existing-chat";
+		state.messages = [{ role: "user", text: "Existing message" } as never];
+
+		const requested: Array<string | null> = [];
+		services.openRelayChat = (opts) => {
+			requested.push(opts.sessionId);
+			return {
+				send: () => true,
+				close: vi.fn(),
+				isOpen: () => true,
+			};
+		};
+
+		openRelay(true);
+
+		expect(requested).toEqual([null]);
+		expect(storage.has("acb-relay-session")).toBe(false);
+	});
+
+	it("forceNew replaces already-open Relay controls instead of revealing them, while openRelay(false) reveals or resumes", () => {
+		const calls: Array<{
+			sessionId: string | null;
+			onMessage: (wire: Record<string, unknown>) => void;
+			sent: unknown[];
+			close: ReturnType<typeof vi.fn>;
+		}> = [];
+		services.openRelayChat = (opts) => {
+			const entry = {
+				sessionId: opts.sessionId,
+				onMessage: opts.onMessage,
+				sent: [] as unknown[],
+				close: vi.fn(),
+			};
+			calls.push(entry);
+			return {
+				send: (msg) => {
+					entry.sent.push(msg);
+					return true;
+				},
+				close: entry.close,
+				isOpen: () => true,
+			};
+		};
+
+		// First open (forceNew) becomes ready with a captured worker model.
+		openRelay(true);
+		expect(drawerState.mounts).toBe(1);
+		expect(calls).toHaveLength(1);
+		expect(calls[0].sessionId).toBeNull();
+		calls[0].onMessage({ type: "ready", sessionId: "relay-s1" });
+		calls[0].onMessage({ type: "capabilities", commands: [{ name: "relay" }] });
+		calls[0].onMessage({
+			type: "event",
+			event: {
+				type: "message_end",
+				message: {
+					role: "custom",
+					customType: RELAY_MESSAGE,
+					details: {
+						kind: "ready",
+						model: "venice/deepseek-v4-1-flash-1214",
+						thinkingLevel: "off",
+						workerModel: { provider: "openai", modelId: "work-model", thinkingLevel: "high" },
+					},
+				},
+			},
+		});
+
+		// Simulate Relay having switched the chat's active model and remembered the session.
+		storage.set("acb-relay-session", "relay-s1");
+		state.currentProvider = "venice";
+		state.currentModelId = "deepseek-v4-1-flash-1214";
+		state.currentThinking = "off";
+
+		// Typed /relay while open reveals the existing controls without replacing them.
+		openRelay(false);
+		expect(drawerState.reveals).toBe(1);
+		expect(drawerState.mounts).toBe(1);
+		expect(calls).toHaveLength(1);
+		expect(calls[0].close).not.toHaveBeenCalled();
+
+		// Force-new (header Relay button / /relay new) closes the open controls and starts fresh.
+		openRelay(true);
+		expect(calls[0].close).toHaveBeenCalledTimes(1);
+		expect(drawerState.reveals).toBe(1);
+		expect(drawerState.mounts).toBe(2);
+		expect(calls).toHaveLength(2);
+		expect(calls[1].sessionId).toBeNull();
+		expect(storage.has("acb-relay-session")).toBe(false);
+
+		// Preserves the captured worker model instead of capturing DeepSeek Flash.
+		calls[1].onMessage({ type: "ready", sessionId: "relay-s2" });
+		calls[1].onMessage({ type: "capabilities", commands: [{ name: "relay" }] });
+		expect(calls[1].sent).toContainEqual({
+			type: "prompt",
+			text: "/relay start openai/work-model high",
+		});
+
+		// Closing voice and running typed /relay in an empty chat resumes the saved session.
+		endRelayVoice();
+		storage.set("acb-relay-session", "relay-s2");
+		state.sessionId = "empty-chat";
+		state.messages = [];
+		openRelay(false);
+		expect(calls).toHaveLength(3);
+		expect(calls[2].sessionId).toBe("relay-s2");
 	});
 });

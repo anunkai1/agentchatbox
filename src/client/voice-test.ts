@@ -30,7 +30,12 @@ let voiceActive = false;
 export function isVoiceTestActive(): boolean {
 	return voiceActive;
 }
-let relayUi: { reveal(): void; end(): void; prepareTyped(): boolean } | null = null;
+let relayUi: {
+	reveal(): void;
+	end(): void;
+	prepareTyped(): boolean;
+	workerStart(): string | undefined;
+} | null = null;
 
 export function endRelayVoice(): void {
 	relayUi?.end();
@@ -74,6 +79,8 @@ function openVoice(
 	const attached = mode === "relay";
 	const streamTrial = mode === "trial";
 	const relay = mode !== "test";
+	const inheritedWorker =
+		workerStart ?? (attached && forceNew ? relayUi?.workerStart() : undefined);
 	// An explicit test/trial or new thread replaces attached controls, not Pi work.
 	if (!attached || forceNew) relayUi?.end();
 	if (opened) {
@@ -85,8 +92,8 @@ function openVoice(
 	const setWakeLock = foregroundRelay ? createRelayWakeLock() : undefined;
 	const sessionKey = streamTrial ? TRIAL_SESSION_KEY : RELAY_SESSION_KEY;
 	const control = relay ? "/relay" : "/voicetest";
-	const startCommand = workerStart
-		? `/relay start ${workerStart}`
+	const startCommand = inheritedWorker
+		? `/relay start ${inheritedWorker}`
 		: relay && state.currentProvider && state.currentModelId
 			? `/relay start ${state.currentProvider}/${state.currentModelId} ${state.currentThinking}`
 			: `${control} start`;
@@ -99,8 +106,8 @@ function openVoice(
 	} catch {
 		/* private mode */
 	}
-	// If the user is in an existing chat with messages (or already viewing a Relay chat),
-	// pressing R attaches Relay directly to this session from this point onwards.
+	// If the user runs /relay in an existing chat with messages (or already viewing a Relay chat),
+	// attach Relay directly to this session from this point onwards.
 	if (
 		attached &&
 		!forceNew &&
@@ -570,6 +577,7 @@ function openVoice(
 		relayUi = {
 			reveal: () => drawer?.reveal(),
 			end: () => modal.dismiss(),
+			workerStart: () => capturedWorker,
 			prepareTyped: () => {
 				if (!ready || ending || foregroundPending || !connected()) return false;
 				discardInput();

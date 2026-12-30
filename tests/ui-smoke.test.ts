@@ -3010,6 +3010,64 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 		}
 	});
 
+	it("starts a fresh Relay session on plain click of #header-relay even with a saved session or open drawer", async () => {
+		const { page } = await openPage("/");
+		const inits: Array<Record<string, unknown>> = [];
+		const startPrompts: string[] = [];
+		await relayChatFixture(page, (ws) => {
+			const custom = (details: Record<string, unknown>) =>
+				ws.send(
+					JSON.stringify({
+						type: "event",
+						event: {
+							type: "message_end",
+							message: { role: "custom", customType: "acb-relay", details },
+						},
+					}),
+				);
+			ws.onMessage((raw) => {
+				const message = JSON.parse(String(raw));
+				if (message.type === "init") {
+					inits.push(message);
+					ws.send(JSON.stringify({ type: "ready", sessionId: "relay-fresh" }));
+				} else if (message.type === "getCapabilities") {
+					ws.send(JSON.stringify({ type: "capabilities", commands: [{ name: "relay" }] }));
+				} else if (message.type === "prompt" && message.text.startsWith("/relay start")) {
+					startPrompts.push(message.text);
+					custom({
+						kind: "ready",
+						model: "venice/deepseek-v4-1-flash-1214",
+						workerModel: { provider: "zai", modelId: "glm-5.2", thinkingLevel: "off" },
+					});
+				}
+			});
+		});
+		try {
+			await page.evaluate(() => localStorage.setItem("acb-relay-session", "remembered-relay"));
+			const relayButton = page.locator("#header-relay");
+			expect(await relayButton.getAttribute("title")).toBe("New Relay chat (/relay new)");
+			await relayButton.click();
+			const dialog = page.getByRole("dialog", { name: "Relay", exact: true });
+			await expect.poll(() => dialog.innerText()).toContain("Ready —");
+			expect(inits).toHaveLength(1);
+			expect(inits[0].sessionId).toBeUndefined();
+			expect(new URL(page.url()).pathname).toBe("/s/relay-fresh");
+			expect(await page.evaluate(() => localStorage.getItem("acb-relay-session"))).toBeNull();
+
+			// Plain click while Relay is already open starts another brand-new session rather than revealing.
+			await page.evaluate(() => localStorage.setItem("acb-relay-session", "relay-fresh"));
+			await relayButton.click();
+			await expect.poll(() => inits.length).toBe(2);
+			expect(inits[1].sessionId).toBeUndefined();
+			await expect.poll(() => new URL(page.url()).pathname).toBe("/s/relay-fresh-fresh-2");
+			expect(await page.evaluate(() => localStorage.getItem("acb-relay-session"))).toBeNull();
+			await expect.poll(() => startPrompts.length).toBe(2);
+			expect(startPrompts[1]).toBe("/relay start zai/glm-5.2 off");
+		} finally {
+			await page.close();
+		}
+	});
+
 	it("cleans streamed Markdown before splitting speech, including split formatting and list markers", async () => {
 		const { page } = await openPage("/");
 		try {
@@ -3392,7 +3450,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 		});
 		try {
 			await page.setViewportSize({ width: 390, height: 844 });
-			await page.getByRole("button", { name: "Open Relay", exact: true }).click();
+			await send(page, "/relay");
 			const dialog = page.getByRole("dialog", { name: "Relay", exact: true });
 			await expect.poll(() => inits.length).toBe(1);
 			expect(inits[0].sessionId).toBe("saved-relay-session");
@@ -4285,7 +4343,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			).toBe("true");
 			await onset();
 			await page.clock.fastForward(31_000);
-			await page.getByRole("button", { name: "Open Relay", exact: true }).click();
+			await page.locator(".relay-voice-toggle").click();
 			expect(await dialog.locator(".voice-test-mic-state").innerText()).toBe("Microphone on");
 			expect(
 				await dialog.getByRole("button", { name: "Stop microphone", exact: true }).isVisible(),
@@ -4481,7 +4539,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 		try {
 			await page.reload();
 			await expect.poll(() => new URL(page.url()).pathname).toBe(`/s/${session}`);
-			await page.getByRole("button", { name: "Open Relay", exact: true }).click();
+			await send(page, "/relay");
 			await button("Start microphone").click();
 			await expect
 				.poll(() => run("counters"))
