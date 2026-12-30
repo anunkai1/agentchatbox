@@ -4,7 +4,7 @@ Relay adds voice to a resumable Pi chat. It can act directly with **normal owner
 
 ## Use
 
-1. Choose the model and thinking level for delegated work in ACB. Press the header **Relay** button or enter `/relay new` to start a fresh Relay chat. Enter `/relay` to convert an existing chat with messages (keeping its history and title), or from an empty chat to open the saved Relay thread on this device.
+1. Choose the model and thinking level for delegated work in ACB. Press the header **Relay** button or enter `/relay` to continue Relay in the currently open chat (whether empty or already carrying messages, keeping its history and title). Use `/relay new` or Shift+click the header **Relay** button to start a fresh Relay chat.
 2. Check both models before speaking. **Answers & tools** defaults to Venice `deepseek-v4-1-flash-1214`, thinking off. Changing the conversation model or thinking level persists for this Relay session across reopens and restarts. **Delegated work** uses the selection captured from the originating chat for the tracked worker, using native Pi rather than `/cc` mode. Other workers follow [normal delegation rules](../delegate/README.md).
 3. Start the microphone or type in the normal composer. Speech, typed instructions, answers and tools share the chat. Open **Voice settings & details** for privacy information and timings. A clear work request can authorise dispatch; discussion is not approval.
 4. Keep talking while work runs. Worker reports wake Relay and bring questions back here. **New Relay conversation** starts a fresh coordinator with the captured work selection, without cancelling the previous worker.
@@ -15,7 +15,7 @@ The browser remembers the session ID locally. On another device, use the chat li
 
 | Action | Effect |
 |---|---|
-| Minimise or press Escape in the drawer | Voice stays active. The status strip or `/relay` reopens controls. |
+| Minimise or press Escape in the drawer | Voice stays active. The status strip, header **Relay** button, or `/relay` reopens controls. |
 | Pause voice | Mutes the microphone and suspends playback. Keeps unsent speech and leaves work running. |
 | Speak over a reply or **Stop speaking** | Stops speech only. Pi, tools and workers continue. |
 | Stop microphone, hide the tab or close voice | Releases capture and clears unsent audio. Doesn't abort Pi or cancel workers. |

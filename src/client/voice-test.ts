@@ -106,14 +106,8 @@ function openVoice(
 	} catch {
 		/* private mode */
 	}
-	// If the user runs /relay in an existing chat with messages (or already viewing a Relay chat),
-	// attach Relay directly to this session from this point onwards.
-	if (
-		attached &&
-		!forceNew &&
-		state.sessionId &&
-		(state.messages.length > 0 || savedSession === state.sessionId)
-	) {
+	// Attach Relay directly to the currently open chat (whether empty or with history).
+	if (attached && !forceNew && state.sessionId) {
 		savedSession = state.sessionId;
 		try {
 			localStorage.setItem(sessionKey, state.sessionId);

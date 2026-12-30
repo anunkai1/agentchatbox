@@ -162,13 +162,15 @@ async function relayChatFixture(
 	page: Page,
 	configure: (ws: Pick<WebSocketRoute, "send" | "onMessage">) => void,
 	allowReconnect = false,
+	initial?: { sessionId?: string; messages?: Array<{ role: string; content: string | unknown[] }> },
 ): Promise<void> {
 	let connections = 0;
+	const initialSessionId = initial?.sessionId ?? "relay-source-chat";
 	await page.routeWebSocket(/\/api\/chat$/, (socket) => {
 		connections++;
 		if (!allowReconnect) expect(connections).toBe(1); // Reopening the drawer reuses one socket.
 		let userStarted = false;
-		let sessionId = "relay-source-chat";
+		let sessionId = initialSessionId;
 		let freshViews = 0;
 		let freshView = false;
 		configure({
@@ -217,12 +219,25 @@ async function relayChatFixture(
 						socket.send(
 							JSON.stringify({
 								type: "ready",
-								sessionId: "relay-source-chat",
+								sessionId: initialSessionId,
 								provider: "zai",
 								modelId: "glm-5.2",
 								thinkingLevel: "off",
 							}),
 						);
+						if (initial?.messages) {
+							socket.send(
+								JSON.stringify({
+									type: "transcript",
+									sessionId: initialSessionId,
+									messages: initial.messages.map((saved) =>
+										typeof saved.content === "string" && ["user", "assistant"].includes(saved.role)
+											? { ...saved, content: [{ type: "text", text: saved.content }] }
+											: saved,
+									),
+								}),
+							);
+						}
 					} else if (message.type === "newSession" || message.type === "resumeSession") {
 						expect(message.preservePrevious).toBe(true);
 						freshView = message.type === "newSession";
@@ -239,7 +254,7 @@ async function relayChatFixture(
 		});
 	});
 	await page.reload();
-	await expect.poll(() => new URL(page.url()).pathname).toBe("/s/relay-source-chat");
+	await expect.poll(() => new URL(page.url()).pathname).toBe(`/s/${initialSessionId}`);
 }
 
 async function freePort(): Promise<number> {
@@ -2948,7 +2963,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			const voiceBounds = await page.locator("#header-voice").boundingBox();
 			expect(relayBounds!.x + relayBounds!.width).toBeLessThanOrEqual(voiceBounds!.x);
 			await page.locator("#input").fill("Keep my source draft");
-			await relayButton.click();
+			await relayButton.click({ modifiers: ["Shift"] });
 			let dialog = page.getByRole("dialog", { name: "Relay", exact: true });
 			await expect
 				.poll(() => dialog.innerText())
@@ -3010,21 +3025,18 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 		}
 	});
 
-	it("starts a fresh Relay session on plain click of #header-relay even with a saved session or open drawer", async () => {
+	it("attaches Relay to the currently open chat on #header-relay click (empty or with messages) and starts fresh on Shift+click", async () => {
 		const { page } = await openPage("/");
 		const inits: Array<Record<string, unknown>> = [];
 		const startPrompts: string[] = [];
 		await relayChatFixture(page, (ws) => {
+			const native = (event: Record<string, unknown>) =>
+				ws.send(JSON.stringify({ type: "event", event }));
 			const custom = (details: Record<string, unknown>) =>
-				ws.send(
-					JSON.stringify({
-						type: "event",
-						event: {
-							type: "message_end",
-							message: { role: "custom", customType: "acb-relay", details },
-						},
-					}),
-				);
+				native({
+					type: "message_end",
+					message: { role: "custom", customType: "acb-relay", details },
+				});
 			ws.onMessage((raw) => {
 				const message = JSON.parse(String(raw));
 				if (message.type === "init") {
@@ -3032,37 +3044,70 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 					ws.send(JSON.stringify({ type: "ready", sessionId: "relay-fresh" }));
 				} else if (message.type === "getCapabilities") {
 					ws.send(JSON.stringify({ type: "capabilities", commands: [{ name: "relay" }] }));
-				} else if (message.type === "prompt" && message.text.startsWith("/relay start")) {
-					startPrompts.push(message.text);
-					custom({
-						kind: "ready",
-						model: "venice/deepseek-v4-1-flash-1214",
-						workerModel: { provider: "zai", modelId: "glm-5.2", thinkingLevel: "off" },
-					});
+				} else if (message.type === "prompt") {
+					if (message.text.startsWith("/relay start")) {
+						startPrompts.push(message.text);
+						custom({
+							kind: "ready",
+							model: "venice/deepseek-v4-1-flash-1214",
+							workerModel: { provider: "zai", modelId: "glm-5.2", thinkingLevel: "off" },
+						});
+					} else {
+						native({ type: "message_end", message: { role: "user", content: message.text } });
+						native({ type: "message_start", message: { role: "assistant" } });
+						native({
+							type: "message_end",
+							message: { role: "assistant", content: "Continuing in this chat." },
+						});
+					}
 				}
 			});
 		});
 		try {
+			// Empty open chat with an older remembered Relay session: plain click continues in this empty chat.
 			await page.evaluate(() => localStorage.setItem("acb-relay-session", "remembered-relay"));
 			const relayButton = page.locator("#header-relay");
-			expect(await relayButton.getAttribute("title")).toBe("New Relay chat (/relay new)");
+			expect(await relayButton.getAttribute("title")).toBe(
+				"Relay (/relay · Shift-click for new Relay chat)",
+			);
 			await relayButton.click();
 			const dialog = page.getByRole("dialog", { name: "Relay", exact: true });
 			await expect.poll(() => dialog.innerText()).toContain("Ready —");
-			expect(inits).toHaveLength(1);
-			expect(inits[0].sessionId).toBeUndefined();
-			expect(new URL(page.url()).pathname).toBe("/s/relay-fresh");
-			expect(await page.evaluate(() => localStorage.getItem("acb-relay-session"))).toBeNull();
+			expect(inits).toHaveLength(0);
+			expect(new URL(page.url()).pathname).toBe("/s/relay-source-chat");
+			expect(await page.evaluate(() => localStorage.getItem("acb-relay-session"))).toBe(
+				"relay-source-chat",
+			);
 
-			// Plain click while Relay is already open starts another brand-new session rather than revealing.
-			await page.evaluate(() => localStorage.setItem("acb-relay-session", "relay-fresh"));
+			// Minimise and plain-click #header-relay: reveals controls without starting a new session.
+			await dialog.getByRole("button", { name: "Minimise voice controls", exact: true }).click();
+			expect(await dialog.isVisible()).toBe(false);
 			await relayButton.click();
-			await expect.poll(() => inits.length).toBe(2);
-			expect(inits[1].sessionId).toBeUndefined();
-			await expect.poll(() => new URL(page.url()).pathname).toBe("/s/relay-fresh-fresh-2");
+			expect(await dialog.isVisible()).toBe(true);
+			expect(inits).toHaveLength(0);
+
+			// Send a message, end voice, set a different saved Relay session, and plain-click #header-relay:
+			// still continues in this exact open chat.
+			await dialog.getByRole("button", { name: "End voice", exact: true }).click();
+			await send(page, "Stay in this chat");
+			await expect.poll(() => messages(page).innerText()).toContain("Continuing in this chat.");
+			await page.evaluate(() => localStorage.setItem("acb-relay-session", "other-relay"));
+			await relayButton.click();
+			await expect.poll(() => dialog.innerText()).toContain("Ready —");
+			expect(inits).toHaveLength(0);
+			expect(new URL(page.url()).pathname).toBe("/s/relay-source-chat");
+			expect(await page.evaluate(() => localStorage.getItem("acb-relay-session"))).toBe(
+				"relay-source-chat",
+			);
+
+			// Shift+click #header-relay starts a fresh Relay session and preserves the captured worker model.
+			await relayButton.click({ modifiers: ["Shift"] });
+			await expect.poll(() => inits.length).toBe(1);
+			expect(inits[0].sessionId).toBeUndefined();
+			await expect.poll(() => new URL(page.url()).pathname).toBe("/s/relay-fresh");
 			expect(await page.evaluate(() => localStorage.getItem("acb-relay-session"))).toBeNull();
-			await expect.poll(() => startPrompts.length).toBe(2);
-			expect(startPrompts[1]).toBe("/relay start zai/glm-5.2 off");
+			await expect.poll(() => startPrompts.length).toBe(3);
+			expect(startPrompts[2]).toBe("/relay start zai/glm-5.2 off");
 		} finally {
 			await page.close();
 		}
@@ -3395,65 +3440,64 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			ttsRequests.push(request);
 			return route.fulfill(zonosSpeechFixture(request.text));
 		});
-		await relayChatFixture(page, (ws) => {
-			const native = (event: object) => ws.send(JSON.stringify({ type: "event", event }));
-			const custom = (details: object) =>
-				native({
-					type: "message_end",
-					message: { role: "custom", customType: "acb-relay", details },
-				});
-			ws.onMessage((raw) => {
-				const m = JSON.parse(String(raw));
-				if (m.type === "init") {
-					inits.push(m);
-					ws.send(JSON.stringify({ type: "ready", sessionId: m.sessionId ?? "fresh" }));
-					if (m.sessionId) {
-						ws.send(
-							JSON.stringify({
-								type: "transcript",
-								messages: [
-									{
-										role: "assistant",
-										content:
-											"**Saved history** stays silent.\n\n" +
-											Array.from({ length: 40 }, (_, i) => `Saved line ${i}`).join("\n\n"),
-									},
-								],
-							}),
-						);
-					}
-				} else if (m.type === "getCapabilities") {
-					ws.send(JSON.stringify({ type: "capabilities", commands: [{ name: "relay" }] }));
-				} else if (m.type === "prompt") {
-					prompts.push(m.text);
-					if (m.text.startsWith("/relay start")) {
-						custom({
-							kind: "ready",
-							model: "venice/deepseek-v4-1-flash-1017",
-							workerModel: { provider: "venice", modelId: "fixture", thinkingLevel: "off" },
-						});
-					} else if (m.text === "Ping" || m.text.startsWith("/relay voice-request ")) {
-						native({ type: "message_end", message: { role: "user", content: "Ping" } });
-						native({ type: "message_start", message: { role: "assistant" } });
-						native({
-							type: "message_update",
-							assistantMessageEvent: { type: "text_delta", delta: "**Ready on mobile.** " },
-						});
-						finishReply = () =>
-							native({
-								type: "message_end",
-								message: { role: "assistant", content: "**Ready on mobile.**" },
+		await relayChatFixture(
+			page,
+			(ws) => {
+				const native = (event: object) => ws.send(JSON.stringify({ type: "event", event }));
+				const custom = (details: object) =>
+					native({
+						type: "message_end",
+						message: { role: "custom", customType: "acb-relay", details },
+					});
+				ws.onMessage((raw) => {
+					const m = JSON.parse(String(raw));
+					if (m.type === "init") {
+						inits.push(m);
+						ws.send(JSON.stringify({ type: "ready", sessionId: m.sessionId ?? "fresh" }));
+					} else if (m.type === "getCapabilities") {
+						ws.send(JSON.stringify({ type: "capabilities", commands: [{ name: "relay" }] }));
+					} else if (m.type === "prompt") {
+						prompts.push(m.text);
+						if (m.text.startsWith("/relay start")) {
+							custom({
+								kind: "ready",
+								model: "venice/deepseek-v4-1-flash-1017",
+								workerModel: { provider: "venice", modelId: "fixture", thinkingLevel: "off" },
 							});
+						} else if (m.text === "Ping" || m.text.startsWith("/relay voice-request ")) {
+							native({ type: "message_end", message: { role: "user", content: "Ping" } });
+							native({ type: "message_start", message: { role: "assistant" } });
+							native({
+								type: "message_update",
+								assistantMessageEvent: { type: "text_delta", delta: "**Ready on mobile.** " },
+							});
+							finishReply = () =>
+								native({
+									type: "message_end",
+									message: { role: "assistant", content: "**Ready on mobile.**" },
+								});
+						}
 					}
-				}
-			});
-		});
+				});
+			},
+			false,
+			{
+				sessionId: "saved-relay-session",
+				messages: [
+					{
+						role: "assistant",
+						content:
+							"**Saved history** stays silent.\n\n" +
+							Array.from({ length: 40 }, (_, i) => `Saved line ${i}`).join("\n\n"),
+					},
+				],
+			},
+		);
 		try {
 			await page.setViewportSize({ width: 390, height: 844 });
-			await send(page, "/relay");
+			await page.getByRole("button", { name: "Open Relay", exact: true }).click();
 			const dialog = page.getByRole("dialog", { name: "Relay", exact: true });
-			await expect.poll(() => inits.length).toBe(1);
-			expect(inits[0].sessionId).toBe("saved-relay-session");
+			expect(inits).toHaveLength(0);
 			expect(new URL(page.url()).pathname).toBe("/s/saved-relay-session");
 			expect(await page.evaluate(() => localStorage.getItem("acb-relay-voice-engine"))).toBe(
 				"zonos3",
@@ -3594,7 +3638,9 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			true,
 		);
 		try {
-			await page.getByRole("button", { name: "Open Relay", exact: true }).click();
+			await page
+				.getByRole("button", { name: "Open Relay", exact: true })
+				.click({ modifiers: ["Shift"] });
 			const dialog = page.getByRole("dialog", { name: "Relay", exact: true });
 			await expect
 				.poll(() => dialog.locator(".voice-test-status").innerText())
@@ -4343,7 +4389,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			).toBe("true");
 			await onset();
 			await page.clock.fastForward(31_000);
-			await page.locator(".relay-voice-toggle").click();
+			await page.getByRole("button", { name: "Open Relay", exact: true }).click();
 			expect(await dialog.locator(".voice-test-mic-state").innerText()).toBe("Microphone on");
 			expect(
 				await dialog.getByRole("button", { name: "Stop microphone", exact: true }).isVisible(),
@@ -4539,7 +4585,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 		try {
 			await page.reload();
 			await expect.poll(() => new URL(page.url()).pathname).toBe(`/s/${session}`);
-			await send(page, "/relay");
+			await page.getByRole("button", { name: "Open Relay", exact: true }).click();
 			await button("Start microphone").click();
 			await expect
 				.poll(() => run("counters"))

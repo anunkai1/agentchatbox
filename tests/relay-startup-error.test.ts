@@ -197,6 +197,43 @@ describe("Relay startup and open behaviour", () => {
 		expect(startPrompts()).toHaveLength(2);
 	});
 
+	it("openRelay(false) attaches to the open chat whether empty or carrying messages, ignoring stale saved sessions", () => {
+		const requested: Array<string | null> = [];
+		services.openRelayChat = (opts) => {
+			requested.push(opts.sessionId);
+			return {
+				send: () => true,
+				close: vi.fn(),
+				isOpen: () => true,
+			};
+		};
+
+		// Empty open chat: continues in that empty chat instead of jumping to an older saved Relay session.
+		storage.set("acb-relay-session", "old-relay-session");
+		state.sessionId = "empty-chat";
+		state.messages = [];
+		openRelay(false);
+		expect(requested).toEqual(["empty-chat"]);
+		expect(storage.get("acb-relay-session")).toBe("empty-chat");
+		endRelayVoice();
+
+		// Open chat with messages: continues in that exact chat.
+		storage.set("acb-relay-session", "old-relay-session");
+		state.sessionId = "existing-chat";
+		state.messages = [{ role: "user", text: "Existing message" } as never];
+		openRelay(false);
+		expect(requested).toEqual(["empty-chat", "existing-chat"]);
+		expect(storage.get("acb-relay-session")).toBe("existing-chat");
+		endRelayVoice();
+
+		// No open session yet: falls back to the saved Relay session.
+		storage.set("acb-relay-session", "saved-relay-session");
+		state.sessionId = null;
+		state.messages = [];
+		openRelay(false);
+		expect(requested).toEqual(["empty-chat", "existing-chat", "saved-relay-session"]);
+	});
+
 	it("forceNew clears remembered relay session and ignores the active chat even with messages", () => {
 		storage.set("acb-relay-session", "old-relay-session");
 		state.sessionId = "existing-chat";
@@ -218,7 +255,7 @@ describe("Relay startup and open behaviour", () => {
 		expect(storage.has("acb-relay-session")).toBe(false);
 	});
 
-	it("forceNew replaces already-open Relay controls instead of revealing them, while openRelay(false) reveals or resumes", () => {
+	it("forceNew replaces already-open Relay controls instead of revealing them, while openRelay(false) reveals", () => {
 		const calls: Array<{
 			sessionId: string | null;
 			onMessage: (wire: Record<string, unknown>) => void;
@@ -273,14 +310,14 @@ describe("Relay startup and open behaviour", () => {
 		state.currentModelId = "deepseek-v4-1-flash-1214";
 		state.currentThinking = "off";
 
-		// Typed /relay while open reveals the existing controls without replacing them.
+		// Plain /relay (or plain header Relay click) while open reveals the existing controls.
 		openRelay(false);
 		expect(drawerState.reveals).toBe(1);
 		expect(drawerState.mounts).toBe(1);
 		expect(calls).toHaveLength(1);
 		expect(calls[0].close).not.toHaveBeenCalled();
 
-		// Force-new (header Relay button / /relay new) closes the open controls and starts fresh.
+		// Force-new (Shift+click / /relay new) closes the open controls and starts fresh.
 		openRelay(true);
 		expect(calls[0].close).toHaveBeenCalledTimes(1);
 		expect(drawerState.reveals).toBe(1);
@@ -296,14 +333,5 @@ describe("Relay startup and open behaviour", () => {
 			type: "prompt",
 			text: "/relay start openai/work-model high",
 		});
-
-		// Closing voice and running typed /relay in an empty chat resumes the saved session.
-		endRelayVoice();
-		storage.set("acb-relay-session", "relay-s2");
-		state.sessionId = "empty-chat";
-		state.messages = [];
-		openRelay(false);
-		expect(calls).toHaveLength(3);
-		expect(calls[2].sessionId).toBe("relay-s2");
 	});
 });
