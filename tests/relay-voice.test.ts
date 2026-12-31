@@ -121,12 +121,21 @@ describe("Pi Relay voice request and playback journal", () => {
 			text: "Second check complete.",
 		});
 	});
-	it("never resubmits an interrupted/uncertain request after restart", async () => {
+	it("never resubmits an interrupted/uncertain request after restart and resolves it once as uncertain", async () => {
 		const h = harness();
 		await h.handle("voice-context", "one", { text: "Do the fixture check." });
 		await h.handle("voice-request", "one", {});
 		const restored = harness(SessionManager.open(h.ctx.sessionManager.getSessionFile()!));
 		restored.voice.restore(restored.ctx as never);
+		expect(restored.emit).toHaveBeenCalledWith(
+			expect.objectContaining({
+				kind: "voice_result",
+				id: "one",
+				error: true,
+				text: expect.stringContaining("uncertain"),
+			}),
+		);
+		expect(restored.voice.hasUncertain()).toBe(true);
 		await restored.handle("voice-request", "one", {});
 		expect(restored.pi.sendUserMessage).not.toHaveBeenCalled();
 		expect(restored.emit).toHaveBeenLastCalledWith(

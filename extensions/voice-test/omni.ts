@@ -89,7 +89,9 @@ export function omniResult(ctx: ExtensionContext, id: string, text: string): voi
 	ctx.ui.setStatus(OMNI_STATUS, undefined);
 }
 
-export function omniCall(encoded: string): { local: string } | { request: string } {
+export type OmniTool = "ask_pi" | "delegate_task";
+
+export function omniCall(encoded: string): { local: string } | { request: string; tool: OmniTool } {
 	if (!/^[A-Za-z0-9_-]{1,24000}$/.test(encoded)) throw new Error("Invalid Omni call");
 	const { name, arguments: args } = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
 	if (!args || typeof args !== "object" || Array.isArray(args))
@@ -112,5 +114,5 @@ export function omniCall(encoded: string): { local: string } | { request: string
 	const request = typeof args.message === "string" ? args.message.trim() : "";
 	if (!request || request.length > 4000)
 		throw new Error("Empty or overly long Omni tool request. Nothing submitted.");
-	return { request };
+	return { request, tool: name };
 }

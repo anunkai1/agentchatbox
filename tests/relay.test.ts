@@ -30,8 +30,19 @@ function harness(manager = SessionManager.create(tmpdir(), root)) {
 		{ name: "grep" },
 	];
 	let activeTools = [...defaultTools];
+	const eventListeners = new Map<string, Handler[]>();
 	const pi = {
 		on: (name: string, fn: Handler) => hooks.set(name, fn),
+		events: {
+			on: (name: string, fn: Handler) => {
+				const list = eventListeners.get(name) ?? [];
+				list.push(fn);
+				eventListeners.set(name, list);
+			},
+			emit: (name: string, payload: unknown) => {
+				for (const fn of eventListeners.get(name) ?? []) fn(payload);
+			},
+		},
 		getAllTools: vi.fn(() => allTools),
 		getActiveTools: vi.fn(() => activeTools),
 		registerCommand: (name: string, options: { handler: Handler }) => commands.set(name, options.handler),
@@ -159,6 +170,143 @@ describe("Omni Assistant in an isolated Pi session", () => {
 		begin("Cancel the fixture comparison worker");
 		await h.run({ action: "cancel" });
 		expect(h.acb.stop).toHaveBeenCalledExactlyOnceWith("worker-1");
+	});
+	it("H1: delivers missed worker reports/questions after session restore including Pi 1.8 custom report events", async () => {
+		const h = harness();
+		await h.command(start);
+		await h.command(call("first", "delegate_task", { message: "Start a worker to check status" }));
+		h.hooks.get("before_agent_start")!({ prompt: "Start a worker to check status", systemPrompt: "Owner rules" }, h.ctx);
+		await h.run(START);
+		h.hooks.get("message_end")!({ message: { role: "assistant", content: "Worker started." } });
+		h.hooks.get("agent_settled")!({}, h.ctx);
+
+		const record = readDelegation("worker-1")!;
+		record.status = "needs_input";
+		record.summary = "Which colour?";
+		writeDelegation(record);
+
+		const resumed = harness(SessionManager.open(h.ctx.sessionManager.getSessionFile()!));
+		await resumed.hooks.get("session_start")!({}, resumed.ctx);
+		// Pi 1.8 custom report wakeup shape: messageType "custom", prompt undefined.
+		resumed.hooks.get("before_agent_start")!(
+			{
+				messageType: "custom",
+				message: { role: "custom", customType: "acb-delegate-report", details: { source: "delegate" } },
+				systemPrompt: "Owner rules",
+			},
+			resumed.ctx,
+		);
+		expect(resumed.hooks.get("tool_call")!({ toolName: "bash", input: {} })).toMatchObject({ block: true });
+		resumed.hooks.get("message_end")!({
+			message: { role: "custom", details: { source: "delegate" }, content: "Report" },
+		});
+		resumed.hooks.get("message_end")!({
+			message: { role: "assistant", content: "The worker asks: which colour?" },
+		});
+		resumed.hooks.get("agent_settled")!({}, resumed.ctx);
+		const results = resumed.pi.sendMessage.mock.calls
+			.map((c) => c[0].details)
+			.filter((d) => d.kind === "voice_result" && d.report);
+		expect(results).toHaveLength(1);
+		expect(results[0]).toMatchObject({
+			kind: "voice_result",
+			report: true,
+			text: "The worker asks: which colour?",
+		});
+	});
+	it("H2: marks unresolved routed requests uncertain once on restore and surfaces uncertain status", async () => {
+		const h = harness();
+		await h.command(start);
+		await h.command(call("pending-1", "ask_pi", { message: "Check my solar output." }));
+
+		const resumed = harness(SessionManager.open(h.ctx.sessionManager.getSessionFile()!));
+		await resumed.hooks.get("session_start")!({}, resumed.ctx);
+		expect(resumed.pi.sendUserMessage).not.toHaveBeenCalled();
+		const uncertainResults = resumed.pi.sendMessage.mock.calls
+			.map((c) => c[0].details)
+			.filter((d) => d.kind === "voice_result" && d.id === "pending-1");
+		expect(uncertainResults).toHaveLength(1);
+		expect(uncertainResults[0]).toMatchObject({
+			kind: "voice_result",
+			id: "pending-1",
+			error: true,
+			text: expect.stringContaining("uncertain"),
+		});
+		await resumed.command("status");
+		expect(resumed.pi.sendMessage.mock.lastCall![0].details).toMatchObject({
+			kind: "job",
+			uncertain: true,
+		});
+
+		// A second restore does not emit a duplicate voice_result for the same uncertain ID.
+		const resumedAgain = harness(SessionManager.open(h.ctx.sessionManager.getSessionFile()!));
+		await resumedAgain.hooks.get("session_start")!({}, resumedAgain.ctx);
+		expect(
+			resumedAgain.pi.sendMessage.mock.calls.filter((c) => c[0].details.kind === "voice_result"),
+		).toHaveLength(0);
+	});
+	it("M1: publishes actual job state when /relay cancel fails so Cancel job stays usable", async () => {
+		const h = harness();
+		await h.command(start);
+		await h.command(call("first", "delegate_task", { message: "Start a worker" }));
+		h.hooks.get("before_agent_start")!({ prompt: "Start a worker", systemPrompt: "Owner rules" }, h.ctx);
+		await h.run(START);
+		h.acb.stop.mockRejectedValueOnce(new Error("stop transport failed"));
+
+		await h.command("cancel");
+		const events = h.pi.sendMessage.mock.calls.slice(-2).map((c) => c[0].details);
+		expect(events).toEqual([
+			expect.objectContaining({
+				kind: "job",
+				job: expect.objectContaining({ id: "worker-1", status: "working" }),
+			}),
+			expect.objectContaining({ kind: "error", text: "stop transport failed" }),
+		]);
+	});
+	it("L2: passes MiniCPM tool choice as a non-authoritative routing hint", async () => {
+		const h = harness();
+		await h.command(start);
+		await h.command(call("ask-1", "ask_pi", { message: "What is on my calendar?" }));
+		const askPrompt = h.hooks.get("before_agent_start")!(
+			{ prompt: "What is on my calendar?", systemPrompt: "Owner rules" },
+			h.ctx,
+		).systemPrompt;
+		expect(askPrompt).toContain("MiniCPM chose ask_pi");
+		expect(askPrompt).toContain("non-authoritative");
+		expect(askPrompt).toContain("grants no extra authority");
+		h.hooks.get("message_end")!({ message: { role: "assistant", content: "Nothing today." } });
+		h.hooks.get("agent_settled")!({}, h.ctx);
+
+		await h.command(call("del-1", "delegate_task", { message: "Check the logs in the background" }));
+		const delPrompt = h.hooks.get("before_agent_start")!(
+			{ prompt: "Check the logs in the background", systemPrompt: "Owner rules" },
+			h.ctx,
+		).systemPrompt;
+		expect(delPrompt).toContain("MiniCPM chose delegate_task");
+		await expect(h.run({ action: "cancel" })).rejects.toThrow("No explicit");
+	});
+	it("L4: preserves report tool guard across synthetic auto-continue turns", async () => {
+		const h = harness();
+		await h.command(start);
+		h.hooks.get("before_agent_start")!(
+			{
+				messageType: "custom",
+				message: { role: "custom", details: { source: "delegate" } },
+				systemPrompt: "Owner rules",
+			},
+			h.ctx,
+		);
+		expect(h.hooks.get("tool_call")!({ toolName: "bash", input: {} })).toMatchObject({ block: true });
+		h.pi.events.emit("auto-continue:resume", {});
+		h.hooks.get("before_agent_start")(
+			{ prompt: "Your previous response was cut off...", systemPrompt: "Owner rules" },
+			h.ctx,
+		);
+		h.hooks.get("message_end")!({
+			message: { role: "user", content: "Your previous response was cut off..." },
+		});
+		expect(h.hooks.get("tool_call")!({ toolName: "bash", input: {} })).toMatchObject({ block: true });
+		await expect(h.run({ action: "cancel" })).rejects.toThrow("cannot authorise");
 	});
 });
 

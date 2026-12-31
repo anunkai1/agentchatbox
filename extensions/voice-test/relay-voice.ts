@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { RelayEvent } from "../../src/shared/relay.js";
+import type { OmniTool } from "./omni.js";
 
 export const VOICE_CONTEXT = "acb-relay-voice-context";
 export const VOICE_REQUEST = "acb-relay-voice-request";
@@ -16,12 +17,14 @@ interface Context {
 interface Request {
 	id: string;
 	text: string;
+	tool?: OmniTool;
 }
 interface Result {
 	id: string;
 	text: string;
 	error?: boolean;
 	report?: boolean;
+	uncertain?: boolean;
 }
 
 function textOf(message: { content?: unknown }): string {
@@ -37,6 +40,15 @@ function boundedHistory(values: unknown[], limit: number): string {
 	while (recent.length && Buffer.byteLength(JSON.stringify(recent), "utf8") > limit) recent.shift();
 	return JSON.stringify(recent);
 }
+function resultEvent(result: Result): Extract<RelayEvent, { kind: "voice_result" }> {
+	return {
+		kind: "voice_result",
+		id: result.id,
+		text: result.text,
+		...(result.error ? { error: true } : {}),
+		...(result.report ? { report: true } : {}),
+	};
+}
 
 export class RelayVoiceJournal {
 	private contexts = new Map<string, Context>();
@@ -46,12 +58,22 @@ export class RelayVoiceJournal {
 	private reply = "";
 	private replyFailed = false;
 	private enabled = false;
+	private uncertain = false;
 	constructor(
 		private pi: ExtensionAPI,
 		private emit: (event: RelayEvent) => void,
 		private flush: (ctx: ExtensionContext) => void,
 	) {}
 
+	enable(): void {
+		this.enabled = true;
+	}
+	hasUncertain(): boolean {
+		return this.uncertain;
+	}
+	activeTool(): OmniTool | undefined {
+		return this.active?.tool;
+	}
 	restore(ctx: ExtensionContext): void {
 		this.contexts.clear();
 		this.requests.clear();
@@ -60,15 +82,37 @@ export class RelayVoiceJournal {
 		this.reply = "";
 		this.replyFailed = false;
 		this.enabled = false;
+		this.uncertain = false;
 		for (const entry of ctx.sessionManager.getBranch()) {
 			if (entry.type !== "custom") continue;
 			const data = entry.data as Context & Result;
 			if (!data || !ID.test(data.id ?? "")) continue;
 			if (entry.customType === VOICE_CONTEXT) this.remember(data);
 			if (entry.customType === VOICE_REQUEST) this.requests.set(data.id, undefined);
-			if (entry.customType === VOICE_RESULT) this.requests.set(data.id, data);
+			if (entry.customType === VOICE_RESULT) {
+				this.requests.set(data.id, data);
+				if (data.uncertain) this.uncertain = true;
+			}
 		}
-		// Never replay a pending/uncertain owner request after restart or reattachment.
+		if (this.contexts.size > 0 || this.requests.size > 0) this.enabled = true;
+		// Never replay a pending/uncertain owner request after restart or reattachment;
+		// resolve it once as uncertain so MiniCPM and the UI see the truthful state.
+		let resolvedUncertain = false;
+		for (const [id, previous] of this.requests) {
+			if (previous) continue;
+			const result: Result = {
+				id,
+				text: "Previous voice request is uncertain after a restart and was not replayed. Check the saved chat and work before repeating it.",
+				error: true,
+				uncertain: true,
+			};
+			this.pi.appendEntry(VOICE_RESULT, result);
+			this.requests.set(id, result);
+			this.uncertain = true;
+			resolvedUncertain = true;
+			this.emit(resultEvent(result));
+		}
+		if (resolvedUncertain) this.flush(ctx);
 	}
 	private remember(value: Context): void {
 		this.contexts.set(value.id, { ...this.contexts.get(value.id), ...value });
@@ -92,14 +136,14 @@ export class RelayVoiceJournal {
 		const text = textOf(message);
 		this.reply =
 			Buffer.byteLength(text, "utf8") > 7000
-				? "Relay produced a long response. Read the full saved Relay chat before acting; it has not all been spoken."
+				? "Pi produced a long response. Read the full saved chat before acting; it has not all been spoken."
 				: text;
 	}
 	private materialise(ctx: ExtensionContext, text: string): void {
 		const file = ctx.sessionManager.getSessionFile();
 		if (!file) throw new Error("Voice history requires a saved Pi Relay session");
 		if (existsSync(file)) return;
-		// As in /voicetest, persist the first real utterance before dispatch.
+		// As in /voicetest, persist the first real utterance before dispatch so SessionManager flushes VOICE_REQUEST.
 		const sink = ctx.sessionManager as unknown as { appendMessage?: (message: unknown) => unknown };
 		if (!sink.appendMessage)
 			throw new Error("Voice transcripts cannot be saved: Pi's session API changed");
@@ -137,12 +181,12 @@ export class RelayVoiceJournal {
 		this.submit(ctx, id, this.contexts.get(id)?.user);
 	}
 	/** Omni sends only routed turns. Never journal ambient conversation or tool arguments. */
-	submit(ctx: ExtensionContext, id: string, input?: string): void {
+	submit(ctx: ExtensionContext, id: string, input?: string, tool?: OmniTool): void {
 		this.enabled = true;
 		if (!ID.test(id ?? "")) throw new Error("Invalid voice request ID");
 		if (this.requests.has(id)) {
 			const previous = this.requests.get(id);
-			if (previous) this.emit({ kind: "voice_result", ...previous });
+			if (previous) this.emit(resultEvent(previous));
 			else if (this.active?.id === id || this.queue.some((r) => r.id === id))
 				this.emit({ kind: "voice_pending", id });
 			else
@@ -150,16 +194,16 @@ export class RelayVoiceJournal {
 					kind: "voice_result",
 					id,
 					error: true,
-					text: "Previous voice submission is uncertain. Inspect the saved Relay chat and work before repeating it.",
+					text: "Previous voice submission is uncertain. Inspect the saved chat and work before repeating it.",
 				});
 			return;
 		}
 		const text = input?.trim();
 		if (!text || text.length > 4000)
-			throw new Error("No owner utterance or input too long; nothing submitted to Relay");
+			throw new Error("No owner utterance or input too long; nothing submitted to Pi");
 		this.materialise(ctx, text);
-		if (this.queue.length >= 8) throw new Error("Relay request queue is full; nothing submitted");
-		const request = { id, text };
+		if (this.queue.length >= 8) throw new Error("Request queue is full; nothing submitted");
+		const request: Request = { id, text, ...(tool ? { tool } : {}) };
 		this.pi.appendEntry(VOICE_REQUEST, request);
 		this.flush(ctx);
 		this.requests.set(id, undefined);
@@ -184,7 +228,7 @@ export class RelayVoiceJournal {
 			const result: Result = {
 				id: request?.id ?? `report-${randomUUID()}`,
 				text: error
-					? "Relay did not finish normally. Inspect the saved chat and work before retrying; completed effects may remain."
+					? "Pi did not finish normally. Inspect the saved chat and work before retrying; completed effects may remain."
 					: this.reply,
 				...(error ? { error: true } : {}),
 				...(!request ? { report: true } : {}),
@@ -192,7 +236,7 @@ export class RelayVoiceJournal {
 			this.pi.appendEntry(VOICE_RESULT, result);
 			this.flush(ctx);
 			if (request) this.requests.set(request.id, result);
-			this.emit({ kind: "voice_result", ...result });
+			this.emit(resultEvent(result));
 		}
 		this.active = undefined;
 		this.runStarted();
