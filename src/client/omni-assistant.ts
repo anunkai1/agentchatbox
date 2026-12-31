@@ -1,9 +1,16 @@
 /** An isolated Pi work chat and a replaceable local speech connection. */
 import type { ClientMessage, ServerMessage } from "../shared/protocol.js";
-import { OMNI_STATUS, type OmniConfig, RELAY_MESSAGE, type RelayEvent } from "../shared/relay.js";
+import {
+	OMNI_STATUS,
+	type OmniAttachment,
+	type OmniConfig,
+	RELAY_MESSAGE,
+	type RelayEvent,
+} from "../shared/relay.js";
+import { uploadFile } from "./api.js";
 import { el, mountModal, uuid } from "./dom.js";
 import { handleExtensionUiRequest } from "./extension-ui.js";
-import { startOmniStream } from "./omni-stream.js";
+import { type OmniToolRequest, startOmniStream } from "./omni-stream.js";
 import { encodeRelayVoice } from "./relay-voice.js";
 import { state } from "./state.js";
 
@@ -16,6 +23,7 @@ const PI_WATCHDOG_TICK_MS = 5_000;
 const PI_RESUME_STALE_MS = 25_000;
 const PI_RESUME_GRACE_MS = 1_000;
 const PI_RESUME_TAKEOVER_WINDOW_MS = 2_000;
+const MAX_STAGED_ATTACHMENTS = 4;
 
 export function isOmniOpen(): boolean {
 	return Boolean(document.getElementById("omni-assistant"));
@@ -38,6 +46,11 @@ export function openOmniAssistant(): void {
 	const lag = el("span", { class: "omni-handoff-meta" });
 	const cameraBtn = button("Camera off");
 	cameraBtn.setAttribute("aria-pressed", "false");
+	const photoBtn = button("Photo");
+	photoBtn.hidden = true;
+	const clipBtn = button("Clip");
+	clipBtn.hidden = true;
+	clipBtn.setAttribute("aria-pressed", "false");
 	const video = el("video", {
 		class: "omni-preview",
 		muted: true,
@@ -69,6 +82,7 @@ export function openOmniAssistant(): void {
 	abort.hidden = true;
 	const reconnect = button("Reconnect Pi");
 	reconnect.hidden = true;
+	const attachmentsBar = el("div", { class: "omni-attachments", hidden: true });
 	const input = el("input", {
 		type: "text",
 		placeholder: "Request or correction for Pi",
@@ -82,7 +96,7 @@ export function openOmniAssistant(): void {
 	const privacy = el(
 		"div",
 		{ class: "omni-handoff-meta" },
-		`Voice and camera stay local. No recording. Work requests, context and reports are saved in Pi and may go to ${target} and worker providers. Closing voice leaves jobs running.`,
+		`Live voice and camera stay local. Only photos/clips you capture for Pi, work requests, context and reports are saved in Pi and may go to ${target} and worker providers. Closing voice leaves jobs running.`,
 	);
 	const box = el(
 		"div",
@@ -107,10 +121,11 @@ export function openOmniAssistant(): void {
 			el(
 				"div",
 				{ class: "omni-options" },
-				cameraBtn,
+				el("div", { class: "omni-camera-controls" }, cameraBtn, photoBtn, clipBtn),
 				el("div", { class: "omni-handoff" }, work, abort, reconnect),
 			),
 			el("div", { class: "omni-action-row" }, start, pause, quiet),
+			attachmentsBar,
 			form,
 		),
 	);
@@ -129,6 +144,10 @@ export function openOmniAssistant(): void {
 	let cameraWanted = false;
 	let cameraActive = false;
 	let cameraSwitching = false;
+	let photoBusy = false;
+	let clipRecording = false;
+	let clipUploading = false;
+	let clipLabel = "Clip";
 	let streamReady = false;
 	let cameraToggleSupported = true;
 	let lastPiMessageAt = 0;
@@ -141,6 +160,8 @@ export function openOmniAssistant(): void {
 	let piWatchdog: ReturnType<typeof setInterval> | undefined;
 	let stream: ReturnType<typeof startOmniStream> | undefined;
 	let reply: HTMLElement | undefined;
+	const uploadAbort = new AbortController();
+	const stagedAttachments: OmniAttachment[] = [];
 	const pending = new Map<string, (text: string) => void>();
 	const delivered = new Set<string>();
 	const status = (text: string, live = false) => {
@@ -191,15 +212,73 @@ export function openOmniAssistant(): void {
 			old.close();
 		}
 	}
+	function renderAttachments() {
+		attachmentsBar.replaceChildren();
+		attachmentsBar.hidden = stagedAttachments.length === 0;
+		for (const att of stagedAttachments) {
+			const removeBtn = el(
+				"button",
+				{
+					type: "button",
+					class: "omni-btn omni-att-remove",
+					"aria-label": `Remove ${att.kind}`,
+				},
+				"×",
+			);
+			removeBtn.onclick = () => {
+				const idx = stagedAttachments.indexOf(att);
+				if (idx >= 0) stagedAttachments.splice(idx, 1);
+				renderAttachments();
+			};
+			const parts: (HTMLElement | string)[] = [];
+			if (att.kind === "photo") {
+				parts.push(el("img", { class: "omni-att-thumb", src: att.url, alt: "" }));
+			}
+			parts.push(el("span", {}, att.kind === "photo" ? "Photo" : "Video clip"));
+			parts.push(removeBtn);
+			attachmentsBar.append(el("span", { class: "omni-att-chip" }, ...parts));
+		}
+	}
+	function addStagedAttachment(att: OmniAttachment) {
+		stagedAttachments.push(att);
+		while (stagedAttachments.length > MAX_STAGED_ATTACHMENTS) stagedAttachments.shift();
+		renderAttachments();
+	}
+	function takeStagedAttachments(): OmniAttachment[] {
+		if (!stagedAttachments.length) return [];
+		const taken = stagedAttachments.splice(0);
+		renderAttachments();
+		return taken;
+	}
+	async function uploadCapturedFile(file: File, kind: "photo" | "video"): Promise<OmniAttachment> {
+		const res = await uploadFile(file, undefined, uploadAbort.signal);
+		return {
+			url: res.url,
+			kind,
+			filename: res.filename || file.name,
+			mimeType: res.mimeType || file.type || (kind === "photo" ? "image/jpeg" : "video/webm"),
+		};
+	}
 	function syncCameraControl() {
 		const on = stream ? cameraActive : cameraWanted;
+		const liveCamera = Boolean(stream && streamReady && !stream.isPaused() && cameraActive);
 		cameraBtn.textContent = on ? "Camera on" : "Camera off";
 		cameraBtn.setAttribute("aria-pressed", String(on));
 		cameraBtn.classList.toggle("omni-btn-on", on);
 		cameraBtn.disabled =
 			closed ||
 			cameraSwitching ||
+			photoBusy ||
+			clipUploading ||
 			(stream ? !streamReady || stream.isPaused() || !cameraToggleSupported : false);
+		photoBtn.hidden = !liveCamera;
+		photoBtn.textContent = photoBusy ? "Saving…" : "Photo";
+		photoBtn.disabled = closed || !liveCamera || photoBusy || clipRecording || clipUploading;
+		clipBtn.hidden = !liveCamera && !clipRecording && !clipUploading;
+		clipBtn.textContent = clipRecording ? clipLabel : clipUploading ? "Uploading…" : "Clip";
+		clipBtn.classList.toggle("omni-btn-stop", clipRecording);
+		clipBtn.setAttribute("aria-pressed", String(clipRecording));
+		clipBtn.disabled = closed || photoBusy || clipUploading || (!clipRecording && !liveCamera);
 		const showVideo = Boolean(stream && !stream.isPaused() && on);
 		video.hidden = !showVideo;
 		if (!showVideo) video.classList.remove("is-expanded");
@@ -224,6 +303,10 @@ export function openOmniAssistant(): void {
 		streamReady = false;
 		cameraActive = false;
 		cameraSwitching = false;
+		photoBusy = false;
+		clipRecording = false;
+		clipUploading = false;
+		clipLabel = "Clip";
 		cameraToggleSupported = true;
 		reply = undefined;
 		pending.clear();
@@ -421,12 +504,157 @@ export function openOmniAssistant(): void {
 						result("Pi is reconnecting right now. Wait a moment and try again.");
 						return;
 					}
-					pending.set(id, result);
-					if (!command(`omni-call ${id} ${encodeRelayVoice(payload)}`)) {
-						pending.delete(id);
-						if (!document.hidden && !piTakenOver && !piConnecting) connectPi();
-						result("Pi is reconnecting right now. Wait a moment and try again.");
+					const dispatch = (
+						callId: string,
+						callPayload: OmniToolRequest,
+						attachments: OmniAttachment[],
+						replyFn?: (text: string) => void,
+					) => {
+						const wirePayload = attachments.length ? { ...callPayload, attachments } : callPayload;
+						if (replyFn) pending.set(callId, replyFn);
+						if (!command(`omni-call ${callId} ${encodeRelayVoice(wirePayload)}`)) {
+							if (replyFn) pending.delete(callId);
+							if (!document.hidden && !piTakenOver && !piConnecting) connectPi();
+							replyFn?.("Pi is reconnecting right now. Wait a moment and try again.");
+							return false;
+						}
+						return true;
+					};
+					const args =
+						payload.arguments && typeof payload.arguments === "object"
+							? (payload.arguments as Record<string, unknown>)
+							: undefined;
+					const isPiTool = payload.name === "ask_pi" || payload.name === "delegate_task";
+					const capture =
+						isPiTool && (args?.capture === "photo" || args?.capture === "video")
+							? args.capture
+							: undefined;
+					if (capture === "photo") {
+						if (!stream?.isCameraOn()) {
+							if (stagedAttachments.some((a) => a.kind === "photo")) {
+								dispatch(id, payload, takeStagedAttachments(), result);
+								return;
+							}
+							result(
+								"The camera is off. Ask the user to tap Camera off to turn the camera on first, then try again.",
+							);
+							return;
+						}
+						photoBusy = true;
+						syncCameraControl();
+						void stream
+							.capturePhoto()
+							.then((file) => uploadCapturedFile(file, "photo"))
+							.then((att) => {
+								if (closed) return;
+								if (!piConnected) {
+									if (!document.hidden && !piTakenOver && !piConnecting) connectPi();
+									result("Pi is reconnecting right now. Wait a moment and try again.");
+									return;
+								}
+								line("Camera", "Photo captured · sent to Pi");
+								const attachments = [...takeStagedAttachments(), att].slice(
+									-MAX_STAGED_ATTACHMENTS,
+								);
+								dispatch(id, payload, attachments, result);
+							})
+							.catch((error) => {
+								if (closed) return;
+								const detail = error instanceof Error ? error.message : String(error);
+								line("Camera", `Photo capture failed: ${detail}`);
+								result(`Could not capture photo: ${detail}`);
+							})
+							.finally(() => {
+								photoBusy = false;
+								syncCameraControl();
+							});
+						return;
 					}
+					if (capture === "video") {
+						if (!stream?.isCameraOn()) {
+							if (stagedAttachments.some((a) => a.kind === "video")) {
+								dispatch(id, payload, takeStagedAttachments(), result);
+								return;
+							}
+							result(
+								"The camera is off. Ask the user to tap Camera off to turn the camera on first to record a video clip.",
+							);
+							return;
+						}
+						if (stream.isRecordingClip()) {
+							result("A video clip is already recording. Wait for it to finish or tap Stop clip.");
+							return;
+						}
+						const seconds = Math.min(
+							15,
+							Math.max(
+								2,
+								Math.round(typeof args?.duration_seconds === "number" ? args.duration_seconds : 5),
+							),
+						);
+						const activeStream = stream;
+						let clip: ReturnType<typeof activeStream.recordClip>;
+						try {
+							clipRecording = true;
+							clipLabel = `Stop clip (0/${seconds}s)`;
+							syncCameraControl();
+							clip = activeStream.recordClip(seconds, (elapsed, max) => {
+								clipLabel = `Stop clip (${elapsed}/${max}s)`;
+								syncCameraControl();
+							});
+						} catch (error) {
+							clipRecording = false;
+							clipLabel = "Clip";
+							syncCameraControl();
+							const detail = error instanceof Error ? error.message : String(error);
+							line("Camera", `Video capture failed: ${detail}`);
+							result(`Could not record video clip: ${detail}`);
+							return;
+						}
+						line("Camera", `Recording ${seconds}s video clip for Pi…`);
+						result(
+							`Recording a ${seconds}-second video clip now. Tell the user to hold steady; it will be sent to Pi automatically when finished.`,
+						);
+						void clip.promise
+							.then(async (file) => {
+								clipRecording = false;
+								clipUploading = true;
+								syncCameraControl();
+								const att = await uploadCapturedFile(file, "video");
+								if (closed) return;
+								if (!piConnected) {
+									addStagedAttachment(att);
+									line("Camera", "Video clip saved · reconnect Pi to send it");
+									stream?.report("Video clip was saved, but Pi is disconnected right now.");
+									return;
+								}
+								const attachments = [...takeStagedAttachments(), att].slice(
+									-MAX_STAGED_ATTACHMENTS,
+								);
+								const sentOk = dispatch(uuid(), payload, attachments);
+								if (sentOk) {
+									line("Camera", "Video clip uploaded · sent to Pi");
+								} else {
+									addStagedAttachment(att);
+									line("Camera", "Video clip saved · Pi reconnecting");
+								}
+							})
+							.catch((error) => {
+								if (closed) return;
+								const detail = error instanceof Error ? error.message : String(error);
+								line("Camera", `Video capture failed: ${detail}`);
+								stream?.report(`Video clip could not be sent: ${detail}`);
+							})
+							.finally(() => {
+								clipRecording = false;
+								clipUploading = false;
+								clipLabel = "Clip";
+								syncCameraControl();
+							});
+						return;
+					}
+					const attachments = isPiTool ? takeStagedAttachments() : [];
+					dispatch(id, payload, attachments, result);
 				},
 			});
 			syncCameraControl();
@@ -451,10 +679,79 @@ export function openOmniAssistant(): void {
 			}
 		});
 	};
+	photoBtn.onclick = () => {
+		if (closed || !stream || photoBtn.disabled) return;
+		const current = stream;
+		photoBusy = true;
+		syncCameraControl();
+		void current
+			.capturePhoto()
+			.then((file) => uploadCapturedFile(file, "photo"))
+			.then((att) => {
+				if (closed) return;
+				addStagedAttachment(att);
+				line("Camera", "Photo ready · send with Ask Pi or a voice request");
+			})
+			.catch((error) => {
+				if (closed) return;
+				line("Camera", error instanceof Error ? error.message : String(error));
+			})
+			.finally(() => {
+				photoBusy = false;
+				syncCameraControl();
+			});
+	};
+	clipBtn.onclick = () => {
+		if (closed || !stream || clipBtn.disabled) return;
+		if (clipRecording && stream.isRecordingClip()) {
+			stream.stopClip();
+			return;
+		}
+		const current = stream;
+		clipRecording = true;
+		clipLabel = "Stop clip (0/15s)";
+		syncCameraControl();
+		let clip: ReturnType<typeof current.recordClip>;
+		try {
+			clip = current.recordClip(15, (elapsed, max) => {
+				clipLabel = `Stop clip (${elapsed}/${max}s)`;
+				syncCameraControl();
+			});
+		} catch (error) {
+			clipRecording = false;
+			clipLabel = "Clip";
+			syncCameraControl();
+			line("Camera", error instanceof Error ? error.message : String(error));
+			return;
+		}
+		line("Camera", "Recording video clip (up to 15s) · tap Stop clip to finish");
+		void clip.promise
+			.then(async (file) => {
+				clipRecording = false;
+				clipUploading = true;
+				syncCameraControl();
+				const att = await uploadCapturedFile(file, "video");
+				if (closed) return;
+				addStagedAttachment(att);
+				line("Camera", "Video clip ready · send with Ask Pi or a voice request");
+			})
+			.catch((error) => {
+				if (closed) return;
+				line("Camera", error instanceof Error ? error.message : String(error));
+			})
+			.finally(() => {
+				clipRecording = false;
+				clipUploading = false;
+				clipLabel = "Clip";
+				syncCameraControl();
+			});
+	};
 	pause.onclick = () => {
 		if (!stream || pause.disabled) return;
 		pause.disabled = true;
 		cameraBtn.disabled = true;
+		photoBtn.disabled = true;
+		clipBtn.disabled = true;
 		void (stream.isPaused() ? stream.resume() : stream.pause());
 	};
 	quiet.onclick = () => {
@@ -480,14 +777,20 @@ export function openOmniAssistant(): void {
 	form.onsubmit = (event) => {
 		event.preventDefault();
 		const text = input.value.trim();
-		if (!text || !config || !piConnected || closed) return;
+		if ((!text && !stagedAttachments.length) || !config || !piConnected || closed) return;
+		const attachments = stagedAttachments.slice();
+		const wire = attachments.length ? { text, attachments } : { text };
 		stream?.interrupt();
-		line("You → Pi", text);
-		if (!command(`omni-text ${uuid()} ${encodeRelayVoice({ text })}`)) {
+		const attNote = attachments.length
+			? ` [${attachments.map((a) => (a.kind === "photo" ? "photo" : "video clip")).join(", ")}]`
+			: "";
+		line("You → Pi", `${text || "Inspect attached media"}${attNote}`);
+		if (!command(`omni-text ${uuid()} ${encodeRelayVoice(wire)}`)) {
 			line("Pi", "Not connected to Pi. Reconnecting…");
 			connectPi({ force: true });
 			return;
 		}
+		if (attachments.length) takeStagedAttachments();
 		input.value = "";
 	};
 	function finish(id: string, text: string) {
@@ -499,6 +802,9 @@ export function openOmniAssistant(): void {
 		bfcacheSuspended = false;
 		hiddenSince = 0;
 		foregroundCatchUpUntil = 0;
+		uploadAbort.abort();
+		stagedAttachments.length = 0;
+		renderAttachments();
 		stopWatchdog();
 		clearTimers();
 		stream?.stop();

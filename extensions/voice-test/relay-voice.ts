@@ -1,14 +1,17 @@
 /** Voice request and playback journalling belong in Pi, not the browser/ACB server. */
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { RelayEvent } from "../../src/shared/relay.js";
+import type { OmniAttachment, RelayEvent } from "../../src/shared/relay.js";
 import type { OmniTool } from "./omni.js";
 
 export const VOICE_CONTEXT = "acb-relay-voice-context";
 export const VOICE_REQUEST = "acb-relay-voice-request";
 export const VOICE_RESULT = "acb-relay-voice-result";
 const ID = /^[a-zA-Z0-9-]{1,80}$/;
+const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024;
 interface Context {
 	id: string;
 	user?: string;
@@ -18,6 +21,7 @@ interface Request {
 	id: string;
 	text: string;
 	tool?: OmniTool;
+	attachments?: OmniAttachment[];
 }
 interface Result {
 	id: string;
@@ -181,7 +185,13 @@ export class RelayVoiceJournal {
 		this.submit(ctx, id, this.contexts.get(id)?.user);
 	}
 	/** Omni sends only routed turns. Never journal ambient conversation or tool arguments. */
-	submit(ctx: ExtensionContext, id: string, input?: string, tool?: OmniTool): void {
+	submit(
+		ctx: ExtensionContext,
+		id: string,
+		input?: string,
+		tool?: OmniTool,
+		attachments?: OmniAttachment[],
+	): void {
 		this.enabled = true;
 		if (!ID.test(id ?? "")) throw new Error("Invalid voice request ID");
 		if (this.requests.has(id)) {
@@ -203,7 +213,12 @@ export class RelayVoiceJournal {
 			throw new Error("No owner utterance or input too long; nothing submitted to Pi");
 		this.materialise(ctx, text);
 		if (this.queue.length >= 8) throw new Error("Request queue is full; nothing submitted");
-		const request: Request = { id, text, ...(tool ? { tool } : {}) };
+		const request: Request = {
+			id,
+			text,
+			...(tool ? { tool } : {}),
+			...(attachments?.length ? { attachments } : {}),
+		};
 		this.pi.appendEntry(VOICE_REQUEST, request);
 		this.flush(ctx);
 		this.requests.set(id, undefined);
@@ -211,14 +226,51 @@ export class RelayVoiceJournal {
 		this.emit({ kind: "voice_pending", id });
 		this.pump(ctx);
 	}
+	private buildUserContent(request: Request) {
+		if (!request.attachments?.length) return request.text;
+		const uploadsDir =
+			process.env.ACB_UPLOADS_DIR?.trim() ||
+			resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "uploads");
+		const lines = [request.text];
+		const images: Array<{ type: "image"; data: string; mimeType: string }> = [];
+		for (const att of request.attachments) {
+			const basename = att.url.slice("/uploads/".length);
+			const absPath = join(uploadsDir, basename);
+			const exists = existsSync(absPath);
+			if (att.kind === "photo") {
+				lines.push(
+					`Attached photo: ![image: ${att.filename}](${att.url}) (file: ${absPath}${exists ? "" : " — missing on disk"})`,
+				);
+				if (exists) {
+					try {
+						if (statSync(absPath).size <= MAX_INLINE_IMAGE_BYTES) {
+							images.push({
+								type: "image",
+								data: readFileSync(absPath).toString("base64"),
+								mimeType: att.mimeType,
+							});
+						}
+					} catch {
+						// Fall back to path reference only if the file cannot be read.
+					}
+				}
+			} else {
+				lines.push(
+					`Attached video clip: [file: ${att.filename}](${att.url}) (file: ${absPath}${exists ? "" : " — missing on disk"})`,
+				);
+			}
+		}
+		const fullText = lines.join("\n");
+		return images.length ? [{ type: "text" as const, text: fullText }, ...images] : fullText;
+	}
 	private pump(ctx: ExtensionContext): void {
 		if (this.active || !ctx.isIdle()) return;
 		const next = this.queue.shift();
 		if (!next) return;
 		this.active = next;
 		this.runStarted();
-		// Only the captured owner utterance becomes input, never playback evidence.
-		this.pi.sendUserMessage(next.text);
+		// Only the captured owner utterance (plus explicit owner attachments) becomes input, never playback evidence.
+		this.pi.sendUserMessage(this.buildUserContent(next));
 	}
 	settled(ctx: ExtensionContext): void {
 		if (!this.enabled) return;

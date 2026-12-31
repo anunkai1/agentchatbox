@@ -6,7 +6,14 @@ import {
 	settleAudioTransition,
 } from "./conversation-capture.js";
 import { uuid } from "./dom.js";
-import { cameraJpeg, OmniSpeaker, u8ToB64 } from "./omni-media.js";
+import {
+	type CameraClipRecorder,
+	cameraJpeg,
+	captureCameraPhoto,
+	OmniSpeaker,
+	startCameraClip,
+	u8ToB64,
+} from "./omni-media.js";
 import { createRelayWakeLock } from "./relay-wake-lock.js";
 
 /** Max silence after opening WS / sending start before any bridge status or ready frame. */
@@ -24,13 +31,17 @@ interface ToolCall {
 	name: string;
 	arguments: unknown;
 }
+export interface OmniToolRequest {
+	name: string;
+	arguments: unknown;
+}
 interface View {
 	status(text: string, live: boolean): void;
 	lag(text: string): void;
 	line(label: string, text: string): HTMLElement;
 	delta(text: string): void;
 	turn?(): void;
-	request(id: string, payload: object, reply: (text: string) => void): void;
+	request(id: string, payload: OmniToolRequest, reply: (text: string) => void): void;
 	ready?(capabilities?: { optionalVideoFrames: boolean }): void;
 	paused?(paused: boolean): void;
 	camera?(on: boolean): void;
@@ -48,7 +59,13 @@ function describeTool(call: ToolCall): string {
 		return `multiply(${args.a}, ${args.b})`;
 	if (typeof args?.message === "string" && args.message.trim()) {
 		const msg = args.message.trim();
-		return `${call.name}: ${msg.length > 160 ? `${msg.slice(0, 157)}…` : msg}`;
+		const captureTag =
+			args.capture === "photo"
+				? " (photo)"
+				: args.capture === "video"
+					? ` (${Math.min(15, Math.max(2, Math.round(typeof args.duration_seconds === "number" ? args.duration_seconds : 5)))}s video)`
+					: "";
+		return `${call.name}${captureTag}: ${msg.length > 160 ? `${msg.slice(0, 157)}…` : msg}`;
 	}
 	return call.name;
 }
@@ -84,6 +101,7 @@ export function startOmniStream(
 	let capture: ConversationCapture | undefined;
 	let socket: WebSocket | undefined;
 	let camera: MediaStream | undefined;
+	let activeClip: CameraClipRecorder | undefined;
 	let cameraOn = false;
 	let cameraBusy = false;
 	let canToggleCamera = true;
@@ -96,7 +114,13 @@ export function startOmniStream(
 		if (!ready || signal.aborted) return;
 		send({ type: "standalone_event", event_id: uuid(), content });
 	}
+	function cancelActiveClip() {
+		const clip = activeClip;
+		activeClip = undefined;
+		clip?.cancel();
+	}
 	function releaseCamera() {
+		cancelActiveClip();
 		const active = camera;
 		camera = undefined;
 		cameraOn = false;
@@ -109,8 +133,8 @@ export function startOmniStream(
 		const media = await navigator.mediaDevices.getUserMedia({
 			video: {
 				facingMode: { ideal: "environment" },
-				width: { ideal: 640 },
-				height: { ideal: 480 },
+				width: { ideal: 1280 },
+				height: { ideal: 720 },
 			},
 		});
 		if (signal.aborted) {
@@ -279,6 +303,7 @@ export function startOmniStream(
 		try {
 			if (next) {
 				pauseState = "pausing";
+				cancelActiveClip();
 				offset = 0;
 				unackedUnits.clear();
 				speaker.stop();
@@ -511,6 +536,29 @@ export function startOmniStream(
 			}
 		};
 	}
+	async function capturePhoto(): Promise<File> {
+		if (signal.aborted || !cameraOn || !camera || pauseState !== "active") {
+			throw new Error("Turn the camera on first to capture a photo.");
+		}
+		return captureCameraPhoto(video);
+	}
+	function recordClip(
+		durationSeconds = 5,
+		onTick?: (elapsedSec: number, maxSec: number) => void,
+	): CameraClipRecorder {
+		if (signal.aborted || !cameraOn || !camera || pauseState !== "active") {
+			throw new Error("Turn the camera on first to record a video clip.");
+		}
+		if (activeClip) throw new Error("A video clip is already recording.");
+		const clip = startCameraClip(camera, { durationSeconds, onTick });
+		activeClip = clip;
+		void clip.promise
+			.finally(() => {
+				if (activeClip === clip) activeClip = undefined;
+			})
+			.catch(() => {});
+		return clip;
+	}
 	void start().catch(fail);
 	return {
 		stop,
@@ -519,6 +567,10 @@ export function startOmniStream(
 		resume: () => setPaused(false),
 		setCamera,
 		isCameraOn: () => cameraOn,
+		capturePhoto,
+		recordClip,
+		isRecordingClip: () => Boolean(activeClip),
+		stopClip: () => activeClip?.stop(),
 		// Pausing mutes mic/camera synchronously so hiding may keep the stream alive;
 		// resuming must still stop on hide so late resume cannot capture in the background.
 		isPaused: () => pauseState === "pausing" || pauseState === "paused",

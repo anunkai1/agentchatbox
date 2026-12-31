@@ -5,10 +5,11 @@ Omni Assistant combines local full-duplex MiniCPM-o 5.5 voice on Server4 with an
 ## Use
 
 1. Choose your preferred Pi work model and thinking level in ACB, then open **+ → Omni Assistant**. Your existing chat, draft and model selection are left untouched.
-2. Press **Start voice** for audio-only conversation (no camera permission requested). Tap **Camera off** / **Camera on** before starting or at any time during a live call to turn video on or off without restarting MiniCPM or losing session memory. When video is on, it looks every few seconds (and less often while talking) so speech never waits for video. Camera questions are answered by Omni itself; Pi cannot see the camera.
-3. Speak naturally. MiniCPM handles casual conversation locally and calls `get_time` or `multiply` locally through Pi without spending a frontier turn.
-4. For real owner tools or background work (`ask_pi` / `delegate_task`), Pi executes MiniCPM's tool call directly (owner decision, 31/12/2026) and queues the request immediately so you can keep talking.
-5. Use **Ask Pi** to type exact instructions, follow-ups or corrections directly to the work chat. Worker results and questions appear in the transcript and are announced aloud when voice is connected (or queued until you resume if paused).
+2. Press **Start voice** for audio-only conversation (no camera permission requested). Tap **Camera off** / **Camera on** before starting or at any time during a live call to turn video on or off without restarting MiniCPM or losing session memory. When video is on, it looks every few seconds (and less often while talking) so speech never waits for video. Casual camera questions are answered locally by Omni.
+3. To send what you are looking at to Pi or a delegated worker while the camera is on, either **ask by voice** (*"Take a photo of this and ask Pi…"* or *"Record a 5-second video clip and send it to a worker…"*) or tap **Photo** / **Clip** to attach a snapshot or short clip (up to 15 s) and then send it with **Ask Pi** or your next spoken request.
+4. Speak naturally. MiniCPM handles casual conversation locally and calls `get_time` or `multiply` locally through Pi without spending a frontier turn.
+5. For real owner tools or background work (`ask_pi` / `delegate_task`), Pi executes MiniCPM's tool call directly (owner decision, 31/12/2026) and queues the request immediately so you can keep talking.
+6. Use **Ask Pi** to type exact instructions, follow-ups or corrections directly to the work chat. Worker results and questions appear in the transcript and are announced aloud when voice is connected (or queued until you resume if paused).
 
 ## Stopping and interrupting
 

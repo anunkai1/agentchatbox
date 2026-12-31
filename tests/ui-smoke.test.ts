@@ -6387,6 +6387,32 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await pulse();
 			await expect.poll(() => units().length).toBe(6);
 			expect(units().at(-1).frame).toMatch(/^\/9j/);
+			// Photo button captures a real JPEG, uploads via /api/upload, stages a chip, and submits with Ask Pi.
+			await button("Photo").click();
+			await dialog.locator(".omni-att-chip").waitFor();
+			await checkLayout(360, 740);
+			const promptsBeforePhoto = prompts.length;
+			await button("Ask Pi").click();
+			await expect.poll(() => prompts.length).toBe(promptsBeforePhoto + 1);
+			const sentPhotoText = JSON.parse(Buffer.from(prompts.at(-1)!.split(" ")[3], "base64url").toString());
+			expect(sentPhotoText.attachments).toHaveLength(1);
+			expect(sentPhotoText.attachments[0]).toMatchObject({ kind: "photo", mimeType: "image/jpeg" });
+			expect(sentPhotoText.attachments[0].url).toMatch(/^\/uploads\/.+\.jpg$/);
+			// Clip button records a real WebM clip, stops early, uploads, and voice tool_call captures/sends a photo.
+			await button("Clip").click();
+			const stopClip = dialog.getByRole("button", { name: /^Stop clip/ });
+			await stopClip.waitFor();
+			await page.waitForTimeout(300);
+			await stopClip.click();
+			await dialog.locator(".omni-att-chip").filter({ hasText: "Video clip" }).waitFor();
+			await dialog.getByRole("button", { name: "Remove video" }).click();
+			await expect.poll(() => dialog.locator(".omni-att-chip").count()).toBe(0);
+			const promptsBeforeVoiceSnap = prompts.length;
+			bridge({ type: "tool_call", input_id: "u3", tool_call_id: "snap-1", name: "delegate_task", arguments: { message: "Check this label", capture: "photo" } });
+			await expect.poll(() => prompts.length).toBe(promptsBeforeVoiceSnap + 1);
+			const voiceSnapPayload = JSON.parse(Buffer.from(prompts.at(-1)!.split(" ")[3], "base64url").toString());
+			expect(voiceSnapPayload.attachments).toHaveLength(1);
+			expect(voiceSnapPayload.attachments[0]).toMatchObject({ kind: "photo", mimeType: "image/jpeg" });
 			await button("Pause mic").click();
 			await button("Resume mic").waitFor();
 			expect.soft(await preview.isVisible()).toBe(false);

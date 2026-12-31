@@ -5,6 +5,12 @@ export interface OmniConfig {
 	system_prompt: string;
 	tools: unknown[];
 }
+export interface OmniAttachment {
+	url: string;
+	kind: "photo" | "video";
+	filename: string;
+	mimeType: string;
+}
 export interface RelayJob {
 	id: string;
 	title: string;

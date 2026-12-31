@@ -54,6 +54,13 @@ const hoisted = vi.hoisted(() => ({
 	vadDestroy: vi.fn(async () => {}),
 	wakeLock: vi.fn(),
 	transcribe: vi.fn(async () => "transcribed display text"),
+	uploadFile: vi.fn(async (file: File) => ({
+		id: `up-${++hoisted.seq}`,
+		filename: file.name,
+		mimeType: file.type,
+		size: file.size,
+		url: `/uploads/${file.name}`,
+	})),
 	state: {
 		currentProvider: "openai",
 		currentModelId: "work-model",
@@ -168,6 +175,7 @@ vi.mock("../src/client/relay-wake-lock.js", () => ({
 }));
 vi.mock("../src/client/api.js", () => ({
 	transcribeAudio: (...args: unknown[]) => hoisted.transcribe(...args),
+	uploadFile: (file: File, ...rest: unknown[]) => hoisted.uploadFile(file, ...rest),
 }));
 vi.mock("@ricky0123/vad-web", () => ({
 	MicVAD: {
@@ -387,6 +395,7 @@ beforeEach(() => {
 	hoisted.wakeLock.mockClear();
 	hoisted.transcribe.mockReset();
 	hoisted.transcribe.mockResolvedValue("transcribed display text");
+	hoisted.uploadFile.mockClear();
 	FakeSocket.instances = [];
 	FakeAudioContext.instances = [];
 	playedChunks = 0;
@@ -400,6 +409,29 @@ beforeEach(() => {
 	grantPendingPermission = undefined;
 
 	vi.stubGlobal("WebSocket", FakeSocket);
+	vi.stubGlobal(
+		"MediaRecorder",
+		class FakeMediaRecorder {
+			static isTypeSupported = (mime: string) => mime === "video/webm";
+			state: "inactive" | "recording" = "inactive";
+			mimeType: string;
+			ondataavailable: ((ev: { data: Blob }) => void) | null = null;
+			onstop: (() => void) | null = null;
+			onerror: (() => void) | null = null;
+			constructor(_stream: unknown, opts?: { mimeType?: string }) {
+				this.mimeType = opts?.mimeType || "video/webm";
+			}
+			start() {
+				this.state = "recording";
+			}
+			stop() {
+				if (this.state === "inactive") return;
+				this.state = "inactive";
+				this.ondataavailable?.({ data: new Blob(["fake-webm-video"], { type: this.mimeType }) });
+				this.onstop?.();
+			}
+		},
+	);
 	vi.stubGlobal(
 		"AudioContext",
 		class extends FakeAudioContext {
@@ -671,6 +703,118 @@ describe("Omni Assistant lifecycle controls", () => {
 		oldBridge.open();
 		oldBridge.msg({ type: "ready", assistant: true, optional_video_frames: false });
 		expect(a.btn("Camera off").disabled).toBe(true);
+	});
+
+	it("captures photos and video clips via buttons or voice and attaches them to Pi / delegate calls", async () => {
+		const a = await bootOmni();
+		a.frame();
+
+		// Voice capture="photo" while camera is off returns guidance without touching Pi.
+		a.voice!.msg({
+			type: "tool_call",
+			input_id: "u1",
+			tool_call_id: "tc-cam-off",
+			name: "ask_pi",
+			arguments: { message: "Read this label", capture: "photo" },
+		});
+		await flush();
+		expect(a.toolResultsOf(a.voice!)).toHaveLength(1);
+		expect(String(a.toolResultsOf(a.voice!)[0].content)).toMatch(/camera is off/i);
+		expect(a.pi.sent.filter((m) => String(m.text ?? "").includes("omni-call"))).toHaveLength(0);
+
+		// Turn camera on -> Photo and Clip buttons become visible.
+		a.btn("Camera off").onclick?.();
+		await flush();
+		expect(a.btn("Photo").hidden).toBe(false);
+		expect(a.btn("Clip").hidden).toBe(false);
+
+		// 1. Photo button captures, uploads, stages chip, and Ask Pi submits even with empty text.
+		a.btn("Photo").onclick?.();
+		await flush();
+		expect(hoisted.uploadFile).toHaveBeenCalledTimes(1);
+		const formEl = hoisted.elems.find((e) => e.tag === "form")!;
+		formEl.onsubmit?.({ preventDefault() {} });
+		const textPrompt = a.pi.sent.find((m) => String(m.text ?? "").includes("/relay omni-text "));
+		expect(textPrompt).toBeDefined();
+		const decodedText = JSON.parse(
+			Buffer.from(String(textPrompt!.text).split(" ")[3], "base64url").toString("utf8"),
+		);
+		expect(decodedText.attachments).toHaveLength(1);
+		expect(decodedText.attachments[0]).toMatchObject({ kind: "photo", mimeType: "image/jpeg" });
+
+		// 2. Clip button starts recording, tapping Stop clip finishes early, stages clip, and next voice delegate_task attaches it.
+		a.btn("Clip").onclick?.();
+		await flush();
+		const stopClipBtn = hoisted.elems.find(
+			(e) => e.tag === "button" && e.textContent.startsWith("Stop clip"),
+		);
+		expect(stopClipBtn).toBeDefined();
+		stopClipBtn!.onclick?.();
+		await flush();
+		expect(hoisted.uploadFile).toHaveBeenCalledTimes(2);
+		a.voice!.msg({
+			type: "tool_call",
+			input_id: "u1",
+			tool_call_id: "tc-staged-clip",
+			name: "delegate_task",
+			arguments: { message: "Check the blinking light in this clip" },
+		});
+		await flush();
+		const stagedCall = a.pi.sent
+			.filter((m) => String(m.text ?? "").includes("/relay omni-call "))
+			.at(-1)!;
+		const decodedStaged = JSON.parse(
+			Buffer.from(String(stagedCall.text).split(" ")[3], "base64url").toString("utf8"),
+		);
+		expect(decodedStaged.name).toBe("delegate_task");
+		expect(decodedStaged.attachments).toHaveLength(1);
+		expect(decodedStaged.attachments[0]).toMatchObject({ kind: "video", mimeType: "video/webm" });
+
+		// 3. Voice capture="photo" snaps a fresh photo and sends it directly to Pi.
+		a.voice!.msg({
+			type: "tool_call",
+			input_id: "u1",
+			tool_call_id: "tc-voice-photo",
+			name: "delegate_task",
+			arguments: { message: "Look up this part number", capture: "photo" },
+		});
+		await flush();
+		expect(hoisted.uploadFile).toHaveBeenCalledTimes(3);
+		const voicePhotoCall = a.pi.sent
+			.filter((m) => String(m.text ?? "").includes("/relay omni-call "))
+			.at(-1)!;
+		const decodedVoicePhoto = JSON.parse(
+			Buffer.from(String(voicePhotoCall.text).split(" ")[3], "base64url").toString("utf8"),
+		);
+		expect(decodedVoicePhoto.attachments).toHaveLength(1);
+		expect(decodedVoicePhoto.attachments[0]).toMatchObject({ kind: "photo" });
+
+		// 4. Voice capture="video" immediately acknowledges recording to MiniCPM, then uploads and sends to Pi after duration.
+		a.voice!.msg({
+			type: "tool_call",
+			input_id: "u1",
+			tool_call_id: "tc-voice-video",
+			name: "ask_pi",
+			arguments: { message: "Diagnose the beep pattern", capture: "video", duration_seconds: 4 },
+		});
+		await flush();
+		const videoAck = a.toolResultsOf(a.voice!).find((r) => r.tool_call_id === "tc-voice-video");
+		expect(String(videoAck?.content)).toMatch(/Recording a 4-second video clip/i);
+		const callsBeforeEnd = a.pi.sent.filter((m) =>
+			String(m.text ?? "").includes("/relay omni-call "),
+		).length;
+		vi.advanceTimersByTime(4_100);
+		await flush();
+		expect(hoisted.uploadFile).toHaveBeenCalledTimes(4);
+		const callsAfterEnd = a.pi.sent.filter((m) =>
+			String(m.text ?? "").includes("/relay omni-call "),
+		);
+		expect(callsAfterEnd).toHaveLength(callsBeforeEnd + 1);
+		const decodedVoiceVideo = JSON.parse(
+			Buffer.from(String(callsAfterEnd.at(-1)!.text).split(" ")[3], "base64url").toString("utf8"),
+		);
+		expect(decodedVoiceVideo.attachments).toHaveLength(1);
+		expect(decodedVoiceVideo.attachments[0]).toMatchObject({ kind: "video", mimeType: "video/webm" });
 	});
 });
 

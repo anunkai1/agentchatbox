@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
@@ -133,6 +133,64 @@ describe("Omni Assistant in an isolated Pi session", () => {
 		await h.command(call("tool", "bash", { command: "echo invented" }));
 		expect(h.pi.sendUserMessage).not.toHaveBeenCalled();
 		expect(h.acb.stop).not.toHaveBeenCalled();
+	});
+	it("delivers validated photo and video attachments with inline image bytes and disk paths, rejecting traversal", async () => {
+		const uploadsDir = join(root, "uploads");
+		mkdirSync(uploadsDir, { recursive: true });
+		vi.stubEnv("ACB_UPLOADS_DIR", uploadsDir);
+		const photoBytes = Buffer.from([0xff, 0xd8, 0xff, 0xdb, 0x00, 0x01]);
+		writeFileSync(join(uploadsDir, "snap-1.jpg"), photoBytes);
+		writeFileSync(join(uploadsDir, "clip-1.webm"), Buffer.from("webm-bytes"));
+
+		const h = harness();
+		await h.command(start);
+
+		// Photo attachment via omni-call delivers inline ImageContent plus disk path and /uploads/ link.
+		const photoCall = `omni-call p1 ${Buffer.from(JSON.stringify({
+			name: "delegate_task",
+			arguments: { message: "Identify this router", capture: "photo" },
+			attachments: [{ url: "/uploads/snap-1.jpg", kind: "photo", filename: "omni-photo.jpg", mimeType: "image/jpeg" }],
+		})).toString("base64url")}`;
+		await h.command(photoCall);
+		expect(h.pi.sendUserMessage).toHaveBeenCalledTimes(1);
+		const photoMsg = h.pi.sendUserMessage.mock.calls[0][0];
+		expect(Array.isArray(photoMsg)).toBe(true);
+		expect(photoMsg[0].type).toBe("text");
+		expect(photoMsg[0].text).toContain("Identify this router");
+		expect(photoMsg[0].text).toContain("![image: omni-photo.jpg](/uploads/snap-1.jpg)");
+		expect(photoMsg[0].text).toContain(join(uploadsDir, "snap-1.jpg"));
+		expect(photoMsg[1]).toEqual({
+			type: "image",
+			data: photoBytes.toString("base64"),
+			mimeType: "image/jpeg",
+		});
+
+		// Settle first turn so second turn pumps cleanly.
+		h.hooks.get("message_end")!({ message: { role: "assistant", content: "Looks like a MikroTik." } });
+		h.hooks.get("agent_settled")!({}, h.ctx);
+
+		// Video clip via omni-text with empty text uses fallback prompt and passes disk path.
+		const videoText = `omni-text v1 ${Buffer.from(JSON.stringify({
+			text: "",
+			attachments: [{ url: "/uploads/clip-1.webm", kind: "video", filename: "omni-clip.webm", mimeType: "video/webm" }],
+		})).toString("base64url")}`;
+		await h.command(videoText);
+		expect(h.pi.sendUserMessage).toHaveBeenCalledTimes(2);
+		const videoMsg = h.pi.sendUserMessage.mock.calls[1][0];
+		expect(typeof videoMsg).toBe("string");
+		expect(videoMsg).toContain("Inspect the attached video clip.");
+		expect(videoMsg).toContain("[file: omni-clip.webm](/uploads/clip-1.webm)");
+		expect(videoMsg).toContain(join(uploadsDir, "clip-1.webm"));
+
+		// Path traversal attachment URLs are rejected.
+		const badCall = `omni-call bad1 ${Buffer.from(JSON.stringify({
+			name: "ask_pi",
+			arguments: { message: "Read secret" },
+			attachments: [{ url: "/uploads/../secret.jpg", kind: "photo", filename: "s.jpg", mimeType: "image/jpeg" }],
+		})).toString("base64url")}`;
+		await h.command(badCall);
+		expect(h.pi.sendUserMessage).toHaveBeenCalledTimes(2);
+		expect(result(h).text).toContain("Invalid attachment upload URL");
 	});
 	it("uses Relay workers, surfaces reports, guards all report-triggered tools and requires explicit cancellation", async () => {
 		const h = harness();

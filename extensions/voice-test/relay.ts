@@ -15,7 +15,14 @@ import {
 	writeDelegation,
 } from "../delegate/lib.js";
 import { VOICE_MODEL, VOICE_PROVIDER, voicePayload } from "./lib.js";
-import { explicitJobStop, omniCall, omniConfig, omniInstructions, omniResult } from "./omni.js";
+import {
+	explicitJobStop,
+	omniCall,
+	omniConfig,
+	omniInstructions,
+	omniResult,
+	parseOmniAttachments,
+} from "./omni.js";
 import { RelayVoiceJournal } from "./relay-voice.js";
 
 export const RELAY_STATE = "acb-relay-state";
@@ -256,16 +263,26 @@ export default function registerRelay(pi: ExtensionAPI, acb = new AcbSessions())
 					if (state.omni && action === "omni-text") {
 						const encoded = words.join("");
 						if (!/^[A-Za-z0-9_-]{1,24000}$/.test(encoded)) throw new Error("Invalid Omni message");
-						voice.submit(
-							ctx,
-							id,
-							JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")).text,
-						);
+						const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as {
+							text?: unknown;
+							attachments?: unknown;
+						};
+						const attachments = parseOmniAttachments(payload.attachments);
+						const rawText = typeof payload.text === "string" ? payload.text.trim() : "";
+						const fallbackText =
+							attachments.length === 1
+								? attachments[0].kind === "photo"
+									? "Inspect the attached photo."
+									: "Inspect the attached video clip."
+								: attachments.length > 1
+									? "Inspect the attached media."
+									: "";
+						voice.submit(ctx, id, rawText || fallbackText, undefined, attachments);
 					} else if (state.omni && action === "omni-call") {
 						try {
 							const call = omniCall(words.join(""));
 							if ("local" in call) return omniResult(ctx, id, call.local);
-							voice.submit(ctx, id, call.request, call.tool);
+							voice.submit(ctx, id, call.request, call.tool, call.attachments);
 						} catch (error) {
 							omniResult(ctx, id, error instanceof Error ? error.message : String(error));
 						}
