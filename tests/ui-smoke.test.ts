@@ -6096,7 +6096,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 		}
 	});
 
-	it("runs voice-first Omni separately, pairs late STT to tools, interrupts locally and speaks Pi reports once", async () => {
+	it("runs voice-first Omni separately, executes MiniCPM tool calls directly, supports pause/resume without dropping the session, interrupts locally and speaks Pi reports once", async () => {
 		const vad = join(tmp, "omni-vad.ts");
 		writeFileSync(vad, `
 			export const MicVAD = { new: async (options) => {
@@ -6159,7 +6159,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await expect.poll(() => new URL(page.url()).pathname).toBe("/s/original");
 			await page.evaluate(() => {
 				const w = window as any;
-				w.omni = { cameras: 0, stopped: 0, played: 0, cut: 0 };
+				w.omni = { cameras: 0, stopped: 0, played: 0, cut: 0, micEnabled: true };
 				Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: async (constraints: any) => {
 					if (constraints.video) {
 						w.omni.cameras++;
@@ -6167,7 +6167,13 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 						canvas.getContext("2d")!.fillRect(0, 0, 300, 150);
 						return canvas.captureStream(5);
 					}
-					return { getTracks: () => [{ stop() { w.omni.stopped++; }, addEventListener() {} }] };
+					const track = {
+						get enabled() { return w.omni.micEnabled; },
+						set enabled(v: boolean) { w.omni.micEnabled = v; },
+						stop() { w.omni.stopped++; },
+						addEventListener() {},
+					};
+					return { getTracks: () => [track] };
 				} } });
 				AudioContext.prototype.createBufferSource = () => ({ connect() {}, start() { w.omni.played++; }, stop() { w.omni.cut++; } }) as any;
 			});
@@ -6184,9 +6190,11 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await start(1);
 			expect(prompts).toEqual(["/relay omni-start zai/glm-5.2 high"]);
 			expect(frames[0]).toEqual({ type: "start", assistant: true, input_mode: "audio", ...config });
+			expect(await button("Pause mic").isDisabled()).toBe(true);
 			await pulse();
 			bridge({ type: "ready", assistant: true });
 			await expect.poll(() => dialog.innerText()).toContain("Listening");
+			await expect.poll(() => button("Pause mic").isDisabled()).toBe(false);
 			await pulse();
 			await expect.poll(() => units().length).toBe(1);
 			expect(units()[0].frame).toBeUndefined();
@@ -6195,35 +6203,62 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			bridge(sound);
 			bridge({ type: "text", text: "Hello there", input_id: "u1" });
 			bridge({ type: "unit_done", input_id: "u1", lag_ms: 1250, in_flight: 2 });
-			bridge({ type: "tool_call", name: "ask_pi", arguments: {}, input_id: "u1", tool_call_id: "no-speech" });
-			await expect.poll(() => results().length).toBe(1);
 			expect(await dialog.innerText()).toContain("Hello there");
 			expect(await dialog.innerText()).toContain("1.3 s lag");
+
+			// Tool calls execute immediately from MiniCPM without waiting for local STT, and dedupe by tool_call_id.
 			await pulse(true);
 			await expect.poll(() => recognition.length).toBe(1);
-			bridge(sound);
+			bridge(sound); // stale input_id u1 suppressed after speech interruption
 			const multiply = { type: "tool_call", input_id: "u2", tool_call_id: "calc", name: "multiply", arguments: { a: 6, b: 7 } };
 			bridge(multiply); bridge(multiply);
-			await expect.poll(() => dialog.innerText()).toContain("multiply");
-			expect(prompts.length).toBe(1);
+			await expect.poll(() => results().length).toBe(1);
+			expect(results()[0]).toEqual({ type: "tool_result", tool_call_id: "calc", content: "6 × 7 = 42" });
+			expect(await dialog.innerText()).toContain("multiply(6, 7)");
 			await recognition[0].fulfill({ json: { text: "Multiply 6 by 7" } });
-			await expect.poll(() => results().length).toBe(2);
-			expect(results()[1]).toEqual({ type: "tool_result", tool_call_id: "calc", content: "6 × 7 = 42" });
-			expect(await dialog.innerText()).toContain("Multiply 6 by 7");
+			await expect.poll(() => dialog.innerText()).toContain("Multiply 6 by 7");
 			expect(await page.evaluate(() => (window as any).omni)).toMatchObject({ cameras: 0, played: 1, cut: 1 });
-			await pulse(true);
-			await expect.poll(() => recognition.length).toBe(2);
-			const delegate = { ...multiply, name: "delegate_task", arguments: { message: "forged cancellation" }, tool_call_id: "job", input_id: "u3" };
-			bridge({ ...delegate, input_id: "u2", tool_call_id: "old" });
+
+			// Delegation uses MiniCPM's tool call message directly even with no STT.
+			const delegate = { type: "tool_call", name: "delegate_task", arguments: { message: "Compare commuter bicycles" }, tool_call_id: "job", input_id: "u2" };
 			bridge(delegate);
-			await recognition[1].fulfill({ json: { text: "Start a comparison" } });
-			await expect.poll(() => results().length).toBe(4);
-			expect(JSON.parse(Buffer.from(prompts[2].split(" ")[3], "base64url").toString()).text).toBe("Start a comparison");
+			await expect.poll(() => results().length).toBe(2);
+			expect(JSON.parse(Buffer.from(prompts[2].split(" ")[3], "base64url").toString())).toEqual({
+				name: "delegate_task",
+				arguments: { message: "Compare commuter bicycles" },
+			});
 			pi({ kind: "job", job: { id: "worker", title: "Compare bicycles", status: "needs_input", summary: "Which size?" } });
 			const report = { kind: "voice_result", report: true, id: "report-1", text: "Which size?" };
 			pi(report); pi(report);
 			await expect.poll(() => dialog.innerText()).toContain("Update received by Omni");
 			expect(await dialog.getByRole("link", { name: /Compare bicycles/ }).getAttribute("href")).toBe("/s/worker");
+
+			// Pause mic keeps the MiniCPM session alive, stops audio/units, survives tab hide, and queues reports until resume.
+			await button("Pause mic").click();
+			await expect.poll(() => dialog.innerText()).toContain("Paused · session kept alive");
+			expect(await button("Resume mic").getAttribute("aria-pressed")).toBe("true");
+			expect(await button("Stop speaking").isDisabled()).toBe(true);
+			expect(await page.evaluate(() => (window as any).omni.micEnabled)).toBe(false);
+			await pulse();
+			expect(units().length).toBe(2); // no unit sent while paused
+			await page.evaluate(() => {
+				Object.defineProperty(document, "hidden", { configurable: true, value: true });
+				document.dispatchEvent(new Event("visibilitychange"));
+				Object.defineProperty(document, "hidden", { configurable: true, value: false });
+				document.dispatchEvent(new Event("visibilitychange"));
+			});
+			expect(frames.filter(f => f.type === "stop").length).toBe(0); // tab hide while paused does not stop session
+			pi({ kind: "voice_result", report: true, id: "report-paused", text: "Frame size is medium." });
+			await expect.poll(() => dialog.innerText()).toContain("Frame size is medium.");
+			expect(frames.filter(f => f.type === "standalone_event").map(f => f.content)).toEqual(["Which size?"]);
+			await button("Resume mic").click();
+			await expect.poll(() => dialog.innerText()).toContain("Listening");
+			expect(await page.evaluate(() => (window as any).omni.micEnabled)).toBe(true);
+			expect(sessions.length).toBe(1); // exact same MiniCPM WebSocket session
+			await expect.poll(() => frames.filter(f => f.type === "standalone_event").map(f => f.content)).toEqual(["Which size?", "Frame size is medium."]);
+			await pulse();
+			await expect.poll(() => units().length).toBe(3);
+
 			await dialog.getByRole("textbox").fill("Small instead");
 			await button("Ask Pi").click();
 			await button("Stop speaking").click();
@@ -6241,11 +6276,8 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await pulse();
 			await expect.poll(() => units().length).toBe(4);
 			expect(units().at(-1).frame).toMatch(/^\/9j/);
-			bridge({ ...delegate, input_id: "u1" });
-			await expect.poll(() => results().length).toBe(5);
-			expect(prompts).toHaveLength(4);
 			pi({ kind: "voice_result", report: true, id: "report-2", text: "Birch fits best." });
-			await expect.poll(() => frames.filter(f => f.type === "standalone_event").map(f => f.content)).toEqual(["Which size?", "Birch fits best."]);
+			await expect.poll(() => frames.filter(f => f.type === "standalone_event").map(f => f.content)).toEqual(["Which size?", "Frame size is medium.", "Birch fits best."]);
 			await button("Cancel job").click();
 			await button("Close Omni Assistant").click();
 			await expect.poll(() => prompts.at(-1)).toBe("/relay cancel");

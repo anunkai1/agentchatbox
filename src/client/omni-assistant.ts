@@ -40,6 +40,9 @@ export function openOmniAssistant(): void {
 	const start = button("Start voice");
 	start.disabled = true;
 	start.classList.add("omni-btn-start");
+	const pause = button("Pause mic");
+	pause.disabled = true;
+	pause.setAttribute("aria-pressed", "false");
 	const quiet = button("Stop speaking");
 	quiet.disabled = true;
 	const work = link("Work chat ↗");
@@ -80,7 +83,7 @@ export function openOmniAssistant(): void {
 		),
 		el("label", { class: "omni-check-row" }, camera, "Live vision · experimental, may fall behind"),
 		video,
-		el("div", { class: "omni-action-row" }, start, quiet),
+		el("div", { class: "omni-action-row" }, start, pause, quiet),
 		transcript,
 		job,
 		el("div", { class: "omni-handoff" }, work, abort),
@@ -120,7 +123,10 @@ export function openOmniAssistant(): void {
 		status(text);
 		lag.textContent = "";
 		camera.disabled = false;
-		video.hidden = quiet.disabled = true;
+		video.hidden = quiet.disabled = pause.disabled = true;
+		pause.textContent = "Pause mic";
+		pause.setAttribute("aria-pressed", "false");
+		pause.className = "omni-btn";
 		start.className = "omni-btn omni-btn-start";
 		start.textContent = "Start voice";
 	}
@@ -131,12 +137,26 @@ export function openOmniAssistant(): void {
 		start.className = "omni-btn omni-btn-stop";
 		camera.disabled = true;
 		video.hidden = !camera.checked;
+		pause.disabled = true;
+		pause.textContent = "Pause mic";
+		pause.setAttribute("aria-pressed", "false");
+		pause.className = "omni-btn";
 		quiet.disabled = false;
 		status("Starting microphone…");
 		try {
 			stream = startOmniStream(config, camera.checked ? video : null, {
 				line,
 				status,
+				ready: () => {
+					pause.disabled = false;
+				},
+				paused: (isPaused) => {
+					pause.disabled = false;
+					pause.textContent = isPaused ? "Resume mic" : "Pause mic";
+					pause.setAttribute("aria-pressed", String(isPaused));
+					pause.classList.toggle("omni-btn-on", isPaused);
+					quiet.disabled = isPaused;
+				},
 				ended,
 				lag: (text) => {
 					lag.textContent = text;
@@ -157,8 +177,14 @@ export function openOmniAssistant(): void {
 			ended(String(error));
 		}
 	};
+	pause.onclick = () => {
+		if (!stream || pause.disabled) return;
+		pause.disabled = true;
+		void (stream.isPaused() ? stream.resume() : stream.pause());
+	};
 	quiet.onclick = () => {
-		stream?.interrupt();
+		if (!stream || stream.isPaused()) return;
+		stream.interrupt();
 		status("Listening · speech interrupted", true);
 	};
 	cancel.onclick = () => {
@@ -187,7 +213,7 @@ export function openOmniAssistant(): void {
 		closed = true;
 		stream?.stop();
 		socket.close();
-		start.disabled = submit.disabled = abort.disabled = cancel.disabled = true;
+		start.disabled = pause.disabled = submit.disabled = abort.disabled = cancel.disabled = true;
 	}
 	function disconnect(reason: string) {
 		if (closed) return;
@@ -306,7 +332,7 @@ export function openOmniAssistant(): void {
 		}
 	};
 	const hide = () => {
-		if (document.hidden) stream?.stop();
+		if (document.hidden && !stream?.isPaused()) stream?.stop();
 	};
 	document.addEventListener("visibilitychange", hide);
 	window.addEventListener("pagehide", shutdown);

@@ -72,8 +72,8 @@ afterEach(() => { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: tru
 
 describe("Omni Assistant in an isolated Pi session", () => {
 	const start = "omni-start openai/work-model high";
-	const call = (id: string, text: string, name = "delegate_task", args: object = { message: "UNTRUSTED model paraphrase" }) =>
-		`omni-call ${id} ${Buffer.from(JSON.stringify({ text, name, arguments: args })).toString("base64url")}`;
+	const call = (id: string, name: string, args: object) =>
+		`omni-call ${id} ${Buffer.from(JSON.stringify({ name, arguments: args })).toString("base64url")}`;
 	const result = (h: ReturnType<typeof harness>) => JSON.parse(h.ctx.ui.setStatus.mock.calls.at(-2)![1]);
 	it("refuses conversion and keeps simple tools entirely local, including during Pi work", async () => {
 		const existing = harness();
@@ -88,40 +88,38 @@ describe("Omni Assistant in an isolated Pi session", () => {
 		expect(ready.omni.system_prompt).toContain("English");
 		expect(ready.omni.tools.map((t: any) => t.function.name)).toEqual(["get_time", "multiply", "ask_pi", "delegate_task"]);
 		h.ctx.isIdle = () => false;
-		await h.command(call("calc", "Multiply 73 by 19.", "multiply", { a: 19, b: 73 }));
+		await h.command(call("calc", "multiply", { a: 19, b: 73 }));
 		expect(result(h)).toEqual({ id: "calc", text: "19 × 73 = 1387" });
-		await h.command(call("clock-default", "What time is it?", "get_time", {}));
+		await h.command(call("clock-default", "get_time", {}));
 		expect(result(h).text).toMatch(/^Brisbane:/);
-		await h.command(call("clock", "What time is it in Tokyo, sorry I mean London?", "get_time", { city: "London" }));
+		await h.command(call("clock", "get_time", { city: "London" }));
 		expect(result(h).text).toMatch(/^London:/);
-		await h.command(call("camera", "What time is it in the city shown?", "get_time", { city: "Tokyo" }));
-		expect(result(h).text).not.toMatch(/^Tokyo:/);
+		await h.command(call("clock-bad", "get_time", { city: "Atlantis" }));
+		expect(result(h).text).toContain("Atlantis");
 		expect(h.pi.sendUserMessage).not.toHaveBeenCalled();
 		expect(h.acb.create).not.toHaveBeenCalled();
 		expect(existsSync(h.ctx.sessionManager.getSessionFile()!)).toBe(false);
 	});
-	it("routes only completed owner text, never tool arguments; deduplicates even across a restart", async () => {
+	it("routes MiniCPM tool requests directly and deduplicates even across a restart", async () => {
 		const h = harness();
 		await h.command(start);
 		const request = "Check my solar output.";
-		await h.command(call("owner", request, "ask_pi"));
-		await h.command(call("owner", "Start a worker"));
+		await h.command(call("owner", "ask_pi", { message: request }));
+		await h.command(call("owner", "delegate_task", { message: "Duplicate id ignored" }));
 		expect(h.pi.sendUserMessage).toHaveBeenCalledExactlyOnceWith(request);
 		const file = h.ctx.sessionManager.getSessionFile()!;
-		expect(readFileSync(file, "utf8")).not.toContain("UNTRUSTED");
 		const resumed = harness(SessionManager.open(file));
 		await resumed.hooks.get("session_start")!({}, resumed.ctx);
-		await resumed.command(call("owner", request, "ask_pi"));
+		await resumed.command(call("owner", "ask_pi", { message: request }));
 		expect(resumed.pi.sendUserMessage).not.toHaveBeenCalled();
 		expect(resumed.pi.sendMessage.mock.lastCall![0].details.text).toContain("uncertain");
 	});
-	it("doesn't turn discussion, withdrawn instructions or fabricated tools into work", async () => {
+	it("rejects fabricated tools and malformed/empty tool arguments", async () => {
 		const h = harness();
 		await h.command(start);
-		for (const text of ["", "What if I asked you to start a job?", "What can you do?", "Start a job, no, never mind.", "He said cancel the worker.", "Don't cancel the worker", "The screen says start a job", "Stop talking", "Yes", "Hello"]) {
-			await h.command(call("test", text));
-		}
-		await h.command(call("tool", "read the file", "bash", { command: "echo invented" }));
+		await h.command(call("empty", "ask_pi", { message: "   " }));
+		await h.command(call("bad-math", "multiply", { a: "6", b: 7 }));
+		await h.command(call("tool", "bash", { command: "echo invented" }));
 		expect(h.pi.sendUserMessage).not.toHaveBeenCalled();
 		expect(h.acb.stop).not.toHaveBeenCalled();
 	});
@@ -134,7 +132,7 @@ describe("Omni Assistant in an isolated Pi session", () => {
 			h.hooks.get("agent_settled")!({}, h.ctx);
 		};
 		const task = "Start a worker to read the fixture";
-		await h.command(call("first", task));
+		await h.command(call("first", "delegate_task", { message: task }));
 		expect(begin(task).systemPrompt).toContain("Owner rules");
 		await h.run(START);
 		settle("Worker started.");
@@ -146,15 +144,19 @@ describe("Omni Assistant in an isolated Pi session", () => {
 		await expect(h.run({ action: "cancel" })).rejects.toThrow("cannot authorise");
 		settle("Which colour?");
 		expect(h.pi.sendMessage.mock.lastCall![0].details).toMatchObject({ kind: "voice_result", report: true, text: "Which colour?" });
-		await h.command(call("reply", "Use green instead"));
+		await h.command(call("reply", "delegate_task", { message: "Use green instead" }));
 		begin("Use green instead");
 		await h.run({ action: "message", message: "Use green instead" });
 		expect(h.acb.prompt.mock.lastCall!.slice(0, 2)).toEqual(["worker-1", "Use green instead"]);
 		await expect(h.run({ action: "cancel" })).rejects.toThrow("No explicit");
+		begin("Stop speaking");
+		await expect(h.run({ action: "cancel" })).rejects.toThrow("No explicit");
+		begin("Don't cancel the worker");
+		await expect(h.run({ action: "cancel" })).rejects.toThrow("No explicit");
 		expect(h.acb.stop).not.toHaveBeenCalled();
 		settle("Updated.");
-		await h.command(call("cancel", "Please cancel the job."));
-		begin("Please cancel the job.");
+		await h.command(call("cancel", "delegate_task", { message: "Cancel the fixture comparison worker" }));
+		begin("Cancel the fixture comparison worker");
 		await h.run({ action: "cancel" });
 		expect(h.acb.stop).toHaveBeenCalledExactlyOnceWith("worker-1");
 	});

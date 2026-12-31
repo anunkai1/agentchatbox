@@ -1,7 +1,7 @@
 /** One disposable MiniCPM connection. No job ownership, retries or chat history. */
 import type { OmniConfig } from "../shared/relay.js";
 import { transcribeAudio } from "./api.js";
-import { captureConversation } from "./conversation-capture.js";
+import { type ConversationCapture, captureConversation } from "./conversation-capture.js";
 import { uuid } from "./dom.js";
 import { cameraJpeg, OmniSpeaker, u8ToB64 } from "./omni-media.js";
 import { createRelayWakeLock } from "./relay-wake-lock.js";
@@ -11,21 +11,31 @@ interface ToolCall {
 	name: string;
 	arguments: unknown;
 }
-interface Turn {
-	id: string;
-	lastSpeech: number;
-	ended: boolean;
-	text?: string;
-	proposal?: { call: ToolCall; unit: number };
-	used?: boolean;
-}
 interface View {
 	status(text: string, live: boolean): void;
 	lag(text: string): void;
 	line(label: string, text: string): HTMLElement;
 	delta(text: string): void;
 	request(id: string, payload: object, reply: (text: string) => void): void;
+	ready?(): void;
+	paused?(paused: boolean): void;
 	ended(reason: string): void;
+}
+
+function describeTool(call: ToolCall): string {
+	const args =
+		call.arguments && typeof call.arguments === "object"
+			? (call.arguments as Record<string, unknown>)
+			: undefined;
+	if (call.name === "get_time")
+		return `get_time(${typeof args?.city === "string" && args.city.trim() ? args.city.trim() : "Brisbane"})`;
+	if (call.name === "multiply" && typeof args?.a === "number" && typeof args?.b === "number")
+		return `multiply(${args.a}, ${args.b})`;
+	if (typeof args?.message === "string" && args.message.trim()) {
+		const msg = args.message.trim();
+		return `${call.name}: ${msg.length > 160 ? `${msg.slice(0, 157)}…` : msg}`;
+	}
+	return call.name;
 }
 
 export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | null, view: View) {
@@ -37,12 +47,16 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 	const canvas = document.createElement("canvas");
 	const calls = new Set<string>();
 	const events = new Set<string>();
+	const queuedReports: string[] = [];
 	const pcm = new Float32Array(16000);
 	let offset = 0;
 	let sent = 0;
+	let lastSpeech = 1;
 	let audibleFrom = 1;
 	let ready = false;
-	let turn: Turn | undefined;
+	let paused = false;
+	let pauseBusy = false;
+	let capture: ConversationCapture | undefined;
 	let socket: WebSocket | undefined;
 	let camera: MediaStream | undefined;
 
@@ -55,7 +69,8 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 		send({ type: "stop" });
 		controller.abort();
 		ready = false;
-		turn = undefined;
+		paused = false;
+		queuedReports.length = 0;
 		speaker.stop();
 		socket?.close();
 		camera?.getTracks().forEach((track) => {
@@ -69,59 +84,77 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 	}
 	const fail = (error: unknown) => stop(error instanceof Error ? error.message : String(error));
 	function result(call: ToolCall, content: string) {
+		if (!paused && audibleFrom === Infinity) audibleFrom = sent + 1;
 		send({ type: "tool_result", tool_call_id: call.tool_call_id, content });
-	}
-	function retire() {
-		if (turn?.proposal) result(turn.proposal.call, "Speech changed. No action taken.");
-		turn = undefined;
 	}
 	function interrupt() {
 		speaker.stop();
 		audibleFrom = Infinity;
-		retire();
 	}
-	function dispatch(owner: Turn) {
-		if (owner !== turn || !owner.proposal || owner.text === undefined) return;
-		const { call, unit } = owner.proposal;
-		owner.proposal = undefined;
-		if (!owner.text || unit < owner.lastSpeech) {
-			result(call, "No matching completed speech. Nothing submitted.");
-			return;
-		}
-		owner.used = true;
-		view.request(
-			owner.id,
-			{ text: owner.text, name: call.name, arguments: call.arguments },
-			(text) => result(call, text),
-		);
-	}
-	function propose(unit: number, call: ToolCall) {
+	function handleToolCall(call: ToolCall) {
 		if (!call.tool_call_id || calls.has(call.tool_call_id)) return;
 		calls.add(call.tool_call_id);
-		// The bridge labels *generation units*, including trailing silence. Only
-		// associate a proposal with the final speech unit or its immediate tail.
-		// Never use wall time (vision can be many seconds behind), a previous
-		// transcript, a generated reply, or a report as an owner request.
-		if (
-			!turn ||
-			unit < turn.lastSpeech ||
-			unit > turn.lastSpeech + 5 ||
-			turn.proposal ||
-			turn.used
-		) {
-			result(call, "No matching current speech or already handled. Do not repeat.");
-			view.line("Ignored", `${call.name} · no matching unused speech`);
-			return;
+		view.line("Tool", describeTool(call));
+		view.request(uuid(), { name: call.name, arguments: call.arguments }, (text) =>
+			result(call, text),
+		);
+	}
+	function sendReport(content: string) {
+		if (!ready || signal.aborted) return;
+		if (audibleFrom === Infinity) audibleFrom = sent + 1;
+		const event_id = uuid();
+		events.add(event_id);
+		send({
+			type: "standalone_event",
+			event_id,
+			content:
+				content.length > 600 ? `${content.slice(0, 560)}… See work chat for details.` : content,
+		});
+	}
+	async function setPaused(next: boolean) {
+		if (signal.aborted || !ready || !capture || pauseBusy || paused === next) return;
+		pauseBusy = true;
+		try {
+			if (next) {
+				paused = true;
+				offset = 0;
+				speaker.stop();
+				audibleFrom = sent + 1;
+				capture.discard();
+				camera?.getVideoTracks().forEach((track) => {
+					track.enabled = false;
+				});
+				await capture.pause();
+				wake(false);
+				if (!signal.aborted) {
+					view.status("Paused · session kept alive", false);
+					view.paused?.(true);
+				}
+			} else {
+				camera?.getVideoTracks().forEach((track) => {
+					track.enabled = true;
+				});
+				await capture.resume();
+				if (signal.aborted) return;
+				paused = false;
+				audibleFrom = sent + 1;
+				wake(true);
+				view.status("Listening", true);
+				view.paused?.(false);
+				const pending = queuedReports.splice(0);
+				for (const content of pending) sendReport(content);
+			}
+		} catch (error) {
+			fail(error);
+		} finally {
+			pauseBusy = false;
 		}
-		turn.proposal = { call, unit };
-		view.line("Tool", call.name);
-		dispatch(turn);
 	}
 	function frame(samples: Float32Array, speech: boolean) {
-		if (!ready) return;
+		if (!ready || paused) return;
 		try {
 			for (let i = 0; i < samples.length; ) {
-				if (speech && turn && !turn.ended) turn.lastSpeech = sent + 1;
+				if (speech) lastSpeech = sent + 1;
 				const count = Math.min(pcm.length - offset, samples.length - i);
 				pcm.set(samples.subarray(i, i + count), offset);
 				offset += count;
@@ -164,30 +197,25 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 			video.srcObject = camera;
 			await video.play();
 		}
-		await captureConversation(
+		capture = await captureConversation(
 			() => {
-				if (!ready) return;
+				if (!ready || paused) return;
 				interrupt();
-				turn = { id: uuid(), lastSpeech: Math.max(1, sent + (offset ? 1 : 0)), ended: false };
+				lastSpeech = Math.max(1, sent + (offset ? 1 : 0));
 				view.status("Hearing you…", true);
 			},
 			(segment) => {
-				// Freeze this segment before starting recognition. A new onset revokes
-				// proposals but must never concatenate two distinct owner requests.
-				if (!segment.accept() || !ready || !turn) return;
-				const owner = turn;
-				owner.ended = true;
-				audibleFrom = owner.lastSpeech;
+				// Local STT is display-only; MiniCPM executes tool calls directly.
+				if (!segment.accept() || !ready || paused) return;
+				audibleFrom = lastSpeech;
 				view.status("Listening", true);
-				const row = view.line("You", "Transcribing locally…");
+				const row = view.line("You", "Transcribing…");
 				void transcribeAudio(segment.audio, "speech.wav", signal)
 					.then((text) => text.trim())
 					.catch(() => "")
 					.then((text) => {
-						row.textContent =
-							text || (signal.aborted ? "Stopped" : "No transcript · no tools submitted");
-						owner.text = text;
-						dispatch(owner);
+						if (text) row.textContent = text;
+						else row.parentElement?.remove();
 					});
 			},
 			fail,
@@ -196,7 +224,6 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 				signal,
 				context,
 				onFrame: frame,
-				onOnset: retire,
 				onInterrupted: () => stop("Microphone interrupted"),
 			},
 		);
@@ -222,13 +249,14 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 				if (ev.type === "error" || ev.type === "upstream_closed")
 					return stop(ev.message || ev.reason || "Server4 disconnected");
 				if (ev.type === "status" && typeof ev.message === "string")
-					return view.status(ev.message, ready);
+					return view.status(ev.message, ready && !paused);
 				if (ev.type === "ready") {
 					if (ev.assistant !== true)
 						return stop("Bridge lacks Omni Assistant support. No audio sent.");
 					ready = true;
 					wake(true);
 					view.status("Listening", true);
+					view.ready?.();
 					return;
 				}
 				if (!ready) return;
@@ -237,14 +265,11 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 					return;
 				}
 				const unit = /^u[1-9]\d*$/.test(ev.input_id) ? Number(ev.input_id.slice(1)) : 0;
-				if (!unit || unit > sent) {
-					if (ev.type === "tool_call") propose(0, ev);
-					return;
-				}
+				if (!unit || unit > sent) return;
 				if (ev.type === "unit_done" && typeof ev.lag_ms === "number")
 					view.lag(`${(ev.lag_ms / 1000).toFixed(1)} s lag · ${ev.in_flight ?? 0} in flight`);
-				if (ev.type === "tool_call") propose(unit, ev);
-				if (unit < audibleFrom) return;
+				if (ev.type === "tool_call") handleToolCall(ev);
+				if (paused || unit < audibleFrom) return;
 				if (ev.type === "audio" && typeof ev.audio === "string")
 					speaker.play(context, ev.audio, ev.sample_rate ?? 24000);
 				if (ev.type === "text" && typeof ev.text === "string") view.delta(ev.text);
@@ -257,20 +282,17 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 	return {
 		stop,
 		interrupt,
+		pause: () => setPaused(true),
+		resume: () => setPaused(false),
+		isPaused: () => paused,
 		report(content: string) {
-			if (!ready) return;
-			if (!turn || turn.ended) {
-				retire();
-				if (audibleFrom === Infinity) audibleFrom = sent + 1;
+			if (!ready || signal.aborted) return;
+			if (paused) {
+				if (queuedReports.length >= 8) queuedReports.shift();
+				queuedReports.push(content);
+				return;
 			}
-			const event_id = uuid();
-			events.add(event_id);
-			send({
-				type: "standalone_event",
-				event_id,
-				content:
-					content.length > 600 ? `${content.slice(0, 560)}… See work chat for details.` : content,
-			});
+			sendReport(content);
 		},
 	};
 }
