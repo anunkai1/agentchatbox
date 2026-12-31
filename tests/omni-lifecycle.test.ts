@@ -603,6 +603,51 @@ describe("Omni Assistant Android reliability regressions", () => {
 		expect(a.statusEl().textContent).not.toMatch(/Listening/i);
 	});
 
+	it("1b. hide immediately after tapping Pause mic (before suspend resolves) preserves muted stream and resumes cleanly", async () => {
+		const a = await bootOmni({ camera: true });
+		const context = a.ctx();
+		const suspendDeferred = Promise.withResolvers<void>();
+		context.suspendImpl = () => suspendDeferred.promise;
+
+		a.btn("Pause mic").onclick?.();
+		expect(a.tracks().every((t) => !t.enabled && !t.stopped)).toBe(true);
+
+		// Fast Android app-switch before AudioContext.suspend() resolves.
+		a.setHidden(true);
+		a.frame();
+		expect(a.voice!.readyState).toBe(FakeSocket.OPEN);
+		expect(a.unitsOf(a.voice!)).toHaveLength(0);
+		expect(a.tracks().every((t) => !t.enabled && !t.stopped)).toBe(true);
+		a.relay(a.pi, {
+			kind: "voice_result",
+			report: true,
+			id: "fast-hide",
+			text: "queued-while-pausing",
+		});
+
+		// Suspend resolves while still hidden.
+		context.state = "suspended";
+		suspendDeferred.resolve();
+		await flush();
+		a.frame();
+		expect(a.voice!.readyState).toBe(FakeSocket.OPEN);
+		expect(a.unitsOf(a.voice!)).toHaveLength(0);
+		expect(a.eventsOf(a.voice!)).toHaveLength(0);
+		expect(a.tracks().every((t) => !t.enabled && !t.stopped)).toBe(true);
+		expect(a.btn("Resume mic").disabled).toBe(false);
+
+		// Return to foreground and resume.
+		a.setHidden(false);
+		a.btn("Resume mic").onclick?.();
+		await flush();
+		expect(a.tracks().every((t) => t.enabled && !t.stopped)).toBe(true);
+		expect(context.state).toBe("running");
+		expect(a.statusEl().textContent).toBe("Listening");
+		expect(a.eventsOf(a.voice!).map((e) => e.content)).toEqual(["queued-while-pausing"]);
+		a.frame();
+		expect(a.unitsOf(a.voice!)).toHaveLength(1);
+	});
+
 	it("2a. stuck AudioContext.resume during Resume times out cleanly, stops tracks, and ignores late completion", async () => {
 		const a = await bootOmni({ camera: true });
 		a.btn("Pause mic").onclick?.();

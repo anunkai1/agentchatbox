@@ -69,8 +69,7 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 	let lastSpeech = 1;
 	let audibleFrom = 1;
 	let ready = false;
-	let paused = false;
-	let pauseBusy = false;
+	let pauseState: "active" | "pausing" | "paused" | "resuming" = "active";
 	let omittedReports = 0;
 	let socketStartedAt = 0;
 	let lastBootProgressAt = 0;
@@ -93,7 +92,7 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 			watchdog = undefined;
 		}
 		ready = false;
-		paused = false;
+		pauseState = "active";
 		queuedReports.length = 0;
 		omittedReports = 0;
 		unackedUnits.clear();
@@ -121,7 +120,7 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 		stop(error instanceof Error ? error.message : String(error));
 	};
 	function result(call: ToolCall, content: string) {
-		if (!paused && audibleFrom === Infinity) audibleFrom = sent + 1;
+		if (pauseState === "active" && audibleFrom === Infinity) audibleFrom = sent + 1;
 		send({ type: "tool_result", tool_call_id: call.tool_call_id, content });
 	}
 	function interrupt() {
@@ -149,11 +148,11 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 		});
 	}
 	async function setPaused(next: boolean) {
-		if (signal.aborted || !ready || !capture || pauseBusy || paused === next) return;
-		pauseBusy = true;
+		if (signal.aborted || !ready || !capture) return;
+		if (next ? pauseState !== "active" : pauseState !== "paused") return;
 		try {
 			if (next) {
-				paused = true;
+				pauseState = "pausing";
 				offset = 0;
 				unackedUnits.clear();
 				speaker.stop();
@@ -163,12 +162,13 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 					track.enabled = false;
 				});
 				await capture.pause();
+				if (signal.aborted) return;
+				pauseState = "paused";
 				wake(false);
-				if (!signal.aborted) {
-					view.status("Paused · session kept alive", false);
-					view.paused?.(true);
-				}
+				view.status("Paused · session kept alive", false);
+				view.paused?.(true);
 			} else {
+				pauseState = "resuming";
 				if (document.hidden) {
 					stop();
 					return;
@@ -194,7 +194,7 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 				camera?.getVideoTracks().forEach((track) => {
 					track.enabled = true;
 				});
-				paused = false;
+				pauseState = "active";
 				unackedUnits.clear();
 				audibleFrom = sent + 1;
 				wake(true);
@@ -212,12 +212,10 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 			}
 		} catch (error) {
 			fail(error);
-		} finally {
-			pauseBusy = false;
 		}
 	}
 	function frame(samples: Float32Array, speech: boolean) {
-		if (!ready || paused) return;
+		if (!ready || pauseState !== "active") return;
 		try {
 			for (let i = 0; i < samples.length; ) {
 				if (speech) lastSpeech = sent + 1;
@@ -270,14 +268,14 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 		}
 		capture = await captureConversation(
 			() => {
-				if (!ready || paused) return;
+				if (!ready || pauseState !== "active") return;
 				interrupt();
 				lastSpeech = Math.max(1, sent + (offset ? 1 : 0));
 				view.status("Hearing you…", true);
 			},
 			(segment) => {
 				// Local STT is display-only; MiniCPM executes tool calls directly.
-				if (!segment.accept() || !ready || paused) return;
+				if (!segment.accept() || !ready || pauseState !== "active") return;
 				audibleFrom = lastSpeech;
 				view.status("Listening", true);
 				const row = view.line("You", "Transcribing…");
@@ -323,7 +321,7 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 				}
 				return;
 			}
-			if (paused) return;
+			if (pauseState !== "active") return;
 			const oldest = unackedUnits.values().next().value;
 			if (oldest !== undefined && now - oldest >= VOICE_STALL_MS) {
 				stop("Voice connection stalled.");
@@ -350,7 +348,7 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 						sawBootProgress = true;
 						lastBootProgressAt = Date.now();
 					}
-					return view.status(ev.message, ready && !paused);
+					return view.status(ev.message, ready && pauseState === "active");
 				}
 				if (ev.type === "ready") {
 					if (ev.assistant !== true)
@@ -377,7 +375,7 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 						view.lag(`${(ev.lag_ms / 1000).toFixed(1)} s lag · ${ev.in_flight ?? 0} in flight`);
 				}
 				if (ev.type === "tool_call") handleToolCall(ev);
-				if (paused || unit < audibleFrom) return;
+				if (pauseState !== "active" || unit < audibleFrom) return;
 				if (ev.type === "audio" && typeof ev.audio === "string")
 					speaker.play(context, ev.audio, ev.sample_rate ?? 24000);
 				if (ev.type === "text" && typeof ev.text === "string") view.delta(ev.text);
@@ -392,11 +390,12 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 		interrupt,
 		pause: () => setPaused(true),
 		resume: () => setPaused(false),
-		// Only a settled pause may keep the stream alive while backgrounded.
-		isPaused: () => paused && !pauseBusy,
+		// Pausing mutes mic/camera synchronously so hiding may keep the stream alive;
+		// resuming must still stop on hide so late resume cannot capture in the background.
+		isPaused: () => pauseState === "pausing" || pauseState === "paused",
 		report(content: string) {
 			if (!ready || signal.aborted) return;
-			if (paused) {
+			if (pauseState !== "active") {
 				if (queuedReports.length >= MAX_QUEUED_REPORTS) {
 					queuedReports.shift();
 					omittedReports++;
