@@ -179,20 +179,147 @@ export function startCameraClip(
 	};
 }
 
+const INITIAL_LEAD_SEC = 0.25;
+const MAX_LEAD_SEC = 0.75;
+const MIN_HEADROOM_SEC = 0.02;
+const TURN_GAP_SEC = 2.5;
+const UNDERRUN_STEP_SEC = 0.15;
+const HEALTHY_HEADROOM_SEC = 0.12;
+const SMOOTH_DECAY_AFTER = 6;
+const DECAY_STEP_SEC = 0.04;
+const RAMP_SEC = 0.004;
+const STEP_DECLICK_THRESHOLD = 0.02;
+const DUCK_GAIN = 0.32;
+const SPEAKING_TAIL_SEC = 0.35;
+
+export interface OmniSpeakerStats {
+	targetLeadMs: number;
+	underruns: number;
+	headroomMs: number;
+}
+
 export class OmniSpeaker {
 	private nextPlayTime = 0;
+	private targetLead = INITIAL_LEAD_SEC;
+	private smoothChunks = 0;
+	private underruns = 0;
+	private lastSample = 0;
 	private sources = new Set<AudioBufferSourceNode>();
+	private gainNode: GainNode | null = null;
+	private gainContext: AudioContext | null = null;
+	private ducked = false;
+
+	private ensureOutput(context: AudioContext): AudioNode {
+		if (typeof context.createGain !== "function") return context.destination;
+		if (!this.gainNode || this.gainContext !== context) {
+			this.gainNode = context.createGain();
+			this.gainNode.gain.value = this.ducked ? DUCK_GAIN : 1;
+			this.gainNode.connect(context.destination);
+			this.gainContext = context;
+		}
+		return this.gainNode;
+	}
+
+	/** True while scheduled Omni audio is playing or within its short acoustic echo tail. */
+	isSpeaking(context: AudioContext, tailSec = SPEAKING_TAIL_SEC): boolean {
+		if (this.nextPlayTime <= 0) return false;
+		return context.currentTime < this.nextPlayTime + tailSec;
+	}
+
+	/** Gently lower/restore speaker gain during tentative barge-in without cutting audio. */
+	setDucked(context: AudioContext, next: boolean): void {
+		if (this.ducked === next) return;
+		this.ducked = next;
+		if (!this.gainNode || this.gainContext !== context) return;
+		const param = this.gainNode.gain;
+		if (typeof param.setTargetAtTime === "function") {
+			param.cancelScheduledValues?.(context.currentTime);
+			param.setTargetAtTime(next ? DUCK_GAIN : 1, context.currentTime, next ? 0.025 : 0.05);
+		} else {
+			param.value = next ? DUCK_GAIN : 1;
+		}
+	}
+
+	stats(context?: AudioContext): OmniSpeakerStats {
+		const headroomSec =
+			context && this.nextPlayTime > 0 ? Math.max(0, this.nextPlayTime - context.currentTime) : 0;
+		return {
+			targetLeadMs: Math.round(this.targetLead * 1000),
+			underruns: this.underruns,
+			headroomMs: Math.round(headroomSec * 1000),
+		};
+	}
 
 	stop(): void {
-		for (const src of this.sources) {
+		const oldSources = [...this.sources];
+		this.sources.clear();
+		const oldGain = this.gainNode;
+		const oldCtx = this.gainContext;
+		this.gainNode = null;
+		this.gainContext = null;
+		this.nextPlayTime = 0;
+		this.lastSample = 0;
+		this.smoothChunks = 0;
+		this.ducked = false;
+
+		if (
+			oldGain &&
+			oldCtx &&
+			oldCtx.state === "running" &&
+			oldSources.length > 0 &&
+			typeof oldGain.gain.linearRampToValueAtTime === "function"
+		) {
+			const now = oldCtx.currentTime;
+			oldGain.gain.cancelScheduledValues?.(now);
+			oldGain.gain.setValueAtTime?.(oldGain.gain.value, now);
+			oldGain.gain.linearRampToValueAtTime(0, now + 0.012);
+			let remaining = oldSources.length;
+			for (const src of oldSources) {
+				src.onended = () => {
+					try {
+						src.disconnect?.();
+					} catch {
+						// Already disconnected.
+					}
+					remaining--;
+					if (remaining === 0) {
+						try {
+							oldGain.disconnect?.();
+						} catch {
+							// Already disconnected.
+						}
+					}
+				};
+				try {
+					src.stop(now + 0.015);
+				} catch {
+					remaining--;
+				}
+			}
+			if (remaining <= 0) {
+				try {
+					oldGain.disconnect?.();
+				} catch {
+					// Already disconnected.
+				}
+			}
+			return;
+		}
+
+		for (const src of oldSources) {
 			try {
 				src.stop();
 			} catch {
 				// Already stopped.
 			}
 		}
-		this.sources.clear();
-		this.nextPlayTime = 0;
+		if (oldGain) {
+			try {
+				oldGain.disconnect?.();
+			} catch {
+				// Already disconnected.
+			}
+		}
 	}
 
 	play(context: AudioContext, b64: string, rate = 24000): void {
@@ -201,14 +328,63 @@ export class OmniSpeaker {
 		if (!len) return;
 		const u8 = new Uint8Array(len);
 		for (let i = 0; i < len; i++) u8[i] = bin.charCodeAt(i);
+		const pcm = new Float32Array(u8.buffer);
+		if (!pcm.length) return;
 		if (context.state === "suspended") context.resume().catch(() => {});
-		const buf = context.createBuffer(1, len / 4, rate);
-		buf.copyToChannel(new Float32Array(u8.buffer), 0);
+
+		const now = context.currentTime;
+		const isFreshTurn = this.nextPlayTime === 0 || now - this.nextPlayTime > TURN_GAP_SEC;
+		let contiguous = false;
+
+		if (isFreshTurn) {
+			// Gently decay cushion halfway back toward baseline on fresh turns.
+			this.targetLead = Math.max(
+				INITIAL_LEAD_SEC,
+				INITIAL_LEAD_SEC + (this.targetLead - INITIAL_LEAD_SEC) * 0.5,
+			);
+			this.smoothChunks = 0;
+			this.nextPlayTime = now + this.targetLead;
+		} else if (this.nextPlayTime < now + MIN_HEADROOM_SEC) {
+			// Mid-turn underrun: widen cushion so consecutive late chunks do not keep stuttering.
+			const lateness = Math.max(0, now - this.nextPlayTime);
+			this.targetLead = Math.min(
+				MAX_LEAD_SEC,
+				Math.max(this.targetLead + UNDERRUN_STEP_SEC, lateness + 0.15),
+			);
+			this.smoothChunks = 0;
+			this.underruns++;
+			this.nextPlayTime = now + this.targetLead;
+		} else {
+			contiguous = true;
+			const headroom = this.nextPlayTime - now;
+			if (headroom >= HEALTHY_HEADROOM_SEC) {
+				this.smoothChunks++;
+				if (this.smoothChunks >= SMOOTH_DECAY_AFTER && this.targetLead > INITIAL_LEAD_SEC) {
+					this.targetLead = Math.max(INITIAL_LEAD_SEC, this.targetLead - DECAY_STEP_SEC);
+				}
+			} else {
+				this.smoothChunks = 0;
+			}
+		}
+
+		// Smooth attack after silence/underrun, or remove step jumps across contiguous boundaries
+		// without overlapping waveform-continuous causal HiFT output.
+		const rampSamples = Math.min(pcm.length, Math.max(1, Math.round(rate * RAMP_SEC)));
+		if (!contiguous) {
+			for (let i = 0; i < rampSamples; i++) pcm[i] *= i / rampSamples;
+		} else {
+			const step = this.lastSample - pcm[0];
+			if (Math.abs(step) > STEP_DECLICK_THRESHOLD) {
+				for (let i = 0; i < rampSamples; i++) pcm[i] += step * (1 - i / rampSamples);
+			}
+		}
+		this.lastSample = pcm[pcm.length - 1] ?? 0;
+
+		const buf = context.createBuffer(1, pcm.length, rate);
+		buf.copyToChannel(pcm, 0);
 		const src = context.createBufferSource();
 		src.buffer = buf;
-		src.connect(context.destination);
-		const now = context.currentTime;
-		if (this.nextPlayTime < now + 0.03) this.nextPlayTime = now + 0.05;
+		src.connect(this.ensureOutput(context));
 		src.start(this.nextPlayTime);
 		this.nextPlayTime += buf.duration;
 		this.sources.add(src);

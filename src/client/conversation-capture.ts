@@ -58,9 +58,15 @@ export async function captureConversation(
 		signal: AbortSignal;
 		onInterrupted?: () => void;
 		/** Optional continuous duplex tap on the same resampled 16 kHz VAD input. */
-		onFrame?: (frame: Float32Array, speech: boolean) => void;
+		onFrame?: (frame: Float32Array, speech: boolean, probability: number) => void;
 		onOnset?: () => void;
 		context?: AudioContext;
+		vad?: {
+			positiveSpeechThreshold?: number;
+			negativeSpeechThreshold?: number;
+			minSpeechMs?: number;
+			redemptionMs?: number;
+		};
 	},
 ): Promise<ConversationCapture> {
 	const signal = options?.signal;
@@ -163,15 +169,18 @@ export async function captureConversation(
 				ort.env.wasm.proxy = false;
 				ort.env.logLevel = "error";
 			},
-			positiveSpeechThreshold: 0.5,
-			negativeSpeechThreshold: 0.35,
-			redemptionMs: 500,
+			positiveSpeechThreshold: options?.vad?.positiveSpeechThreshold ?? 0.5,
+			negativeSpeechThreshold: options?.vad?.negativeSpeechThreshold ?? 0.35,
+			redemptionMs: options?.vad?.redemptionMs ?? 500,
 			preSpeechPadMs: 320,
-			minSpeechMs: 128,
+			minSpeechMs: options?.vad?.minSpeechMs ?? 128,
 			submitUserSpeechOnPause: false,
 			onFrameProcessed: (probabilities, frame) => {
-				if (probabilities.isSpeech >= 0.35) lastSound = performance.now();
-				if (!closed && !paused) options?.onFrame?.(frame, probabilities.isSpeech >= 0.5);
+				const neg = options?.vad?.negativeSpeechThreshold ?? 0.35;
+				const pos = options?.vad?.positiveSpeechThreshold ?? 0.5;
+				if (probabilities.isSpeech >= neg) lastSound = performance.now();
+				if (!closed && !paused)
+					options?.onFrame?.(frame, probabilities.isSpeech >= pos, probabilities.isSpeech);
 			},
 			onSpeechStart: () => {
 				if (closed || paused) return;

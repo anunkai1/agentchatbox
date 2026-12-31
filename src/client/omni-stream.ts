@@ -25,6 +25,22 @@ const VOICE_BOOT_MAX_MS = 270_000;
 const VOICE_STALL_MS = 25_000;
 const VOICE_WATCHDOG_TICK_MS = 5_000;
 const MAX_QUEUED_REPORTS = 64;
+/** While Omni is speaking, require stronger sustained speech before cutting playback. */
+const BARGE_IN_PROB = 0.8;
+const BARGE_IN_MIN_RMS = 0.01;
+const BARGE_IN_DUCK_MS = 160;
+const BARGE_IN_CONFIRM_MS = 380;
+/** Only advance lastSpeech on solid speech frames so trailing breaths do not clip reply starts. */
+const SPEECH_TRACK_PROB = 0.65;
+/** Failsafe: close an active user turn if VAD misses onSpeechEnd after sustained silence. */
+const USER_TURN_SILENCE_FALLBACK_MS = 900;
+
+function frameRms(samples: Float32Array): number {
+	if (!samples.length) return 0;
+	let sum = 0;
+	for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+	return Math.sqrt(sum / samples.length);
+}
 
 interface ToolCall {
 	tool_call_id: string;
@@ -91,6 +107,9 @@ export function startOmniStream(
 	let sent = 0;
 	let lastSpeech = 1;
 	let audibleFrom = 1;
+	let userTurnActive = false;
+	let bargeInMs = 0;
+	let userSilenceMs = 0;
 	let ready = false;
 	let pauseState: "active" | "pausing" | "paused" | "resuming" = "active";
 	let omittedReports = 0;
@@ -189,6 +208,9 @@ export function startOmniStream(
 		}
 		ready = false;
 		pauseState = "active";
+		userTurnActive = false;
+		bargeInMs = 0;
+		userSilenceMs = 0;
 		queuedReports.length = 0;
 		omittedReports = 0;
 		unackedUnits.clear();
@@ -217,9 +239,26 @@ export function startOmniStream(
 		send({ type: "tool_result", tool_call_id: call.tool_call_id, content });
 	}
 	function interrupt() {
+		bargeInMs = 0;
+		userSilenceMs = 0;
 		speaker.stop();
 		audibleFrom = Infinity;
 		view.turn?.();
+	}
+	function beginUserTurn() {
+		userTurnActive = true;
+		interrupt();
+		lastSpeech = Math.max(1, sent + (offset ? 1 : 0));
+		view.status("Hearing you…", true);
+	}
+	function endUserTurn() {
+		if (!userTurnActive) return;
+		userTurnActive = false;
+		bargeInMs = 0;
+		userSilenceMs = 0;
+		audibleFrom = lastSpeech;
+		view.turn?.();
+		view.status("Listening", true);
 	}
 	function handleToolCall(call: ToolCall) {
 		if (!call.tool_call_id || calls.has(call.tool_call_id)) return;
@@ -305,6 +344,9 @@ export function startOmniStream(
 				pauseState = "pausing";
 				cancelActiveClip();
 				offset = 0;
+				userTurnActive = false;
+				bargeInMs = 0;
+				userSilenceMs = 0;
 				unackedUnits.clear();
 				speaker.stop();
 				audibleFrom = sent + 1;
@@ -372,11 +414,45 @@ export function startOmniStream(
 			fail(error);
 		}
 	}
-	function frame(samples: Float32Array, speech: boolean) {
+	function frame(samples: Float32Array, speech: boolean, probability?: number) {
 		if (!ready || pauseState !== "active") return;
 		try {
+			const prob = probability ?? (speech ? 1 : 0);
+			const dtMs = (samples.length / 16000) * 1000;
+
+			if (!userTurnActive && speaker.isSpeaking(context)) {
+				const strong = prob >= BARGE_IN_PROB && frameRms(samples) >= BARGE_IN_MIN_RMS;
+				if (strong) {
+					bargeInMs += dtMs;
+					if (bargeInMs >= BARGE_IN_CONFIRM_MS) {
+						beginUserTurn();
+					} else if (bargeInMs >= BARGE_IN_DUCK_MS) {
+						speaker.setDucked(context, true);
+					}
+				} else {
+					bargeInMs = Math.max(0, bargeInMs - dtMs * 1.5);
+					if (bargeInMs === 0) speaker.setDucked(context, false);
+				}
+			} else {
+				if (bargeInMs > 0) {
+					bargeInMs = 0;
+					speaker.setDucked(context, false);
+				}
+				if (userTurnActive) {
+					if (prob < 0.4) {
+						userSilenceMs += dtMs;
+						if (userSilenceMs >= USER_TURN_SILENCE_FALLBACK_MS) {
+							endUserTurn();
+						}
+					} else {
+						userSilenceMs = 0;
+					}
+				}
+			}
+
+			const trackSpeech = userTurnActive && prob >= SPEECH_TRACK_PROB;
 			for (let i = 0; i < samples.length; ) {
-				if (speech) lastSpeech = sent + 1;
+				if (trackSpeech) lastSpeech = sent + 1;
 				const count = Math.min(pcm.length - offset, samples.length - i);
 				pcm.set(samples.subarray(i, i + count), offset);
 				offset += count;
@@ -424,15 +500,16 @@ export function startOmniStream(
 		capture = await captureConversation(
 			() => {
 				if (!ready || pauseState !== "active") return;
-				interrupt();
-				lastSpeech = Math.max(1, sent + (offset ? 1 : 0));
-				view.status("Hearing you…", true);
+				// While Omni is speaking, defer interruption until sustained high-confidence speech
+				// confirms a real barge-in instead of cutting mid-word on echo or brief noise.
+				if (speaker.isSpeaking(context)) return;
+				beginUserTurn();
 			},
 			(segment) => {
-				if (!segment.accept() || !ready || pauseState !== "active") return;
-				audibleFrom = lastSpeech;
-				view.turn?.();
-				view.status("Listening", true);
+				// Always accept so unused echo/noise drafts do not accumulate toward the 120s cap.
+				const accepted = segment.accept();
+				if (!accepted || !ready || pauseState !== "active") return;
+				endUserTurn();
 			},
 			fail,
 			120,
@@ -441,6 +518,11 @@ export function startOmniStream(
 				context,
 				onFrame: frame,
 				onInterrupted: () => stop("Microphone interrupted"),
+				vad: {
+					positiveSpeechThreshold: 0.6,
+					negativeSpeechThreshold: 0.4,
+					minSpeechMs: 192,
+				},
 			},
 		);
 		signal.throwIfAborted();
