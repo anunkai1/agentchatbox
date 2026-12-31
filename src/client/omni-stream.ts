@@ -15,7 +15,7 @@ const VOICE_OPEN_SILENT_MS = 20_000;
 /** Allow a 30s profile release, 120s GPU start and 90s init, with progress between stages. */
 const VOICE_BOOT_PROGRESS_MS = 135_000;
 const VOICE_BOOT_MAX_MS = 270_000;
-/** Active unpaused units normally commit within bridge MAX_LAG (~4s). */
+/** Active unpaused units normally commit within bridge MAX_LAG (8 s). */
 const VOICE_STALL_MS = 25_000;
 const VOICE_WATCHDOG_TICK_MS = 5_000;
 const MAX_QUEUED_REPORTS = 64;
@@ -332,7 +332,7 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 				type: "start",
 				assistant: true,
 				input_mode: video ? "omni" : "audio",
-				system_prompt: config.system_prompt,
+				system_prompt: `${config.system_prompt} ${video ? "The camera is on: answer visual questions from the latest image you saw." : "The camera is off, so you cannot see. Just say so if asked."}`,
 				tools: config.tools,
 			});
 		socket.onclose = () => stop("Voice disconnected · check work before repeating");

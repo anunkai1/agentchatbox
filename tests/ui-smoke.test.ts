@@ -6218,7 +6218,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await checkLayout(360, 740);
 			await start(1);
 			expect(prompts).toEqual(["/relay omni-start zai/glm-5.2 high"]);
-			expect(frames[0]).toEqual({ type: "start", assistant: true, input_mode: "audio", ...config });
+			expect(frames[0]).toEqual({ type: "start", assistant: true, input_mode: "audio", ...config, system_prompt: expect.stringMatching(/^English fixture The camera is off/) });
 			expect(await button("Pause mic").isDisabled()).toBe(true);
 			await pulse();
 			bridge({ type: "ready", assistant: true });
