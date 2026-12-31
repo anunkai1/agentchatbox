@@ -15,10 +15,16 @@ Omni Assistant combines local full-duplex MiniCPM-o 5.5 voice on Server4 with an
 | Action | Effect |
 |---|---|
 | Speak over Omni or press **Stop speaking** | Immediately stops local playback and suppresses late audio chunks for the interrupted turn. Pi turns and workers continue. |
-| **Pause mic** / **Resume mic** | Mutes the microphone (and camera, if on) and stops playback while keeping the same MiniCPM session alive (including across tab switches or peeking at **Work chat ↗**). Automatically reattaches to the same Pi work chat when you return (or via **Reconnect Pi**) and queues spoken Pi/worker updates until resumed. Reserves Server4's GPU while paused until stopped or Server4's 45-minute limit. |
+| **Pause mic** / **Resume mic** | Mutes the microphone and camera, stops playback and keeps the same MiniCPM session while the voice connection survives. Paused sessions reserve Server4’s GPU until stopped or the server’s 45-minute limit. Pi updates remain visible and are queued for speech on resume. |
 | **Stop voice**, hide an unpaused tab or close the modal | Stops microphone, camera and the MiniCPM WebSocket (ending MiniCPM's session memory). Does **not** cancel Pi work or delegated workers. |
 | **Stop Pi turn** | Aborts the current Pi coordinator turn only. Workers may continue. |
 | **Cancel job** | Explicitly cancels the tracked worker and prevents automatic recovery for that execution. Completed external effects cannot be undone. |
+
+## Returning on Android
+
+- Pause before switching apps or opening **Work chat ↗**. On return, Omni tries to reattach to the same Pi work chat. If necessary, tap **Reconnect Pi**. This does not resume the mic.
+- **Resume mic** continues the live voice session. **Start voice** means that session ended: for example, Brave may have discarded the connection. It starts fresh MiniCPM context, not a replay of previous requests. If the popup is still open, the Pi work chat stays the same. After closing it, look for **Omni Assistant · work** in the sidebar for saved work.
+- If a request is marked uncertain after a restart, inspect the work chat and any worker result before repeating it. The app does not automatically resubmit. A failed cancellation is not proof the worker stopped.
 
 ## Privacy and boundaries
 
@@ -33,4 +39,4 @@ Omni Assistant combines local full-duplex MiniCPM-o 5.5 voice on Server4 with an
 - Pi extension: [`omni.ts`](omni.ts), [`relay.ts`](relay.ts), [`relay-voice.ts`](relay-voice.ts)
 - Browser UI and transport: [`omni-assistant.ts`](../../src/client/omni-assistant.ts), [`omni-stream.ts`](../../src/client/omni-stream.ts), [`omni-media.ts`](../../src/client/omni-media.ts)
 - Shared types: [`relay.ts`](../../src/shared/relay.ts)
-- Automated tests: `tests/relay.test.ts`, `tests/relay-auto-voice.test.ts`, `tests/ui-smoke.test.ts`
+- Automated tests: `tests/relay.test.ts`, `tests/relay-auto-voice.test.ts`, `tests/omni-lifecycle.test.ts`, `tests/ui-smoke.test.ts`
