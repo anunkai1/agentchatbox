@@ -6195,6 +6195,27 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 				await button("Start voice").click();
 				await expect.poll(() => frames.filter(f => f.type === "start").length).toBe(n);
 			};
+			// Measure before Playwright can scroll clipped controls into view.
+			const checkLayout = async (width: number, height: number, root = 15) => {
+				await page.setViewportSize({ width, height });
+				await page.evaluate(size => { document.documentElement.style.fontSize = `${size}px`; }, root);
+				const issues = await dialog.evaluate(async box => {
+					await new Promise(requestAnimationFrame);
+					const issues: string[] = [];
+					if (box.scrollWidth > box.clientWidth) issues.push("horizontal overflow");
+					for (const item of box.querySelectorAll<HTMLElement>("button,a,summary,label,[role=status],input[type=text]")) {
+						if (!item.getClientRects().length) continue;
+						const { x, y, width, height } = item.getBoundingClientRect();
+						const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+						if (!item.contains(hit) || y < 0 || y + height > innerHeight + 1 ||
+							(!item.matches("[role=status]") && (height < 44 || width < 44)))
+							issues.push(`${item.textContent}: y=${y}, ${width}×${height}`);
+					}
+					return issues;
+				});
+				expect.soft(issues, `${width}×${height} at ${root}px`).toEqual([]);
+			};
+			await checkLayout(360, 740);
 			await start(1);
 			expect(prompts).toEqual(["/relay omni-start zai/glm-5.2 high"]);
 			expect(frames[0]).toEqual({ type: "start", assistant: true, input_mode: "audio", ...config });
@@ -6314,6 +6335,8 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await start(2);
 			bridge({ type: "ready" });
 			await expect.poll(() => dialog.innerText()).toContain("Bridge lacks");
+			expect.soft(await dialog.locator(".omni-dot.err").count()).toBe(1);
+			expect.soft(await dialog.getByRole("status").innerText()).toContain("Start voice");
 			await dialog.getByRole("checkbox").check();
 			await start(3);
 			expect(frames.at(-1).input_mode).toBe("omni");
@@ -6324,6 +6347,40 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			expect(units().at(-1).frame).toMatch(/^\/9j/);
 			pi({ kind: "voice_result", report: true, id: "report-2", text: "Birch fits best." });
 			await expect.poll(() => frames.filter(f => f.type === "standalone_event").map(f => f.content)).toEqual(["Which size?", "Quota check complete.", "Frame size is medium.", "Birch fits best."]);
+			await checkLayout(360, 740);
+			await checkLayout(360, 420);
+			await checkLayout(740, 360);
+			await button("Pause mic").click();
+			await button("Resume mic").waitFor();
+			expect.soft(await dialog.locator("video").isVisible()).toBe(false);
+			pi({ kind: "job", job: {
+				id: "worker",
+				title: "Compare bicycle options for a commuter riding daily across Brisbane",
+				status: "needs_input",
+				summary: "Long report\n".repeat(200) + "x".repeat(500),
+			} });
+			await dialog.locator("details p").filter({ hasText: "Long report" }).waitFor({ state: "attached" });
+			await dialog.locator("summary").click();
+			await checkLayout(360, 740);
+			await dialog.getByRole("textbox").focus();
+			expect(await dialog.locator("details").evaluate(el => {
+				el.scrollTop = el.scrollHeight;
+				return el.scrollTop > 0 && el.querySelector("p")!.getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom + 1;
+			})).toBe(true);
+			await checkLayout(360, 420);
+			await checkLayout(740, 360);
+			await checkLayout(1280, 900);
+			await checkLayout(360, 740, 24);
+			expect.soft(await button("Ask Pi").evaluate(b => parseFloat(getComputedStyle(b).fontSize))).toBeGreaterThan(18);
+			await button("Stop voice").click();
+			await page.evaluate(() => {
+				navigator.mediaDevices.getUserMedia = async () => { throw new DOMException("Permission denied", "NotAllowedError"); };
+			});
+			await button("Start voice").click();
+			await button("Start voice").waitFor();
+			await checkLayout(360, 420);
+			expect.soft(await dialog.getByRole("status").innerText()).toMatch(/Brave.*Start voice/);
+			expect.soft(await dialog.locator(".omni-dot.err").count()).toBe(1);
 			await button("Cancel job").click();
 			await button("Close Omni Assistant").click();
 			await expect.poll(() => prompts.at(-1)).toBe("/relay cancel");

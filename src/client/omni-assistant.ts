@@ -89,14 +89,25 @@ export function openOmniAssistant(): void {
 			el("div", { class: "omni-action-row" }, dot, message),
 			lag,
 		),
-		el("label", { class: "omni-check-row" }, camera, "Live vision · experimental, may fall behind"),
-		video,
-		el("div", { class: "omni-action-row" }, start, pause, quiet),
-		transcript,
-		job,
-		el("div", { class: "omni-handoff" }, work, abort, reconnect),
-		form,
-		privacy,
+		el("div", { class: "omni-history" }, transcript, job),
+		el(
+			"div",
+			{ class: "omni-dock" },
+			el(
+				"div",
+				{ class: "omni-options" },
+				video,
+				el(
+					"label",
+					{ class: "omni-check-row" },
+					camera,
+					"Live vision · experimental, may fall behind",
+				),
+				el("div", { class: "omni-handoff" }, work, abort, reconnect),
+			),
+			el("div", { class: "omni-action-row" }, start, pause, quiet),
+			form,
+		),
 	);
 	let socket: WebSocket | undefined;
 	let config: OmniConfig | undefined;
@@ -158,10 +169,13 @@ export function openOmniAssistant(): void {
 		return true;
 	}
 	const command = (text: string) => send({ type: "prompt", text: `/relay ${text}` });
-	function ended(text: string) {
+	function ended(error?: string) {
 		stream = undefined;
 		pending.clear();
-		status(text);
+		status(
+			error === undefined ? "Voice off · work continues" : `${error} Tap Start voice to retry.`,
+		);
+		if (error !== undefined) dot.className = "omni-dot err";
 		lag.textContent = "";
 		camera.disabled = false;
 		video.hidden = quiet.disabled = pause.disabled = true;
@@ -283,6 +297,7 @@ export function openOmniAssistant(): void {
 					pause.disabled = false;
 				},
 				paused: (isPaused) => {
+					video.hidden = isPaused || !camera.checked;
 					pause.disabled = false;
 					pause.textContent = isPaused ? "Resume mic" : "Pause mic";
 					pause.setAttribute("aria-pressed", String(isPaused));
@@ -423,7 +438,7 @@ export function openOmniAssistant(): void {
 				jobStopped = !event.job || event.job.status === "stopped";
 				if (!event.job) return;
 				const { id, title, status, summary } = event.job;
-				const worker = link(`${title} ↗`);
+				const worker = link(`${title}\u00a0↗`);
 				worker.href = `/s/${encodeURIComponent(id)}`;
 				cancel.disabled = !piConnected || jobStopped;
 				job.append(
@@ -434,7 +449,11 @@ export function openOmniAssistant(): void {
 							"div",
 							{},
 							worker,
-							el("div", { class: "omni-handoff-meta" }, `Recorded: ${status} · not live progress`),
+							el(
+								"div",
+								{ class: "omni-handoff-meta" },
+								`Last recorded: ${status.replaceAll("_", " ")} · not live`,
+							),
 						),
 						cancel,
 					),
@@ -588,9 +607,22 @@ export function openOmniAssistant(): void {
 	document.addEventListener("visibilitychange", visibility);
 	window.addEventListener("online", online);
 	window.addEventListener("pagehide", shutdown);
-	mountModal(el("div", { id: "omni-assistant" }, box), box, {
+	// Android keyboards can shrink only the visual viewport, leaving 100dvh unchanged.
+	const overlay = el("div", { id: "omni-assistant" }, box);
+	const viewport = window.visualViewport;
+	const fitViewport = () => {
+		if (viewport?.scale !== 1) return;
+		overlay.style.top = `${viewport.offsetTop}px`;
+		overlay.style.height = `${viewport.height}px`;
+	};
+	fitViewport();
+	viewport?.addEventListener("resize", fitViewport);
+	viewport?.addEventListener("scroll", fitViewport);
+	mountModal(overlay, box, {
 		onDismiss() {
 			shutdown();
+			viewport?.removeEventListener("resize", fitViewport);
+			viewport?.removeEventListener("scroll", fitViewport);
 			document.removeEventListener("visibilitychange", visibility);
 			window.removeEventListener("online", online);
 			window.removeEventListener("pagehide", shutdown);
@@ -600,4 +632,5 @@ export function openOmniAssistant(): void {
 		"MiniCPM-o 5.5",
 		"Start voice, then speak naturally. Try “What time is it in London?” or “Ask a worker to compare…” Use Ask Pi for exact instructions or corrections.",
 	);
+	transcript.append(privacy);
 }

@@ -5790,16 +5790,34 @@ body.relay-voice-listening #plus-menu-relay .icon-wrap {
 	overflow: hidden;
 	box-shadow: 0 22px 60px rgba(0, 0, 0, 0.45);
 }
+#omni-assistant {
+	container-type: size;
+}
 .omni-assistant {
 	height: min(88dvh, 760px);
 	overflow-y: auto;
 	overflow-wrap: anywhere;
+	line-height: 1.35;
+}
+.omni-assistant > * {
+	flex-shrink: 0;
+}
+.omni-history,
+.omni-dock {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+}
+.omni-history {
+	flex: 1 0 auto;
 }
 .omni-assistant [hidden] {
 	display: none;
 }
 .omni-preview {
-	height: min(19dvh, 150px);
+	height: min(16cqh, 150px);
+	width: 100%;
 	background: var(--bg);
 	border-radius: var(--radius-md);
 }
@@ -5810,20 +5828,40 @@ body.relay-voice-listening #plus-menu-relay .icon-wrap {
 	border: 1px solid var(--border-strong);
 	border-radius: var(--radius-sm);
 	color: var(--text);
-	font-size: 16px;
-	padding: 10px;
+	font-size: max(16px, 1rem);
+	padding: 8px;
+}
+.omni-assistant :is(a, summary, input[type="text"], .omni-check-row, .omni-btn) {
+	min-height: 44px;
 }
 .omni-assistant a {
-	color: var(--accent);
+	display: flex;
+	align-items: center;
 }
-.omni-assistant .omni-turn strong {
+.omni-assistant :is(a, summary, .omni-turn strong) {
 	color: var(--accent);
-	font-size: 13px;
 }
 .omni-assistant .relay-job {
-	max-height: 20dvh;
+	font-size: 0.95rem;
+}
+.omni-assistant .relay-job:has(details[open]) {
+	display: flex;
+	flex-direction: column;
+	flex: 1 0 auto;
+}
+.omni-assistant details[open] {
+	flex: 1 0 6rem;
 	overflow-y: auto;
-	font-size: 14px;
+}
+.omni-assistant summary {
+	position: sticky;
+	top: 0;
+	background: var(--surface);
+	padding-block: 12px;
+	cursor: pointer;
+}
+.omni-assistant details p {
+	margin: 0;
 }
 .omni-assistant .relay-job:empty,
 .omni-assistant .omni-handoff:has(> a):not(:has(> :not([hidden]))) {
@@ -6100,17 +6138,70 @@ body.relay-voice-listening #plus-menu-relay .icon-wrap {
 	padding: 10px 16px;
 	min-width: 124px;
 }
+.omni-assistant .omni-topbar {
+	min-height: 44px;
+	padding-right: 48px;
+	flex-wrap: wrap;
+}
+.omni-assistant .modal-close-btn {
+	width: 44px;
+	height: 44px;
+	font-size: 1.15rem;
+}
+.omni-assistant .omni-title {
+	font-size: 1.1rem;
+}
+.omni-assistant .omni-pill {
+	font-size: 0.8rem;
+}
+.omni-history .omni-transcript {
+	flex-basis: 0;
+	min-height: 5rem;
+}
+/* Give the expanded report the reading pane, not the space for controls. */
+.omni-history:has(details[open]) .omni-transcript {
+	display: none;
+}
+.omni-history .omni-turn {
+	font-size: 1rem;
+}
+.omni-history .omni-transcript:has(> .omni-handoff-meta:last-child) {
+	background: transparent;
+	border-color: transparent;
+	justify-content: safe center;
+}
+.omni-history .omni-transcript > .omni-handoff-meta {
+	border-top: 1px solid var(--border);
+	padding-top: 10px;
+}
+.omni-assistant .omni-check-row {
+	font-size: 0.9rem;
+	cursor: pointer;
+}
+.omni-assistant .omni-check-row:has(input:disabled) {
+	display: none;
+}
+.omni-assistant .omni-btn {
+	font-size: 0.9rem;
+	line-height: 1.2;
+	padding: 7px 5px;
+}
 .omni-assistant .omni-action-row {
 	align-items: center;
 }
+.omni-dock .omni-action-row .omni-btn {
+	flex: 1 1 auto;
+	align-self: stretch;
+}
 .omni-assistant .omni-handoff {
-	font-size: 14px;
+	font-size: 0.95rem;
 }
 .omni-assistant .omni-dot,
 .omni-assistant .omni-handoff .omni-btn {
 	flex-shrink: 0;
 }
 .omni-assistant .omni-handoff-meta {
+	font-size: 0.85rem;
 	line-height: 1.4;
 }
 .omni-btn-send.is-ready {
@@ -6131,6 +6222,65 @@ body.relay-voice-listening #plus-menu-relay .icon-wrap {
 	}
 	.omni-stage {
 		max-height: 40dvh;
+	}
+}
+
+@container (max-height: 540px) or (max-width: 640px) {
+	.omni-live-dialog.omni-assistant {
+		height: 100%;
+		max-height: 100%;
+		gap: 6px;
+	}
+}
+@container (max-height: 540px) {
+	.omni-live-dialog.omni-assistant {
+		padding-block: 4px;
+		gap: 4px;
+	}
+	.omni-assistant .modal-close-btn {
+		top: 4px;
+	}
+	.omni-dock,
+	.omni-history {
+		gap: 4px;
+	}
+	.omni-history .omni-transcript {
+		min-height: 3.5rem;
+	}
+	.omni-assistant details[open] {
+		flex-basis: 5rem;
+	}
+	.omni-options {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+	}
+	.omni-options a {
+		white-space: nowrap;
+	}
+	.omni-options .omni-handoff {
+		flex-wrap: wrap;
+		flex-shrink: 1;
+		gap: 4px;
+	}
+	.omni-preview {
+		width: 80px;
+		height: 44px;
+	}
+}
+@container (max-height: 540px) and (min-width: 641px) {
+	.omni-live-dialog.omni-assistant {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		grid-template-rows: auto auto 1fr;
+		column-gap: 12px;
+	}
+	.omni-assistant > :is(.omni-topbar, .omni-handoff) {
+		grid-column: 1 / -1;
+	}
+	.omni-dock {
+		justify-content: end;
 	}
 }
 

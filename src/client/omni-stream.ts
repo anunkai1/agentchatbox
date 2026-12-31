@@ -19,7 +19,7 @@ interface View {
 	request(id: string, payload: object, reply: (text: string) => void): void;
 	ready?(): void;
 	paused?(paused: boolean): void;
-	ended(reason: string): void;
+	ended(error?: string): void;
 }
 
 function describeTool(call: ToolCall): string {
@@ -64,7 +64,7 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 		if (!signal.aborted && socket?.readyState === WebSocket.OPEN)
 			socket.send(JSON.stringify(message));
 	}
-	function stop(reason = "Voice off · work continues") {
+	function stop(reason?: string) {
 		if (signal.aborted) return;
 		send({ type: "stop" });
 		controller.abort();
@@ -82,7 +82,15 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 		if (events.size) view.line("Pi", "Spoken update not acknowledged. Check the work chat.");
 		view.ended(reason);
 	}
-	const fail = (error: unknown) => stop(error instanceof Error ? error.message : String(error));
+	const fail = (error: unknown) => {
+		if (error instanceof Error && error.name === "NotAllowedError") {
+			const devices = video ? "mic and camera" : "mic";
+			return stop(
+				`Access blocked. Allow ${devices} in Brave site settings and Android app permissions.`,
+			);
+		}
+		stop(error instanceof Error ? error.message : String(error));
+	};
 	function result(call: ToolCall, content: string) {
 		if (!paused && audibleFrom === Infinity) audibleFrom = sent + 1;
 		send({ type: "tool_result", tool_call_id: call.tool_call_id, content });
@@ -132,7 +140,7 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 				}
 			} else {
 				if (!socket || socket.readyState !== WebSocket.OPEN) {
-					stop("Voice disconnected · tap Start voice to reconnect");
+					stop("Voice disconnected.");
 					return;
 				}
 				camera?.getVideoTracks().forEach((track) => {
