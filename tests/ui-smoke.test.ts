@@ -6235,17 +6235,16 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			expect(await dialog.innerText()).toContain("Hello there");
 			expect(await dialog.innerText()).toContain("1.3 s lag");
 
-			// Tool calls execute immediately from MiniCPM without waiting for local STT, and dedupe by tool_call_id.
+			// Tool calls execute immediately from MiniCPM without calling local STT, and dedupe by tool_call_id.
 			await pulse(true);
-			await expect.poll(() => recognition.length).toBe(1);
 			bridge(sound); // stale input_id u1 suppressed after speech interruption
 			const multiply = { type: "tool_call", input_id: "u2", tool_call_id: "calc", name: "multiply", arguments: { a: 6, b: 7 } };
 			bridge(multiply); bridge(multiply);
 			await expect.poll(() => results().length).toBe(1);
 			expect(results()[0]).toEqual({ type: "tool_result", tool_call_id: "calc", content: "6 × 7 = 42" });
 			expect(await dialog.innerText()).toContain("multiply(6, 7)");
-			await recognition[0].fulfill({ json: { text: "Multiply 6 by 7" } });
-			await expect.poll(() => dialog.innerText()).toContain("Multiply 6 by 7");
+			expect(recognition).toHaveLength(0);
+			expect(await dialog.innerText()).not.toContain("Transcribing");
 			expect(await page.evaluate(() => (window as any).omni)).toMatchObject({ cameras: 0, played: 1, cut: 1 });
 
 			// Delegation uses MiniCPM's tool call message directly even with no STT.

@@ -1,6 +1,5 @@
 /** One disposable MiniCPM connection. No job ownership, retries or chat history. */
 import type { OmniConfig } from "../shared/relay.js";
-import { transcribeAudio } from "./api.js";
 import {
 	type ConversationCapture,
 	captureConversation,
@@ -30,6 +29,7 @@ interface View {
 	lag(text: string): void;
 	line(label: string, text: string): HTMLElement;
 	delta(text: string): void;
+	turn?(): void;
 	request(id: string, payload: object, reply: (text: string) => void): void;
 	ready?(): void;
 	paused?(paused: boolean): void;
@@ -126,6 +126,7 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 	function interrupt() {
 		speaker.stop();
 		audibleFrom = Infinity;
+		view.turn?.();
 	}
 	function handleToolCall(call: ToolCall) {
 		if (!call.tool_call_id || calls.has(call.tool_call_id)) return;
@@ -274,18 +275,10 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 				view.status("Hearing you…", true);
 			},
 			(segment) => {
-				// Local STT is display-only; MiniCPM executes tool calls directly.
 				if (!segment.accept() || !ready || pauseState !== "active") return;
 				audibleFrom = lastSpeech;
+				view.turn?.();
 				view.status("Listening", true);
-				const row = view.line("You", "Transcribing…");
-				void transcribeAudio(segment.audio, "speech.wav", signal)
-					.then((text) => text.trim())
-					.catch(() => "")
-					.then((text) => {
-						if (text) row.textContent = text;
-						else row.parentElement?.remove();
-					});
 			},
 			fail,
 			120,

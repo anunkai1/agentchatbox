@@ -201,6 +201,7 @@ export function openOmniAssistant(): void {
 	const command = (text: string) => send({ type: "prompt", text: `/relay ${text}` });
 	function ended(error?: string) {
 		stream = undefined;
+		reply = undefined;
 		pending.clear();
 		status(
 			error === undefined
@@ -369,6 +370,9 @@ export function openOmniAssistant(): void {
 						transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 64;
 					reply.textContent += text;
 					if (follow) transcript.scrollTop = transcript.scrollHeight;
+				},
+				turn: () => {
+					reply = undefined;
 				},
 				request(id, payload, result) {
 					if (!piConnected) {

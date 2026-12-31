@@ -512,13 +512,27 @@ describe("Omni Assistant lifecycle controls", () => {
 		expect(reattached.readyState).toBe(FakeSocket.OPEN);
 	});
 
-	it("dispatches MiniCPM tool calls directly without waiting on STT, and isolates Stop speaking / Stop voice", async () => {
+	it("dispatches MiniCPM tool calls directly without local STT, splits turns, and isolates Stop speaking / Stop voice", async () => {
 		const a = await bootOmni();
-		hoisted.transcribe.mockReturnValue(new Promise(() => {}));
+		a.frame(false);
+		a.voice!.msg({ type: "text", input_id: "u1", text: "First reply." });
+		hoisted.vadOptions?.onSpeechStart?.();
+		hoisted.vadOptions?.onSpeechRealStart?.();
 		a.frame(true);
+		hoisted.vadOptions?.onSpeechEnd?.(new Float32Array(1000));
+		expect(hoisted.transcribe).not.toHaveBeenCalled();
+		a.voice!.msg({ type: "text", input_id: "u2", text: "Second reply." });
+		const turns = hoisted.elems
+			.filter((e) => e.className === "omni-turn")
+			.map((e) => e.children.map((c) => (typeof c === "string" ? c : c.textContent)).join(""));
+		expect(turns.filter((t) => t.startsWith("Omni  "))).toEqual([
+			"Omni  First reply.",
+			"Omni  Second reply.",
+		]);
+		expect(turns.some((t) => t.startsWith("You  "))).toBe(false);
 		a.voice!.msg({
 			type: "tool_call",
-			input_id: "u1",
+			input_id: "u2",
 			tool_call_id: "tc-1",
 			name: "get_time",
 			arguments: { city: "Brisbane" },
@@ -528,7 +542,7 @@ describe("Omni Assistant lifecycle controls", () => {
 		).toBe(true);
 
 		a.btn("Stop speaking").onclick?.();
-		a.voice!.msg({ type: "audio", input_id: "u1", audio: "AAAAAA==" });
+		a.voice!.msg({ type: "audio", input_id: "u2", audio: "AAAAAA==" });
 		expect(a.played()).toBe(0);
 
 		a.btn("Stop voice").onclick?.();
