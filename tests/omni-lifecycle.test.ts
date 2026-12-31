@@ -265,6 +265,7 @@ let docListeners = new Map<string, Set<(ev?: unknown) => void>>();
 let winListeners = new Map<string, Set<(ev?: unknown) => void>>();
 let nextResumeImpl: (() => Promise<void>) | undefined;
 let permissionMode: "grant" | "deny" | "pending" = "grant";
+let denyCamera = false;
 let grantPendingPermission: (() => void) | undefined;
 
 const emitTarget = (map: Map<string, Set<(ev?: unknown) => void>>, type: string, ev?: unknown) => {
@@ -327,7 +328,7 @@ async function bootOmni(options?: {
 	});
 
 	if (options?.camera) {
-		hoisted.elems.find((e) => e.tag === "input" && e.type === "checkbox")!.checked = true;
+		btn("Camera off").onclick?.();
 	}
 	let voice: FakeSocket | undefined;
 	if (options?.startVoice !== false) {
@@ -336,7 +337,7 @@ async function bootOmni(options?: {
 		voice = voiceSockets().at(-1);
 		if (voice && options?.bridgeReady !== false) {
 			voice.open();
-			voice.msg({ type: "ready", assistant: true });
+			voice.msg({ type: "ready", assistant: true, optional_video_frames: true });
 		}
 	}
 
@@ -349,7 +350,11 @@ async function bootOmni(options?: {
 		relay,
 		btn,
 		findBtn,
+		videoEl: () => hoisted.elems.find((e) => e.tag === "video")!,
 		statusEl: () => hoisted.elems.find((e) => e.role === "status")!,
+		setDenyCamera: (v: boolean) => {
+			denyCamera = v;
+		},
 		setHidden: (hidden: boolean) => {
 			docHidden = hidden;
 			emitTarget(docListeners, "visibilitychange");
@@ -391,6 +396,7 @@ beforeEach(() => {
 	winListeners = new Map();
 	nextResumeImpl = undefined;
 	permissionMode = "grant";
+	denyCamera = false;
 	grantPendingPermission = undefined;
 
 	vi.stubGlobal("WebSocket", FakeSocket);
@@ -438,6 +444,11 @@ beforeEach(() => {
 		mediaDevices: {
 			getUserMedia: async (constraints: { audio?: unknown; video?: unknown }) => {
 				if (permissionMode === "deny" && constraints.audio) throw new Error("permission denied");
+				if (denyCamera && constraints.video) {
+					const err = new Error("Camera permission denied");
+					err.name = "NotAllowedError";
+					throw err;
+				}
 				const kind: "audio" | "video" = constraints.video ? "video" : "audio";
 				const track: FakeTrack = {
 					kind,
@@ -589,6 +600,77 @@ describe("Omni Assistant lifecycle controls", () => {
 		await flush();
 		expect(pending.tracks().every((t) => t.stopped)).toBe(true);
 		expect(pending.ctx().state).toBe("closed");
+	});
+
+	it("toggles camera on and off mid-session without restarting the MiniCPM WebSocket", async () => {
+		const a = await bootOmni();
+		expect(a.voice!.sent[0]).toMatchObject({ type: "start", assistant: true, input_mode: "omni" });
+		expect(a.videoEl().hidden).toBe(true);
+		expect(a.tracks().filter((t) => t.kind === "video")).toHaveLength(0);
+
+		// Voice-only unit omits frame.
+		a.frame();
+		expect(a.unitsOf(a.voice!)).toHaveLength(1);
+		expect(a.unitsOf(a.voice!)[0].frame).toBeUndefined();
+
+		// Turn camera on mid-call in the same session.
+		a.btn("Camera off").onclick?.();
+		await flush();
+		expect(a.voiceSockets()).toHaveLength(1);
+		expect(a.btn("Camera on").getAttribute("aria-pressed")).toBe("true");
+		expect(a.videoEl().hidden).toBe(false);
+		const videoTracks = a.tracks().filter((t) => t.kind === "video");
+		expect(videoTracks).toHaveLength(1);
+		expect(videoTracks[0].stopped).toBe(false);
+		const onNotice = a.eventsOf(a.voice!).at(-1)!;
+		expect(String(onNotice.content)).toMatch(/Camera turned on/i);
+		// Camera notices must not trigger Pi report ack lines.
+		a.voice!.msg({ type: "event_ack", event_id: onNotice.event_id });
+		expect(
+			hoisted.elems.some((e) => e.textContent.includes("Update received by Omni")),
+		).toBe(false);
+
+		a.frame();
+		expect(a.unitsOf(a.voice!)).toHaveLength(2);
+		expect(a.unitsOf(a.voice!)[1].frame).toBe("/9j/stub");
+
+		// Turn camera back off mid-call and keep talking on the same WebSocket.
+		a.btn("Camera on").onclick?.();
+		await flush();
+		expect(a.voiceSockets()).toHaveLength(1);
+		expect(a.btn("Camera off").getAttribute("aria-pressed")).toBe("false");
+		expect(a.videoEl().hidden).toBe(true);
+		expect(videoTracks[0].stopped).toBe(true);
+		expect(String(a.eventsOf(a.voice!).at(-1)?.content)).toMatch(/Camera turned off/i);
+
+		a.frame();
+		expect(a.unitsOf(a.voice!)).toHaveLength(3);
+		expect(a.unitsOf(a.voice!)[2].frame).toBeUndefined();
+	});
+
+	it("keeps voice running when mid-session camera permission is denied, and disables toggle if bridge lacks optional_video_frames", async () => {
+		const a = await bootOmni();
+		a.setDenyCamera(true);
+		a.btn("Camera off").onclick?.();
+		await flush();
+
+		expect(a.voice!.readyState).toBe(FakeSocket.OPEN);
+		expect(a.btn("Camera off").disabled).toBe(false);
+		expect(a.videoEl().hidden).toBe(true);
+		expect(hoisted.elems.some((e) => e.textContent.includes("Camera access blocked"))).toBe(true);
+		a.frame();
+		expect(a.unitsOf(a.voice!)).toHaveLength(1);
+		expect(a.unitsOf(a.voice!)[0].frame).toBeUndefined();
+
+		// Unpatched bridge reporting optional_video_frames: false disables mid-call camera toggle.
+		a.btn("Stop voice").onclick?.();
+		a.setDenyCamera(false);
+		a.btn("Start voice").onclick?.();
+		await flush();
+		const oldBridge = a.voiceSockets().at(-1)!;
+		oldBridge.open();
+		oldBridge.msg({ type: "ready", assistant: true, optional_video_frames: false });
+		expect(a.btn("Camera off").disabled).toBe(true);
 	});
 });
 

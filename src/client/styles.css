@@ -5876,11 +5876,7 @@ body.relay-voice-listening #plus-menu-relay .icon-wrap {
 	margin: 0;
 }
 .omni-assistant .relay-job:empty,
-.omni-assistant .omni-handoff:has(> a):not(:has(> :not([hidden]))),
-.omni-assistant
-	.omni-options:not(
-		:has(> .omni-check-row:not(:has(input:disabled)), > .omni-handoff > :not([hidden]))
-	) {
+.omni-assistant .omni-handoff:has(> a):not(:has(> :not([hidden]))) {
 	display: none;
 }
 .omni-topbar {
@@ -6191,17 +6187,29 @@ body.relay-voice-listening #plus-menu-relay .icon-wrap {
 	border-top: 1px solid var(--border);
 	padding-top: 10px;
 }
-.omni-assistant .omni-check-row {
-	font-size: 0.9rem;
-	cursor: pointer;
-}
-.omni-assistant .omni-check-row:has(input:disabled) {
-	display: none;
-}
 .omni-assistant .omni-btn {
 	font-size: 0.9rem;
 	line-height: 1.2;
 	padding: 7px 5px;
+}
+.omni-options {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+.omni-options .omni-btn {
+	flex: 0 0 auto;
+	padding-inline: 12px;
+}
+.omni-options a {
+	white-space: nowrap;
+}
+.omni-options .omni-handoff {
+	flex-wrap: wrap;
+	flex-shrink: 1;
+	gap: 6px;
 }
 .omni-assistant .omni-action-row {
 	align-items: center;
@@ -6267,18 +6275,7 @@ body.relay-voice-listening #plus-menu-relay .icon-wrap {
 	.omni-assistant details[open] {
 		flex-basis: 5rem;
 	}
-	.omni-options {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 8px;
-	}
-	.omni-options a {
-		white-space: nowrap;
-	}
 	.omni-options .omni-handoff {
-		flex-wrap: wrap;
-		flex-shrink: 1;
 		gap: 4px;
 	}
 	.omni-preview,

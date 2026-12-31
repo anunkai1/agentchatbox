@@ -36,7 +36,8 @@ export function openOmniAssistant(): void {
 	const dot = el("span", { class: "omni-dot busy" });
 	const message = el("span", { role: "status" }, "Preparing work chat…");
 	const lag = el("span", { class: "omni-handoff-meta" });
-	const camera = el("input", { type: "checkbox" });
+	const cameraBtn = button("Camera off");
+	cameraBtn.setAttribute("aria-pressed", "false");
 	const video = el("video", {
 		class: "omni-preview",
 		muted: true,
@@ -106,7 +107,7 @@ export function openOmniAssistant(): void {
 			el(
 				"div",
 				{ class: "omni-options" },
-				el("label", { class: "omni-check-row" }, camera, "Live vision · experimental"),
+				cameraBtn,
 				el("div", { class: "omni-handoff" }, work, abort, reconnect),
 			),
 			el("div", { class: "omni-action-row" }, start, pause, quiet),
@@ -125,6 +126,11 @@ export function openOmniAssistant(): void {
 	let hadDetach = false;
 	let retryFreshSession = false;
 	let jobStopped = true;
+	let cameraWanted = false;
+	let cameraActive = false;
+	let cameraSwitching = false;
+	let streamReady = false;
+	let cameraToggleSupported = true;
 	let lastPiMessageAt = 0;
 	let hiddenSince = 0;
 	let foregroundCatchUpUntil = 0;
@@ -185,6 +191,19 @@ export function openOmniAssistant(): void {
 			old.close();
 		}
 	}
+	function syncCameraControl() {
+		const on = stream ? cameraActive : cameraWanted;
+		cameraBtn.textContent = on ? "Camera on" : "Camera off";
+		cameraBtn.setAttribute("aria-pressed", String(on));
+		cameraBtn.classList.toggle("omni-btn-on", on);
+		cameraBtn.disabled =
+			closed ||
+			cameraSwitching ||
+			(stream ? !streamReady || stream.isPaused() || !cameraToggleSupported : false);
+		const showVideo = Boolean(stream && !stream.isPaused() && on);
+		video.hidden = !showVideo;
+		if (!showVideo) video.classList.remove("is-expanded");
+	}
 	function syncPiControls() {
 		start.disabled = closed || !config;
 		submit.disabled = closed || !config || !piConnected;
@@ -192,6 +211,7 @@ export function openOmniAssistant(): void {
 		reconnect.hidden = closed || !config || piConnected;
 		reconnect.disabled = piConnecting;
 		reconnect.textContent = piConnecting ? "Reconnecting Pi…" : "Reconnect Pi";
+		syncCameraControl();
 	}
 	function send(msg: ClientMessage): boolean {
 		if (socket?.readyState !== WebSocket.OPEN) return false;
@@ -201,6 +221,10 @@ export function openOmniAssistant(): void {
 	const command = (text: string) => send({ type: "prompt", text: `/relay ${text}` });
 	function ended(error?: string) {
 		stream = undefined;
+		streamReady = false;
+		cameraActive = false;
+		cameraSwitching = false;
+		cameraToggleSupported = true;
 		reply = undefined;
 		pending.clear();
 		status(
@@ -210,14 +234,13 @@ export function openOmniAssistant(): void {
 		);
 		if (error !== undefined) dot.className = "omni-dot err";
 		lag.textContent = "";
-		camera.disabled = false;
-		video.hidden = quiet.disabled = pause.disabled = true;
-		video.classList.remove("is-expanded");
+		quiet.disabled = pause.disabled = true;
 		pause.textContent = "Pause mic";
 		pause.setAttribute("aria-pressed", "false");
 		pause.className = "omni-btn";
 		start.className = "omni-btn omni-btn-start";
 		start.textContent = "Start voice";
+		syncCameraControl();
 	}
 	function scheduleReconnect() {
 		if (
@@ -336,8 +359,10 @@ export function openOmniAssistant(): void {
 		if (!piConnected && !piConnecting) connectPi();
 		start.textContent = "Stop voice";
 		start.className = "omni-btn omni-btn-stop";
-		camera.disabled = true;
-		video.hidden = !camera.checked;
+		streamReady = false;
+		cameraToggleSupported = true;
+		cameraSwitching = false;
+		cameraActive = cameraWanted;
 		pause.disabled = true;
 		pause.textContent = "Pause mic";
 		pause.setAttribute("aria-pressed", "false");
@@ -345,20 +370,27 @@ export function openOmniAssistant(): void {
 		quiet.disabled = false;
 		status("Starting microphone…");
 		try {
-			stream = startOmniStream(config, camera.checked ? video : null, {
+			stream = startOmniStream(config, video, cameraWanted, {
 				line,
 				status,
-				ready: () => {
+				ready: (caps) => {
+					streamReady = true;
+					cameraToggleSupported = caps?.optionalVideoFrames !== false;
 					pause.disabled = false;
+					syncCameraControl();
+				},
+				camera: (on) => {
+					cameraActive = on;
+					cameraWanted = on;
+					syncCameraControl();
 				},
 				paused: (isPaused) => {
-					video.hidden = isPaused || !camera.checked;
-					if (isPaused) video.classList.remove("is-expanded");
 					pause.disabled = false;
 					pause.textContent = isPaused ? "Resume mic" : "Pause mic";
 					pause.setAttribute("aria-pressed", String(isPaused));
 					pause.classList.toggle("omni-btn-on", isPaused);
 					quiet.disabled = isPaused;
+					syncCameraControl();
 				},
 				ended,
 				lag: (text) => {
@@ -397,13 +429,32 @@ export function openOmniAssistant(): void {
 					}
 				},
 			});
+			syncCameraControl();
 		} catch (error) {
 			ended(String(error));
 		}
 	};
+	cameraBtn.onclick = () => {
+		if (closed || cameraBtn.disabled) return;
+		if (!stream) {
+			cameraWanted = !cameraWanted;
+			syncCameraControl();
+			return;
+		}
+		const current = stream;
+		cameraSwitching = true;
+		syncCameraControl();
+		void current.setCamera(!cameraActive).finally(() => {
+			if (stream === current) {
+				cameraSwitching = false;
+				syncCameraControl();
+			}
+		});
+	};
 	pause.onclick = () => {
 		if (!stream || pause.disabled) return;
 		pause.disabled = true;
+		cameraBtn.disabled = true;
 		void (stream.isPaused() ? stream.resume() : stream.pause());
 	};
 	quiet.onclick = () => {

@@ -31,8 +31,9 @@ interface View {
 	delta(text: string): void;
 	turn?(): void;
 	request(id: string, payload: object, reply: (text: string) => void): void;
-	ready?(): void;
+	ready?(capabilities?: { optionalVideoFrames: boolean }): void;
 	paused?(paused: boolean): void;
+	camera?(on: boolean): void;
 	ended(error?: string): void;
 }
 
@@ -52,7 +53,12 @@ function describeTool(call: ToolCall): string {
 	return call.name;
 }
 
-export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | null, view: View) {
+export function startOmniStream(
+	config: OmniConfig,
+	video: HTMLVideoElement,
+	initialCamera: boolean,
+	view: View,
+) {
 	const controller = new AbortController();
 	const { signal } = controller;
 	const context = new AudioContext();
@@ -78,10 +84,76 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 	let capture: ConversationCapture | undefined;
 	let socket: WebSocket | undefined;
 	let camera: MediaStream | undefined;
+	let cameraOn = false;
+	let cameraBusy = false;
+	let canToggleCamera = true;
 
 	function send(message: object) {
 		if (!signal.aborted && socket?.readyState === WebSocket.OPEN)
 			socket.send(JSON.stringify(message));
+	}
+	function sendCameraNotice(content: string) {
+		if (!ready || signal.aborted) return;
+		send({ type: "standalone_event", event_id: uuid(), content });
+	}
+	function releaseCamera() {
+		const active = camera;
+		camera = undefined;
+		cameraOn = false;
+		active?.getTracks().forEach((track) => {
+			track.stop();
+		});
+		video.srcObject = null;
+	}
+	async function openCamera(): Promise<MediaStream> {
+		const media = await navigator.mediaDevices.getUserMedia({
+			video: {
+				facingMode: { ideal: "environment" },
+				width: { ideal: 640 },
+				height: { ideal: 480 },
+			},
+		});
+		if (signal.aborted) {
+			media.getTracks().forEach((track) => {
+				track.stop();
+			});
+			throw new Error("Aborted");
+		}
+		return media;
+	}
+	async function attachCamera(media: MediaStream) {
+		camera = media;
+		cameraOn = true;
+		for (const track of media.getVideoTracks()) {
+			track.addEventListener("ended", () => {
+				if (camera !== media || signal.aborted) return;
+				releaseCamera();
+				view.camera?.(false);
+				if (ready) {
+					sendCameraNotice(
+						"Camera turned off. You can no longer see until the camera is turned back on.",
+					);
+					view.line("Camera", "Camera disconnected · continuing voice-only");
+				}
+			});
+		}
+		video.srcObject = media;
+		await video.play();
+		if (!video.videoWidth && typeof video.addEventListener === "function") {
+			await new Promise<void>((resolve) => {
+				const done = () => {
+					clearTimeout(timer);
+					video.removeEventListener("loadeddata", done);
+					video.removeEventListener("error", done);
+					signal.removeEventListener("abort", done);
+					resolve();
+				};
+				const timer = setTimeout(done, 1_000);
+				video.addEventListener("loadeddata", done, { once: true });
+				video.addEventListener("error", done, { once: true });
+				signal.addEventListener("abort", done, { once: true });
+			});
+		}
 	}
 	function stop(reason?: string) {
 		if (signal.aborted) return;
@@ -101,10 +173,7 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 			socket.onopen = socket.onclose = socket.onerror = socket.onmessage = null;
 			socket.close();
 		}
-		camera?.getTracks().forEach((track) => {
-			track.stop();
-		});
-		if (video) video.srcObject = null;
+		releaseCamera();
 		if (context.state !== "closed") void context.close().catch(() => {});
 		wake(false);
 		if (events.size) view.line("Pi", "Spoken update not acknowledged. Check the work chat.");
@@ -112,7 +181,7 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 	}
 	const fail = (error: unknown) => {
 		if (error instanceof Error && error.name === "NotAllowedError") {
-			const devices = video ? "mic and camera" : "mic";
+			const devices = initialCamera ? "mic and camera" : "mic";
 			return stop(
 				`Access blocked. Allow ${devices} in Brave site settings and Android app permissions.`,
 			);
@@ -147,6 +216,62 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 			content:
 				content.length > 600 ? `${content.slice(0, 560)}… See work chat for details.` : content,
 		});
+	}
+	async function setCamera(next: boolean): Promise<boolean> {
+		if (signal.aborted || !ready || pauseState !== "active" || cameraBusy) return cameraOn;
+		if (next === cameraOn) return cameraOn;
+		if (!canToggleCamera) {
+			view.line(
+				"Camera",
+				"Server bridge does not support switching camera mid-call. Stop and restart voice to change camera.",
+			);
+			view.camera?.(cameraOn);
+			return cameraOn;
+		}
+		cameraBusy = true;
+		try {
+			if (!next) {
+				releaseCamera();
+				view.camera?.(false);
+				sendCameraNotice(
+					"Camera turned off. You can no longer see until the camera is turned back on.",
+				);
+				return false;
+			}
+			const media = await openCamera();
+			if (signal.aborted || pauseState !== "active") {
+				media.getTracks().forEach((track) => {
+					track.stop();
+				});
+				view.camera?.(false);
+				return false;
+			}
+			view.camera?.(true);
+			await attachCamera(media);
+			if (signal.aborted || pauseState !== "active") {
+				releaseCamera();
+				view.camera?.(false);
+				return false;
+			}
+			sendCameraNotice("Camera turned on. You can now see live camera frames from the user.");
+			return true;
+		} catch (error) {
+			releaseCamera();
+			view.camera?.(false);
+			if (!signal.aborted) {
+				if (error instanceof Error && error.name === "NotAllowedError") {
+					view.line(
+						"Camera",
+						"Camera access blocked. Allow camera in Brave site settings and Android app permissions.",
+					);
+				} else {
+					view.line("Camera", error instanceof Error ? error.message : String(error));
+				}
+			}
+			return false;
+		} finally {
+			cameraBusy = false;
+		}
 	}
 	async function setPaused(next: boolean) {
 		if (signal.aborted || !ready || !capture) return;
@@ -188,13 +313,20 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 					stop("Voice disconnected.");
 					return;
 				}
-				if (camera?.getVideoTracks().some((track) => track.readyState === "ended")) {
-					stop("Camera disconnected.");
-					return;
+				if (cameraOn) {
+					if (camera?.getVideoTracks().some((track) => track.readyState === "ended")) {
+						releaseCamera();
+						view.camera?.(false);
+						sendCameraNotice(
+							"Camera turned off. You can no longer see until the camera is turned back on.",
+						);
+						view.line("Camera", "Camera disconnected · continuing voice-only");
+					} else {
+						camera?.getVideoTracks().forEach((track) => {
+							track.enabled = true;
+						});
+					}
 				}
-				camera?.getVideoTracks().forEach((track) => {
-					track.enabled = true;
-				});
 				pauseState = "active";
 				unackedUnits.clear();
 				audibleFrom = sent + 1;
@@ -226,8 +358,19 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 				i += count;
 				if (offset !== pcm.length) continue;
 				offset = 0;
-				const jpeg = video && cameraJpeg(video, canvas);
-				if (video && !jpeg) throw new Error("Camera lost. Restart voice to retry.");
+				let jpeg: string | null = null;
+				if (cameraOn) {
+					if (camera?.getVideoTracks().every((track) => track.readyState === "ended")) {
+						releaseCamera();
+						view.camera?.(false);
+						sendCameraNotice(
+							"Camera turned off. You can no longer see until the camera is turned back on.",
+						);
+						view.line("Camera", "Camera disconnected · continuing voice-only");
+					} else {
+						jpeg = cameraJpeg(video, canvas);
+					}
+				}
 				const id = ++sent;
 				unackedUnits.set(id, Date.now());
 				send({
@@ -248,24 +391,10 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 			timeoutMessage: "Audio could not start.",
 		});
 		if (context.state && context.state !== "running") throw new Error("Audio could not start.");
-		if (video) {
-			camera = await navigator.mediaDevices.getUserMedia({
-				video: {
-					facingMode: { ideal: "environment" },
-					width: { ideal: 640 },
-					height: { ideal: 480 },
-				},
-			});
-			if (signal.aborted) {
-				camera.getTracks().forEach((track) => {
-					track.stop();
-				});
-				return;
-			}
-			for (const track of camera.getVideoTracks())
-				track.addEventListener("ended", () => stop("Camera disconnected"));
-			video.srcObject = camera;
-			await video.play();
+		if (initialCamera) {
+			const media = await openCamera();
+			view.camera?.(true);
+			await attachCamera(media);
 		}
 		capture = await captureConversation(
 			() => {
@@ -324,8 +453,12 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 			send({
 				type: "start",
 				assistant: true,
-				input_mode: video ? "omni" : "audio",
-				system_prompt: `${config.system_prompt} ${video ? "The camera is on: answer visual questions from the latest image you saw." : "The camera is off, so you cannot see. Just say so if asked."}`,
+				input_mode: "omni",
+				system_prompt: `${config.system_prompt} ${
+					cameraOn
+						? "The camera starts on: answer visual questions from the latest image you receive; if told the camera was turned off, say you cannot see until it is turned back on."
+						: "The camera starts off, so you cannot see yet. If the user turns the camera on later, answer visual questions from the latest image you receive; if turned off again, say the camera is off."
+				}`,
 				tools: config.tools,
 			});
 		socket.onclose = () => stop("Voice disconnected · check work before repeating");
@@ -347,9 +480,10 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 					if (ev.assistant !== true)
 						return stop("Bridge lacks Omni Assistant support. No audio sent.");
 					ready = true;
+					canToggleCamera = ev.optional_video_frames !== false;
 					wake(true);
 					view.status("Listening", true);
-					view.ready?.();
+					view.ready?.({ optionalVideoFrames: canToggleCamera });
 					return;
 				}
 				if (!ready) return;
@@ -383,6 +517,8 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 		interrupt,
 		pause: () => setPaused(true),
 		resume: () => setPaused(false),
+		setCamera,
+		isCameraOn: () => cameraOn,
 		// Pausing mutes mic/camera synchronously so hiding may keep the stream alive;
 		// resuming must still stop on hide so late resume cannot capture in the background.
 		isPaused: () => pauseState === "pausing" || pauseState === "paused",
