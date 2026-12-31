@@ -31,10 +31,12 @@ import {
 	FOLDER_ICON,
 	GRIP_ICON,
 	iconEl,
+	LIVE_CAMERA_ICON,
 	LONG_ICON,
 	MEDIUM_ICON,
 	MIC_ICON,
 	PACKAGE_ICON,
+	PAPERCLIP_ICON,
 	PAUSE_ICON,
 	PENCIL_ICON,
 	PLAY_ICON,
@@ -2308,6 +2310,7 @@ export interface ShellHandlers {
 	openThinkPicker: () => void;
 	openCompactDialog?: () => void;
 	openOverflowMenu: () => void;
+	openOmniLive?: () => void;
 	/** Toggle Voice mode from the header pill (mirrors the Settings row). */
 	toggleVoiceMode: () => void;
 	handleVoiceRecord: () => Promise<void>;
@@ -2623,12 +2626,21 @@ export function refreshChatSurface(): void {
 	syncInputWritingAttrs(document.querySelector<HTMLTextAreaElement>("#input"));
 }
 
+let closePlusMenuImpl: (() => void) | null = null;
+
+/** Close the composer `+` popover menu if it is open. */
+export function closePlusMenu(): void {
+	closePlusMenuImpl?.();
+}
+
 export function renderShell(): void {
 	if (!shellHandlers) {
 		throw new Error(
 			"renderShell called before registerShellHandlers — main.ts must wire the UI handlers first",
 		);
 	}
+	closePlusMenu();
+	closePlusMenuImpl = null;
 	resetTransientShellAudioAndNotices();
 	// Keep the attached voice drawer (and its live iframe/mic) mounted across
 	// normal transcript renders. Reparenting an iframe would reload it.
@@ -2813,20 +2825,6 @@ export function renderShell(): void {
 			},
 			"",
 		),
-		el(
-			"button",
-			{
-				class: "header-voice",
-				id: "header-relay",
-				type: "button",
-				title: "Relay (/relay · Shift-click for new Relay chat)",
-				"aria-label": "Open Relay",
-				"aria-controls": "relay-voice-panel",
-				"aria-expanded": String(document.body.classList.contains("relay-voice-expanded")),
-				onclick: (e: MouseEvent) => shellHandlers?.handleSlash(e.shiftKey ? "relay new" : "relay"),
-			},
-			iconEl(RELAY_ICON),
-		),
 		// Cycle Off → V → V+. Device-wide, like the Settings row it mirrors.
 		// Starting a new chat lives in the drawer behind the ☰ button.
 		el("button", {
@@ -2980,20 +2978,114 @@ export function renderShell(): void {
 	// kept out of the visible draft.
 	composerWrap.append(el("div", { class: "attachment-previews", id: "attachment-previews" }));
 	composerWrap.append(createVoiceBar());
-	const composer = el("div", { class: "composer", id: "composer" });
-	composer.append(
+	const plusMenu = el(
+		"div",
+		{
+			class: "plus-menu",
+			id: "plus-menu",
+			role: "menu",
+			"aria-label": "Add to chat",
+			hidden: true,
+		},
 		el(
 			"button",
 			{
-				class: "icon-btn",
-				id: "attach-btn",
+				class: "plus-menu-item",
+				id: "plus-menu-attach",
 				type: "button",
-				title: "Attach file",
-				"aria-label": "Attach files",
-				onclick: () => $<HTMLInputElement>("#file-input").click(),
+				role: "menuitem",
+				onclick: () => {
+					closePlusMenu();
+					$<HTMLInputElement>("#file-input").click();
+				},
 			},
-			"+",
+			iconEl(PAPERCLIP_ICON),
+			el("span", { class: "plus-menu-label" }, "Attach file"),
 		),
+		el(
+			"button",
+			{
+				class: "plus-menu-item",
+				id: "plus-menu-relay",
+				type: "button",
+				role: "menuitem",
+				title: "Relay (/relay · Shift-click for new Relay chat)",
+				"aria-label": "Open Relay",
+				"aria-controls": "relay-voice-panel",
+				"aria-expanded": String(document.body.classList.contains("relay-voice-expanded")),
+				onclick: (e: MouseEvent) => {
+					closePlusMenu();
+					shellHandlers?.handleSlash(e.shiftKey ? "relay new" : "relay");
+				},
+			},
+			iconEl(RELAY_ICON),
+			el("span", { class: "plus-menu-label" }, "Relay"),
+			el("span", { class: "plus-menu-live-dot", "aria-hidden": "true" }),
+		),
+		el(
+			"button",
+			{
+				class: "plus-menu-item",
+				id: "plus-menu-live",
+				type: "button",
+				role: "menuitem",
+				onclick: () => {
+					closePlusMenu();
+					shellHandlers?.openOmniLive?.();
+				},
+			},
+			iconEl(LIVE_CAMERA_ICON),
+			el("span", { class: "plus-menu-label" }, "Live camera"),
+		),
+	);
+	const attachBtn = el(
+		"button",
+		{
+			class: "icon-btn",
+			id: "attach-btn",
+			type: "button",
+			title: "Add file, Relay, or Live camera",
+			"aria-label": "More options",
+			"aria-haspopup": "menu",
+			"aria-controls": "plus-menu",
+			"aria-expanded": "false",
+		},
+		"+",
+	);
+	const plusWrap = el("div", { class: "composer-plus-wrap" }, attachBtn, plusMenu);
+	const onPlusOutsidePointer = (event: PointerEvent) => {
+		if (!plusWrap.contains(event.target as Node)) closeMenu();
+	};
+	const onPlusKeyDown = (event: KeyboardEvent) => {
+		if (event.key === "Escape") {
+			event.preventDefault();
+			closeMenu();
+			attachBtn.focus();
+		}
+	};
+	const closeMenu = () => {
+		if (plusMenu.hidden) return;
+		plusMenu.hidden = true;
+		attachBtn.setAttribute("aria-expanded", "false");
+		document.removeEventListener("pointerdown", onPlusOutsidePointer, true);
+		document.removeEventListener("keydown", onPlusKeyDown, true);
+	};
+	const openMenu = () => {
+		if (!plusMenu.hidden || attachBtn.disabled) return;
+		plusMenu.hidden = false;
+		attachBtn.setAttribute("aria-expanded", "true");
+		document.addEventListener("pointerdown", onPlusOutsidePointer, true);
+		document.addEventListener("keydown", onPlusKeyDown, true);
+	};
+	attachBtn.onclick = () => {
+		if (plusMenu.hidden) openMenu();
+		else closeMenu();
+	};
+	closePlusMenuImpl = closeMenu;
+
+	const composer = el("div", { class: "composer", id: "composer" });
+	composer.append(
+		plusWrap,
 		el("button", {
 			class: "icon-btn",
 			id: "voice-btn",
@@ -3207,8 +3299,9 @@ export function renderShell(): void {
 	installSidebarSwipe(toggleSidebar);
 	if (typeof window.matchMedia === "function" && !viewportHintListenerWired) {
 		viewportHintListenerWired = true;
-		window.matchMedia("(max-width: 720px)").addEventListener?.("change", () => {
+		window.matchMedia("(max-width: 720px)").addEventListener?.("change", (event) => {
 			syncComposerSendHints();
+			if (event.matches) toggleSidebar(true);
 		});
 	}
 

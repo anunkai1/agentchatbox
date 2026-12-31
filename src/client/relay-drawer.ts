@@ -95,7 +95,7 @@ export function mountRelayDrawer(
 		toggle.setAttribute("aria-expanded", String(expanded));
 		root.dataset.collapsed = String(!expanded);
 		document.body.classList.toggle("relay-voice-expanded", expanded);
-		document.getElementById("header-relay")?.setAttribute("aria-expanded", String(expanded));
+		document.getElementById("plus-menu-relay")?.setAttribute("aria-expanded", String(expanded));
 		scheduleMeasure();
 	}
 	const observer = new MutationObserver(scheduleMeasure);
@@ -109,7 +109,7 @@ export function mountRelayDrawer(
 		window.visualViewport?.removeEventListener("resize", scheduleMeasure);
 		document.body.classList.remove("relay-voice-expanded", "relay-voice-listening");
 		document.documentElement.style.removeProperty("--relay-drawer-height");
-		document.getElementById("header-relay")?.setAttribute("aria-expanded", "false");
+		document.getElementById("plus-menu-relay")?.setAttribute("aria-expanded", "false");
 		const focusWasInside = root.contains(document.activeElement);
 		root.remove();
 		if (focusWasInside)

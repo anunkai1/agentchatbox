@@ -202,7 +202,7 @@ describe("Header Relay button listening highlight", () => {
 		captureConversationMock.mockReset();
 		body = makeFakeElement("body");
 		headerRelay = makeFakeElement("button");
-		headerRelay.id = "header-relay";
+		headerRelay.id = "plus-menu-relay";
 		visibilityListeners = [];
 		const docEl = makeFakeElement("html");
 		doc = {
@@ -211,7 +211,7 @@ describe("Header Relay button listening highlight", () => {
 			documentElement: docEl,
 			activeElement: null,
 			createElement: (tag: string) => makeFakeElement(tag),
-			getElementById: (id: string) => (id === "header-relay" ? headerRelay : null),
+			getElementById: (id: string) => (id === "plus-menu-relay" ? headerRelay : null),
 			querySelector: () => null,
 			addEventListener: (event: string, fn: () => void) => {
 				if (event === "visibilitychange") visibilityListeners.push(fn);
@@ -389,9 +389,9 @@ describe("Header Relay button listening highlight", () => {
 		expect(body.classList.contains("relay-voice-listening")).toBe(false);
 	});
 
-	it("styles #header-relay highlight off body.relay-voice-listening rather than drawer expansion", () => {
+	it("styles #attach-btn highlight off body.relay-voice-listening rather than drawer expansion", () => {
 		const css = readFileSync("src/client/styles.css", "utf8");
-		expect(css).toContain("body.relay-voice-listening #header-relay");
+		expect(css).toContain("body.relay-voice-listening #attach-btn");
 		expect(css).not.toContain('#header-relay[aria-expanded="true"]');
 	});
 });

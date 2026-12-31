@@ -35,6 +35,7 @@ import { $, type LiveAssistantDom, uuid } from "./dom.js";
 import { type ExtensionUiResponder, handleExtensionUiRequest } from "./extension-ui.js";
 import { setRichText } from "./linkify.js";
 import { clearNotice, refreshNotices, setNoticeSession, showNotice } from "./notices.js";
+import { openOmniLiveModal } from "./omni-live.js";
 import {
 	applyDeviceDisplayPrefs,
 	applySessionPrefs,
@@ -61,6 +62,7 @@ import {
 	beginPendingVoice,
 	claudeRunActive,
 	clearAttachmentPreviews,
+	closePlusMenu,
 	finalizeToolCall,
 	isAtBottom,
 	jumpToPrevUserMessage,
@@ -125,6 +127,7 @@ import {
 	writeSessionIdToUrl,
 } from "./url.js";
 import {
+	attachFiles,
 	cancelVoiceRecord,
 	handleDrop,
 	handleFileAttach,
@@ -316,6 +319,7 @@ const relaySessions = new Set<string>();
 
 function updateComposerLock(): void {
 	const locked = Boolean(sessionSwitch || pendingSend || sessionMoving);
+	if (locked) closePlusMenu();
 	for (const id of ["#input", "#send-btn", "#attach-btn", "#voice-btn"]) {
 		const node = document.querySelector<HTMLInputElement | HTMLButtonElement | HTMLTextAreaElement>(
 			id,
@@ -336,6 +340,7 @@ function setSessionSwitch(pending: SessionSwitch | null): void {
 
 function handleSend(): void {
 	closeSlashMenu();
+	closePlusMenu();
 	if (sessionSwitch || pendingSend || sessionMoving) return;
 	if (isUploadInProgress()) {
 		showNotice("Upload in progress — wait for it to finish before sending.", "warning", {
@@ -1683,6 +1688,31 @@ async function boot(): Promise<void> {
 		openThinkPicker,
 		openOverflowMenu,
 		openCompactDialog,
+		openOmniLive: () => {
+			openOmniLiveModal(async ({ transcript, frameBlob }) => {
+				if (frameBlob) {
+					const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+					const file = new File([frameBlob], `live-camera-${stamp}.jpg`, { type: "image/jpeg" });
+					await attachFiles([file]);
+				}
+				const input = $<HTMLTextAreaElement>("#input");
+				const existing = input.value.trim();
+				const text = transcript || (frameBlob ? "Here is the last frame from my live camera." : "");
+				if (!text && !frameBlob) return;
+				if (existing) {
+					if (text) input.value = `${input.value.trimEnd()}\n\n${text}`;
+					autoSize();
+					persistDraft(input.value);
+					input.focus({ preventScroll: true });
+					showToast("Added live camera summary and frame to your draft");
+					return;
+				}
+				input.value = text;
+				autoSize();
+				persistDraft(input.value);
+				handleSend();
+			});
+		},
 		handleVoiceRecord,
 		cancelVoiceRecord,
 		toggleVoiceAutoStop,

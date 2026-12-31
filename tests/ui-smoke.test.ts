@@ -386,6 +386,11 @@ async function send(page: Page, text: string): Promise<void> {
 	await page.locator("#send-btn").click();
 }
 
+async function openRelayMenu(page: Page, clickOptions?: { modifiers?: ["Shift"] }): Promise<void> {
+	await page.locator("#attach-btn").click();
+	await page.locator("#plus-menu-relay").click(clickOptions);
+}
+
 const messages = (page: Page) => page.locator(".messages");
 
 function lastPrompt(): {
@@ -840,9 +845,16 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 					thinkingLevel: "off",
 					isStreaming: true,
 				});
-				const reply = inits.length === 1 ? [] : [
-					{ role: "assistant", content: [{ type: "text", text: "Recovered full reply" }], timestamp: 9 },
-				];
+				const reply =
+					inits.length === 1
+						? []
+						: [
+								{
+									role: "assistant",
+									content: [{ type: "text", text: "Recovered full reply" }],
+									timestamp: 9,
+								},
+							];
 				send({
 					type: "transcript",
 					sessionId: SEEDED_ID,
@@ -2818,7 +2830,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			true,
 		);
 		try {
-			await page.getByRole("button", { name: "Open Relay", exact: true }).click();
+			await openRelayMenu(page);
 			await expect
 				.poll(() => page.getByRole("dialog", { name: "Relay", exact: true }).count())
 				.toBe(1);
@@ -2954,16 +2966,14 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 		});
 		try {
 			await page.setViewportSize({ width: 390, height: 844 });
-			const relayButton = page.getByRole("button", { name: "Open Relay", exact: true });
+			expect(await page.locator("#header-relay").count()).toBe(0);
+			await page.locator("#attach-btn").click();
+			const relayButton = page.locator("#plus-menu-relay");
 			expect(await relayButton.isVisible()).toBe(true);
-			expect(await relayButton.innerText()).toBe("");
 			expect(await relayButton.locator("svg.icon").count()).toBe(1);
-			expect(await page.locator("#header-relay + #header-voice").count()).toBe(1);
-			const relayBounds = await relayButton.boundingBox();
-			const voiceBounds = await page.locator("#header-voice").boundingBox();
-			expect(relayBounds!.x + relayBounds!.width).toBeLessThanOrEqual(voiceBounds!.x);
+			await page.locator("#attach-btn").click();
 			await page.locator("#input").fill("Keep my source draft");
-			await relayButton.click({ modifiers: ["Shift"] });
+			await openRelayMenu(page, { modifiers: ["Shift"] });
 			let dialog = page.getByRole("dialog", { name: "Relay", exact: true });
 			await expect
 				.poll(() => dialog.innerText())
@@ -3025,7 +3035,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 		}
 	});
 
-	it("attaches Relay to the currently open chat on #header-relay click (empty or with messages) and starts fresh on Shift+click", async () => {
+	it("attaches Relay to the currently open chat on #plus-menu-relay click (empty or with messages) and starts fresh on Shift+click", async () => {
 		const { page } = await openPage("/");
 		const inits: Array<Record<string, unknown>> = [];
 		const startPrompts: string[] = [];
@@ -3066,7 +3076,8 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 		try {
 			// Empty open chat with an older remembered Relay session: plain click continues in this empty chat.
 			await page.evaluate(() => localStorage.setItem("acb-relay-session", "remembered-relay"));
-			const relayButton = page.locator("#header-relay");
+			await page.locator("#attach-btn").click();
+			const relayButton = page.locator("#plus-menu-relay");
 			expect(await relayButton.getAttribute("title")).toBe(
 				"Relay (/relay · Shift-click for new Relay chat)",
 			);
@@ -3079,20 +3090,20 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 				"relay-source-chat",
 			);
 
-			// Minimise and plain-click #header-relay: reveals controls without starting a new session.
+			// Minimise and plain-click Relay in + menu: reveals controls without starting a new session.
 			await dialog.getByRole("button", { name: "Minimise voice controls", exact: true }).click();
 			expect(await dialog.isVisible()).toBe(false);
-			await relayButton.click();
+			await openRelayMenu(page);
 			expect(await dialog.isVisible()).toBe(true);
 			expect(inits).toHaveLength(0);
 
-			// Send a message, end voice, set a different saved Relay session, and plain-click #header-relay:
+			// Send a message, end voice, set a different saved Relay session, and plain-click Relay:
 			// still continues in this exact open chat.
 			await dialog.getByRole("button", { name: "End voice", exact: true }).click();
 			await send(page, "Stay in this chat");
 			await expect.poll(() => messages(page).innerText()).toContain("Continuing in this chat.");
 			await page.evaluate(() => localStorage.setItem("acb-relay-session", "other-relay"));
-			await relayButton.click();
+			await openRelayMenu(page);
 			await expect.poll(() => dialog.innerText()).toContain("Ready —");
 			expect(inits).toHaveLength(0);
 			expect(new URL(page.url()).pathname).toBe("/s/relay-source-chat");
@@ -3100,8 +3111,8 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 				"relay-source-chat",
 			);
 
-			// Shift+click #header-relay starts a fresh Relay session and preserves the captured worker model.
-			await relayButton.click({ modifiers: ["Shift"] });
+			// Shift+click Relay in + menu starts a fresh Relay session and preserves the captured worker model.
+			await openRelayMenu(page, { modifiers: ["Shift"] });
 			await expect.poll(() => inits.length).toBe(1);
 			expect(inits[0].sessionId).toBeUndefined();
 			await expect.poll(() => new URL(page.url()).pathname).toBe("/s/relay-fresh");
@@ -3495,7 +3506,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 		);
 		try {
 			await page.setViewportSize({ width: 390, height: 844 });
-			await page.getByRole("button", { name: "Open Relay", exact: true }).click();
+			await openRelayMenu(page);
 			const dialog = page.getByRole("dialog", { name: "Relay", exact: true });
 			expect(inits).toHaveLength(0);
 			expect(new URL(page.url()).pathname).toBe("/s/saved-relay-session");
@@ -3638,9 +3649,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			true,
 		);
 		try {
-			await page
-				.getByRole("button", { name: "Open Relay", exact: true })
-				.click({ modifiers: ["Shift"] });
+			await openRelayMenu(page, { modifiers: ["Shift"] });
 			const dialog = page.getByRole("dialog", { name: "Relay", exact: true });
 			await expect
 				.poll(() => dialog.locator(".voice-test-status").innerText())
@@ -3710,9 +3719,12 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await page.route("**/api/models", (route) =>
 				route.fulfill({ json: { models: [model, other, alias] } }),
 			);
-			await page.evaluate((pins) => {
-				localStorage.setItem("acb-pinned-models-v1", JSON.stringify(pins));
-			}, [model, other]);
+			await page.evaluate(
+				(pins) => {
+					localStorage.setItem("acb-pinned-models-v1", JSON.stringify(pins));
+				},
+				[model, other],
+			);
 			await page.reload();
 			const header = page.locator("#model-picker");
 			await expect.poll(() => header.innerText()).toBe(model.name);
@@ -3720,13 +3732,23 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			const picker = page.getByRole("dialog", { name: "Choose model" });
 			const filter = picker.getByRole("searchbox", { name: "Filter models" });
 			await filter.fill(model.id);
-			const option = picker.locator(`.model-row[data-model-id="${model.id}"][data-model-provider="zai"]`);
-			const hide = picker.getByRole("button", { name: `Hide ${model.name} from picker (zai)`, exact: true });
+			const option = picker.locator(
+				`.model-row[data-model-id="${model.id}"][data-model-provider="zai"]`,
+			);
+			const hide = picker.getByRole("button", {
+				name: `Hide ${model.name} from picker (zai)`,
+				exact: true,
+			});
 			await hide.first().press("Enter");
 			const undo = picker.getByRole("button", { name: "Undo", exact: true });
 			expect(await undo.evaluate((node) => node === document.activeElement)).toBe(true);
 			expect(await option.first().isVisible()).toBe(false);
-			expect(await picker.getByRole("button", { name: /Same ID, different provider/ }).first().isVisible()).toBe(true);
+			expect(
+				await picker
+					.getByRole("button", { name: /Same ID, different provider/ })
+					.first()
+					.isVisible(),
+			).toBe(true);
 			await undo.press("Enter");
 			expect(await option.first().isVisible()).toBe(true);
 			await hide.first().press("Enter");
@@ -3749,7 +3771,9 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await expect.poll(() => header.innerText()).toBe(model.name);
 			await header.click();
 			await picker.getByText("Hidden models (1)", { exact: true }).click();
-			await picker.getByRole("button", { name: `Restore ${model.name} (zai)`, exact: true }).click();
+			await picker
+				.getByRole("button", { name: `Restore ${model.name} (zai)`, exact: true })
+				.click();
 			await filter.fill(model.id);
 			expect(await option.first().isVisible()).toBe(true);
 			expect(await option.first().locator(".model-pin-btn").innerText()).toBe("♥");
@@ -3764,16 +3788,21 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			const [model] = MODELS;
 			let models: typeof MODELS = [];
 			await page.route("**/api/models", (route) => route.fulfill({ json: { models } }));
-			await page.evaluate((entries) => {
-				localStorage.setItem("acb-hidden-models-v1", JSON.stringify(entries));
-			}, [model, { id: "retired", provider: "other", name: "Retired model" }]);
+			await page.evaluate(
+				(entries) => {
+					localStorage.setItem("acb-hidden-models-v1", JSON.stringify(entries));
+				},
+				[model, { id: "retired", provider: "other", name: "Retired model" }],
+			);
 			await page.reload();
 			const header = page.locator("#model-picker");
 			const picker = page.getByRole("dialog", { name: "Choose model" });
 			await header.click();
 			await picker.getByText("Hidden models (2)", { exact: true }).click();
 			expect(await picker.getByText(/· Unavailable/).count()).toBe(2);
-			await picker.getByRole("button", { name: "Restore Retired model (other)", exact: true }).click();
+			await picker
+				.getByRole("button", { name: "Restore Retired model (other)", exact: true })
+				.click();
 			expect(await picker.getByText("Hidden models (1)", { exact: true }).count()).toBe(1);
 
 			models = [model];
@@ -3855,7 +3884,12 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 									id: "gpu-menu",
 									method: "select",
 									title: `Server4 GPU (shared) — ${summary}`,
-									options: ["Switch to Muse Glimmer", "Switch to Qwen", "Switch to Poker", "Stop local AI"],
+									options: [
+										"Switch to Muse Glimmer",
+										"Switch to Qwen",
+										"Switch to Poker",
+										"Stop local AI",
+									],
 								},
 							});
 						}
@@ -3893,7 +3927,9 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			const settings = page.getByRole("dialog", { name: "Settings" });
 			await settings.getByRole("button", { name: `Server4 GPU ${summary}` }).click();
 			const controls = page.getByRole("dialog", { name: `Server4 GPU (shared) — ${summary}` });
-			await controls.getByRole("option", { name: "Switch to Poker", exact: true }).click({ timeout: 4_000 });
+			await controls
+				.getByRole("option", { name: "Switch to Poker", exact: true })
+				.click({ timeout: 4_000 });
 			await expect.poll(() => menuReplies).toEqual(["Switch to Poker"]);
 			expect(selections).toHaveLength(1);
 		} finally {
@@ -4127,7 +4163,9 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			const opusRow = picker.locator('.model-row[data-model-id="opus"]').first();
 			expect(await opusRow.locator(".model-default-btn").innerText()).toBe("★");
 			await opusRow.locator(".model-hide-btn").click();
-			expect(await picker.getByRole("status").innerText()).toContain("Still used as a default for new chats.");
+			expect(await picker.getByRole("status").innerText()).toContain(
+				"Still used as a default for new chats.",
+			);
 			expect(await opusRow.isVisible()).toBe(false);
 			expect(await header.innerText()).toBe("Claude Code · Opus 5.5 · high");
 			expect(requests.at(-1)).toBe("hello claude");
@@ -4389,7 +4427,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			).toBe("true");
 			await onset();
 			await page.clock.fastForward(31_000);
-			await page.getByRole("button", { name: "Open Relay", exact: true }).click();
+			await openRelayMenu(page);
 			expect(await dialog.locator(".voice-test-mic-state").innerText()).toBe("Microphone on");
 			expect(
 				await dialog.getByRole("button", { name: "Stop microphone", exact: true }).isVisible(),
@@ -4585,7 +4623,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 		try {
 			await page.reload();
 			await expect.poll(() => new URL(page.url()).pathname).toBe(`/s/${session}`);
-			await page.getByRole("button", { name: "Open Relay", exact: true }).click();
+			await openRelayMenu(page);
 			await button("Start microphone").click();
 			await expect
 				.poll(() => run("counters"))
@@ -5960,7 +5998,9 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 				JSON.stringify({
 					type: "transcript",
 					sessionId: SEEDED_ID,
-					messages: [{ role: "user", content: [{ type: "text", text: "Old message" }], timestamp: 1 }],
+					messages: [
+						{ role: "user", content: [{ type: "text", text: "Old message" }], timestamp: 1 },
+					],
 				}),
 			);
 			await expect.poll(() => page.locator(".row-user").count()).toBe(1);
@@ -6018,12 +6058,14 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 		try {
 			await page.reload();
 			const labels = page.locator(".welcome-mode .welcome-mode-label");
-			await expect.poll(() => labels.allTextContents()).toEqual([
-				"Where am I working?",
-				"What are my abilities?",
-				"Tell me about my infrastructure",
-				"Check plan usage",
-			]);
+			await expect
+				.poll(() => labels.allTextContents())
+				.toEqual([
+					"Where am I working?",
+					"What are my abilities?",
+					"Tell me about my infrastructure",
+					"Check plan usage",
+				]);
 			const usageButton = page.locator(".welcome-mode", { hasText: "Check plan usage" });
 			await expect.poll(() => usageButton.isEnabled()).toBe(true);
 
@@ -6049,6 +6091,127 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			);
 			await expect.poll(() => page.locator("#welcome").isVisible()).toBe(false);
 			await expect.poll(() => page.locator(".row-note").textContent()).toContain("/usage-gpt");
+		} finally {
+			await page.close();
+		}
+	});
+
+	it("opens Attach file, Relay, and Live camera from the + menu and sends transcript + last camera frame to chat", async () => {
+		const { page } = await openPage("/");
+		await page.route("**/omni-live/api/status", (route) =>
+			route.fulfill({
+				status: 200,
+				contentType: "application/json",
+				body: JSON.stringify({
+					server4_up: true,
+					omni_active: false,
+					vram_gb: 0.72,
+					session_active: false,
+					ncmoe: null,
+				}),
+			}),
+		);
+		await page.routeWebSocket("**/omni-live/ws", (ws) => {
+			ws.onMessage((raw) => {
+				const msg = JSON.parse(String(raw));
+				if (msg.type === "start") {
+					ws.send(JSON.stringify({ type: "ready", use_tts: true, ncmoe: 22, vram_gb: 15.0 }));
+				} else if (msg.type === "unit") {
+					ws.send(
+						JSON.stringify({
+							type: "text",
+							text: "I can see a blue coffee mug on the desk.",
+							response_id: "r_1",
+						}),
+					);
+					ws.send(
+						JSON.stringify({
+							type: "unit_done",
+							input_id: msg.input_id,
+							lag_ms: 420,
+							in_flight: 0,
+							state: "speaking",
+						}),
+					);
+				} else if (msg.type === "stop") {
+					ws.send(JSON.stringify({ type: "stopped" }));
+				}
+			});
+		});
+
+		const sentPrompts: Array<{ text: string; images?: unknown[] }> = [];
+		await page.routeWebSocket("**/api/chat", (ws) => {
+			ws.onMessage((raw) => {
+				const msg = JSON.parse(String(raw));
+				if (msg.type === "init") {
+					ws.send(JSON.stringify({ type: "ready", sessionId: "omni-handoff-session" }));
+					ws.send(JSON.stringify({ type: "transcript", messages: [] }));
+				} else if (msg.type === "getCapabilities") {
+					ws.send(JSON.stringify({ type: "capabilities", commands: [] }));
+				} else if (msg.type === "prompt") {
+					sentPrompts.push({ text: msg.text, images: msg.images });
+					ws.send(
+						JSON.stringify({
+							type: "prompt_accepted",
+							requestId: msg.requestId,
+							disposition: "started",
+						}),
+					);
+				}
+			});
+		});
+
+		try {
+			await page.reload();
+			await expect.poll(() => page.locator("#attach-btn").isVisible()).toBe(true);
+			expect(await page.locator("#header-relay").count()).toBe(0);
+
+			// Mock a synthetic canvas camera stream so Start works in headless Chromium without real hardware.
+			await page.evaluate(() => {
+				const c = document.createElement("canvas");
+				c.width = 320;
+				c.height = 240;
+				const g = c.getContext("2d")!;
+				g.fillStyle = "#1d4ed8";
+				g.fillRect(0, 0, 320, 240);
+				const fakeStream = (
+					c as HTMLCanvasElement & { captureStream(fps?: number): MediaStream }
+				).captureStream(5);
+				Object.defineProperty(navigator, "mediaDevices", {
+					configurable: true,
+					value: { getUserMedia: async () => fakeStream },
+				});
+			});
+
+			// Open `+` menu and confirm all 3 actions are present.
+			await page.locator("#attach-btn").click();
+			await expect.poll(() => page.locator("#plus-menu").isVisible()).toBe(true);
+			expect(await page.locator("#plus-menu-attach").innerText()).toContain("Attach file");
+			expect(await page.locator("#plus-menu-relay").innerText()).toContain("Relay");
+			expect(await page.locator("#plus-menu-live").innerText()).toContain("Live camera");
+
+			// Open Live camera sheet, start stream, receive transcript + frame, stop, and Send to chat.
+			await page.locator("#plus-menu-live").click();
+			const dialog = page.getByRole("dialog", { name: "Live camera", exact: true });
+			await expect.poll(() => dialog.isVisible()).toBe(true);
+			await expect.poll(() => dialog.locator(".omni-pill").innerText()).toContain("Server4 ready");
+
+			await dialog.getByRole("button", { name: "Start", exact: true }).click();
+			await expect
+				.poll(() => dialog.locator(".omni-transcript").innerText())
+				.toContain("I can see a blue coffee mug on the desk.");
+
+			await dialog.getByRole("button", { name: "Stop", exact: true }).click();
+			const sendBtn = dialog.getByRole("button", { name: "Send to chat", exact: true });
+			await expect.poll(() => sendBtn.isEnabled()).toBe(true);
+			await sendBtn.click();
+
+			await expect.poll(() => dialog.count()).toBe(0);
+			await expect.poll(() => sentPrompts.length).toBe(1);
+			expect(sentPrompts[0].text).toContain("Live camera transcript (MiniCPM-o 5.5):");
+			expect(sentPrompts[0].text).toContain("I can see a blue coffee mug on the desk.");
+			expect(Array.isArray(sentPrompts[0].images)).toBe(true);
+			expect(sentPrompts[0].images!.length).toBe(1);
 		} finally {
 			await page.close();
 		}
