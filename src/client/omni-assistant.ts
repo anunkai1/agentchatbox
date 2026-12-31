@@ -102,12 +102,7 @@ export function openOmniAssistant(): void {
 				"div",
 				{ class: "omni-options" },
 				video,
-				el(
-					"label",
-					{ class: "omni-check-row" },
-					camera,
-					"Live vision · experimental, may fall behind",
-				),
+				el("label", { class: "omni-check-row" }, camera, "Live vision · experimental"),
 				el("div", { class: "omni-handoff" }, work, abort, reconnect),
 			),
 			el("div", { class: "omni-action-row" }, start, pause, quiet),

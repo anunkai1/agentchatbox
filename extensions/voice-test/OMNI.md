@@ -5,7 +5,7 @@ Omni Assistant combines local full-duplex MiniCPM-o 5.5 voice on Server4 with an
 ## Use
 
 1. Choose your preferred Pi work model and thinking level in ACB, then open **+ → Omni Assistant**. Your existing chat, draft and model selection are left untouched.
-2. Press **Start voice** for audio-only conversation (no camera permission requested). Tick **Live vision · experimental, may fall behind** before starting if you want to send one camera frame per second; the mode is fixed until you stop voice.
+2. Press **Start voice** for audio-only conversation (no camera permission requested). Tick **Live vision · experimental** before starting if you want Omni to see your camera. It looks every few seconds, and less often while talking, so speech never waits for video. Camera questions are answered by Omni itself; Pi cannot see the camera; the mode is fixed until you stop voice.
 3. Speak naturally. MiniCPM handles casual conversation locally and calls `get_time` or `multiply` locally through Pi without spending a frontier turn.
 4. For real owner tools or background work (`ask_pi` / `delegate_task`), Pi executes MiniCPM's tool call directly (owner decision, 31/12/2026) and queues the request immediately so you can keep talking; local speech-to-text is used for live transcript display only.
 5. Use **Ask Pi** to type exact instructions, follow-ups or corrections directly to the work chat. Worker results and questions appear in the transcript and are announced aloud when voice is connected (or queued until you resume if paused).
