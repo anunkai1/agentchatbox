@@ -35,6 +35,7 @@ import { $, type LiveAssistantDom, uuid } from "./dom.js";
 import { type ExtensionUiResponder, handleExtensionUiRequest } from "./extension-ui.js";
 import { setRichText } from "./linkify.js";
 import { clearNotice, refreshNotices, setNoticeSession, showNotice } from "./notices.js";
+import { isOmniOpen, openOmniAssistant } from "./omni-assistant.js";
 import { openOmniLiveModal } from "./omni-live.js";
 import {
 	applyDeviceDisplayPrefs,
@@ -488,7 +489,13 @@ function sendAsUser(trimmed: string, requestId?: string): boolean {
 let lastAutoVoiced: { sessionId: string | null; entryId: string } | undefined;
 
 function autoVoiceReply(entryId: string | undefined): void {
-	if (state.voiceMode !== "reply" || sessionSwitch || state.compaction || isVoiceTestActive())
+	if (
+		state.voiceMode !== "reply" ||
+		sessionSwitch ||
+		state.compaction ||
+		isVoiceTestActive() ||
+		isOmniOpen()
+	)
 		return;
 	if (document.visibilityState !== "visible" || !entryId || !/^[\w-]+$/.test(entryId)) return;
 	if (lastAutoVoiced?.entryId === entryId && lastAutoVoiced.sessionId === state.sessionId) return;
@@ -960,7 +967,7 @@ function onEvent(event: Record<string, unknown>): void {
 					if (text) {
 						const btn = state.pendingVoiceBtn;
 						resetPendingVoice();
-						if (target && !isVoiceTestOpen()) {
+						if (target && !isVoiceTestOpen() && !isOmniOpen()) {
 							if (btn?.isConnected) toggleSpeak(text, btn);
 							else speakText(text);
 						}
@@ -1688,6 +1695,15 @@ async function boot(): Promise<void> {
 		openThinkPicker,
 		openOverflowMenu,
 		openCompactDialog,
+		openOmniAssistant: () => {
+			if (isVoiceInputBusy())
+				return showToast("Finish the current recording or transcription first");
+			if (!state.currentModelId || !state.currentProvider)
+				return showToast("Select a work model first");
+			endRelayVoice();
+			stopAllVoice();
+			openOmniAssistant();
+		},
 		openOmniLive: () => {
 			openOmniLiveModal(async ({ transcript, frameBlob }) => {
 				if (frameBlob) {

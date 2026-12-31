@@ -80,6 +80,7 @@ Retry a failed transcription before dismissing the notice, switching chats or re
 With the optional voice-test package:
 
 - [Relay](extensions/voice-test/RELAY.md) (`R` or `/relay`) has normal owner-level tools. Interrupting speech **doesn't stop work**. [Streaming trial](extensions/voice-test/RELAY.md#isolated-streaming-trial) uses an independent session.
+- [Omni Assistant](extensions/voice-test/OMNI.md) (**+ → Omni Assistant**, experimental) pairs local MiniCPM-o 5.5 voice (and optional live vision) with an isolated Pi work chat for real tools and workers.
 - [Voice test](extensions/voice-test/README.md) (`/voicetest`) is a separate, tool-free conversation. Use headphones.
 
 ## Architecture

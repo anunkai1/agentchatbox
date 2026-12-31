@@ -2311,6 +2311,7 @@ export interface ShellHandlers {
 	openCompactDialog?: () => void;
 	openOverflowMenu: () => void;
 	openOmniLive?: () => void;
+	openOmniAssistant?: () => void;
 	/** Toggle Voice mode from the header pill (mirrors the Settings row). */
 	toggleVoiceMode: () => void;
 	handleVoiceRecord: () => Promise<void>;
@@ -3037,6 +3038,21 @@ export function renderShell(): void {
 			iconEl(LIVE_CAMERA_ICON),
 			el("span", { class: "plus-menu-label" }, "Live camera"),
 		),
+		el(
+			"button",
+			{
+				class: "plus-menu-item",
+				id: "plus-menu-omni",
+				type: "button",
+				role: "menuitem",
+				onclick: () => {
+					closePlusMenu();
+					shellHandlers?.openOmniAssistant?.();
+				},
+			},
+			iconEl(MIC_ICON),
+			el("span", { class: "plus-menu-label" }, "Omni Assistant"),
+		),
 	);
 	const attachBtn = el(
 		"button",
@@ -3044,7 +3060,7 @@ export function renderShell(): void {
 			class: "icon-btn",
 			id: "attach-btn",
 			type: "button",
-			title: "Add file, Relay, or Live camera",
+			title: "Add file, Relay, Live camera or Omni Assistant",
 			"aria-label": "More options",
 			"aria-haspopup": "menu",
 			"aria-controls": "plus-menu",

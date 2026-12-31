@@ -95,6 +95,17 @@ export class RelayVoiceJournal {
 				? "Relay produced a long response. Read the full saved Relay chat before acting; it has not all been spoken."
 				: text;
 	}
+	private materialise(ctx: ExtensionContext, text: string): void {
+		const file = ctx.sessionManager.getSessionFile();
+		if (!file) throw new Error("Voice history requires a saved Pi Relay session");
+		if (existsSync(file)) return;
+		// As in /voicetest, persist the first real utterance before dispatch.
+		const sink = ctx.sessionManager as unknown as { appendMessage?: (message: unknown) => unknown };
+		if (!sink.appendMessage)
+			throw new Error("Voice transcripts cannot be saved: Pi's session API changed");
+		sink.appendMessage({ role: "user", content: [{ type: "text", text }], timestamp: Date.now() });
+		if (!existsSync(file)) throw new Error("Voice transcript could not be saved");
+	}
 	async handle(action: string, id: string, encoded: string, ctx: ExtensionContext): Promise<void> {
 		this.enabled = true;
 		if (!ID.test(id ?? "") || !/^[A-Za-z0-9_-]{1,24000}$/.test(encoded))
@@ -111,23 +122,7 @@ export class RelayVoiceJournal {
 			)
 				throw new Error("Invalid voice transcript");
 			if (action === "voice-context" && this.contexts.get(id)?.user === undefined) {
-				const file = ctx.sessionManager.getSessionFile();
-				if (!file) throw new Error("Voice history requires a saved Pi Relay session");
-				if (!existsSync(file)) {
-					// Same guarded SessionManager sink as /voicetest: materialise the
-					// first real utterance without launching a tool/model run.
-					const sink = ctx.sessionManager as unknown as {
-						appendMessage?: (message: unknown) => unknown;
-					};
-					if (!sink.appendMessage)
-						throw new Error("Voice transcripts cannot be saved: Pi's session API changed");
-					sink.appendMessage({
-						role: "user",
-						content: [{ type: "text", text: payload.text }],
-						timestamp: Date.now(),
-					});
-					if (!existsSync(file)) throw new Error("Voice transcript could not be saved");
-				}
+				this.materialise(ctx, payload.text);
 			}
 			const value = { id, [action === "voice-context" ? "user" : "heard"]: payload.text };
 			this.pi.appendEntry(VOICE_CONTEXT, value);
@@ -139,6 +134,12 @@ export class RelayVoiceJournal {
 		}
 		if (action !== "voice-request" || Object.keys(payload).length)
 			throw new Error("Invalid voice hand-off");
+		this.submit(ctx, id, this.contexts.get(id)?.user);
+	}
+	/** Omni sends only routed turns. Never journal ambient conversation or tool arguments. */
+	submit(ctx: ExtensionContext, id: string, input?: string): void {
+		this.enabled = true;
+		if (!ID.test(id ?? "")) throw new Error("Invalid voice request ID");
 		if (this.requests.has(id)) {
 			const previous = this.requests.get(id);
 			if (previous) this.emit({ kind: "voice_result", ...previous });
@@ -153,8 +154,10 @@ export class RelayVoiceJournal {
 				});
 			return;
 		}
-		const text = this.contexts.get(id)?.user?.trim();
-		if (!text) throw new Error("No owner utterance; nothing submitted to Relay");
+		const text = input?.trim();
+		if (!text || text.length > 4000)
+			throw new Error("No owner utterance or input too long; nothing submitted to Relay");
+		this.materialise(ctx, text);
 		if (this.queue.length >= 8) throw new Error("Relay request queue is full; nothing submitted");
 		const request = { id, text };
 		this.pi.appendEntry(VOICE_REQUEST, request);

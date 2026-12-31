@@ -5790,6 +5790,45 @@ body.relay-voice-listening #plus-menu-relay .icon-wrap {
 	overflow: hidden;
 	box-shadow: 0 22px 60px rgba(0, 0, 0, 0.45);
 }
+.omni-assistant {
+	height: min(88dvh, 760px);
+	overflow-y: auto;
+	overflow-wrap: anywhere;
+}
+.omni-assistant [hidden] {
+	display: none;
+}
+.omni-preview {
+	height: min(19dvh, 150px);
+	background: var(--bg);
+	border-radius: var(--radius-md);
+}
+.omni-assistant input[type="text"] {
+	flex: 4;
+	min-width: 0;
+	background: var(--bg);
+	border: 1px solid var(--border-strong);
+	border-radius: var(--radius-sm);
+	color: var(--text);
+	font-size: 16px;
+	padding: 10px;
+}
+.omni-assistant a {
+	color: var(--accent);
+}
+.omni-assistant .omni-turn strong {
+	color: var(--accent);
+	font-size: 13px;
+}
+.omni-assistant .relay-job {
+	max-height: 20dvh;
+	overflow-y: auto;
+	font-size: 14px;
+}
+.omni-assistant .relay-job:empty,
+.omni-assistant .omni-handoff:has(> a[hidden] + button[hidden]) {
+	display: none;
+}
 .omni-topbar {
 	display: flex;
 	align-items: center;
@@ -6060,6 +6099,19 @@ body.relay-voice-listening #plus-menu-relay .icon-wrap {
 	flex: 0 0 auto;
 	padding: 10px 16px;
 	min-width: 124px;
+}
+.omni-assistant .omni-action-row {
+	align-items: center;
+}
+.omni-assistant .omni-handoff {
+	font-size: 14px;
+}
+.omni-assistant .omni-dot,
+.omni-assistant .omni-handoff .omni-btn {
+	flex-shrink: 0;
+}
+.omni-assistant .omni-handoff-meta {
+	line-height: 1.4;
 }
 .omni-btn-send.is-ready {
 	background: var(--accent);

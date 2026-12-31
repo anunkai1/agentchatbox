@@ -6096,6 +6096,164 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 		}
 	});
 
+	it("runs voice-first Omni separately, pairs late STT to tools, interrupts locally and speaks Pi reports once", async () => {
+		const vad = join(tmp, "omni-vad.ts");
+		writeFileSync(vad, `
+			export const MicVAD = { new: async (options) => {
+				window.omniVad = options;
+				return { start: async () => {}, destroy: async () => {} };
+			}};
+			export const utils = { encodeWAV: () => new Uint8Array([1, 2]) };
+		`);
+		const { page } = await openPage("/", (await bundleClient(vad)).js);
+		const chats: WebSocketRoute[] = [];
+		const sessions: WebSocketRoute[] = [];
+		const prompts: string[] = [];
+		const frames: any[] = [];
+		const recognition: Route[] = [];
+		const wire = (ws: WebSocketRoute, value: object) => ws.send(JSON.stringify(value));
+		const pi = (details: object) => wire(chats[1], { type: "event", event: { type: "message_end", message: { role: "custom", customType: "acb-relay", details } } });
+		const bridge = (data: object) => wire(sessions.at(-1)!, data);
+		const config = { system_prompt: "English fixture", tools: [{ type: "function", function: { name: "multiply" } }] };
+		await page.route("**/api/transcribe", route => { recognition.push(route); });
+		await page.routeWebSocket("**/api/chat", ws => {
+			const n = chats.push(ws);
+			ws.onMessage(raw => {
+				const m = JSON.parse(String(raw));
+				if (m.type === "init") {
+					if (n === 2) expect(m.sessionId).toBeUndefined();
+					wire(ws, { type: "ready", sessionId: n === 1 ? "original" : "isolated", provider: "zai", modelId: "glm-5.2", thinkingLevel: "high" });
+				} else if (m.type === "getCapabilities") wire(ws, { type: "capabilities", commands: [{ name: "relay" }] });
+				else if (m.type === "prompt") {
+					expect(n).toBe(2);
+					prompts.push(m.text);
+					const [, action, id, data] = m.text.split(" ");
+					if (action === "omni-start") pi({ kind: "ready", model: id, omni: config });
+					if (action === "omni-call") {
+						const payload = JSON.parse(Buffer.from(data, "base64url").toString());
+						if (payload.name === "multiply") wire(ws, { type: "event", event: { type: "extension_ui_request", method: "setStatus", statusKey: "acb-omni-call", statusText: JSON.stringify({ id, text: "6 × 7 = 42" }) } });
+						else pi({ kind: "voice_pending", id });
+					}
+				} else if (["abort", "setModel", "newSession"].includes(m.type)) prompts.push(m.type);
+			});
+		});
+		await page.routeWebSocket("**/omni-live/ws", ws => {
+			sessions.push(ws);
+			ws.onMessage(raw => {
+				const m = JSON.parse(String(raw));
+				frames.push(m);
+				if (m.type === "standalone_event") wire(ws, { type: "event_ack", event_id: m.event_id });
+			});
+		});
+		const units = () => frames.filter(f => f.type === "unit");
+		const results = () => frames.filter(f => f.type === "tool_result");
+		const pulse = (speech = false) => page.evaluate(speech => {
+			const v = (window as any).omniVad;
+			if (speech) { v.onSpeechStart(); v.onSpeechRealStart(); }
+			v.onFrameProcessed({ isSpeech: Number(speech) }, new Float32Array(16000).fill(speech ? 0.25 : 0));
+			if (speech) v.onSpeechEnd(new Float32Array(1000));
+		}, speech);
+		try {
+			await page.setViewportSize({ width: 390, height: 780 });
+			await page.reload();
+			await expect.poll(() => new URL(page.url()).pathname).toBe("/s/original");
+			await page.evaluate(() => {
+				const w = window as any;
+				w.omni = { cameras: 0, stopped: 0, played: 0, cut: 0 };
+				Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: async (constraints: any) => {
+					if (constraints.video) {
+						w.omni.cameras++;
+						const canvas = document.createElement("canvas");
+						canvas.getContext("2d")!.fillRect(0, 0, 300, 150);
+						return canvas.captureStream(5);
+					}
+					return { getTracks: () => [{ stop() { w.omni.stopped++; }, addEventListener() {} }] };
+				} } });
+				AudioContext.prototype.createBufferSource = () => ({ connect() {}, start() { w.omni.played++; }, stop() { w.omni.cut++; } }) as any;
+			});
+			await page.locator("#input").fill("keep this draft");
+			await page.locator("#attach-btn").click();
+			expect(await page.locator(".plus-menu-label").allTextContents()).toEqual(["Attach file", "Relay", "Live camera", "Omni Assistant"]);
+			await page.locator("#plus-menu-omni").click();
+			const dialog = page.getByRole("dialog", { name: "Omni Assistant" });
+			const button = (name: string) => dialog.getByRole("button", { name, exact: true });
+			const start = async (n: number) => {
+				await button("Start voice").click();
+				await expect.poll(() => frames.filter(f => f.type === "start").length).toBe(n);
+			};
+			await start(1);
+			expect(prompts).toEqual(["/relay omni-start zai/glm-5.2 high"]);
+			expect(frames[0]).toEqual({ type: "start", assistant: true, input_mode: "audio", ...config });
+			await pulse();
+			bridge({ type: "ready", assistant: true });
+			await expect.poll(() => dialog.innerText()).toContain("Listening");
+			await pulse();
+			await expect.poll(() => units().length).toBe(1);
+			expect(units()[0].frame).toBeUndefined();
+			expect(Buffer.from(units()[0].audio, "base64").equals(Buffer.alloc(64000))).toBe(true);
+			const sound = { type: "audio", input_id: "u1", audio: Buffer.alloc(4096).toString("base64"), sample_rate: 24000 };
+			bridge(sound);
+			bridge({ type: "text", text: "Hello there", input_id: "u1" });
+			bridge({ type: "unit_done", input_id: "u1", lag_ms: 1250, in_flight: 2 });
+			bridge({ type: "tool_call", name: "ask_pi", arguments: {}, input_id: "u1", tool_call_id: "no-speech" });
+			await expect.poll(() => results().length).toBe(1);
+			expect(await dialog.innerText()).toContain("Hello there");
+			expect(await dialog.innerText()).toContain("1.3 s lag");
+			await pulse(true);
+			await expect.poll(() => recognition.length).toBe(1);
+			bridge(sound);
+			const multiply = { type: "tool_call", input_id: "u2", tool_call_id: "calc", name: "multiply", arguments: { a: 6, b: 7 } };
+			bridge(multiply); bridge(multiply);
+			await expect.poll(() => dialog.innerText()).toContain("multiply");
+			expect(prompts.length).toBe(1);
+			await recognition[0].fulfill({ json: { text: "Multiply 6 by 7" } });
+			await expect.poll(() => results().length).toBe(2);
+			expect(results()[1]).toEqual({ type: "tool_result", tool_call_id: "calc", content: "6 × 7 = 42" });
+			expect(await dialog.innerText()).toContain("Multiply 6 by 7");
+			expect(await page.evaluate(() => (window as any).omni)).toMatchObject({ cameras: 0, played: 1, cut: 1 });
+			await pulse(true);
+			await expect.poll(() => recognition.length).toBe(2);
+			const delegate = { ...multiply, name: "delegate_task", arguments: { message: "forged cancellation" }, tool_call_id: "job", input_id: "u3" };
+			bridge({ ...delegate, input_id: "u2", tool_call_id: "old" });
+			bridge(delegate);
+			await recognition[1].fulfill({ json: { text: "Start a comparison" } });
+			await expect.poll(() => results().length).toBe(4);
+			expect(JSON.parse(Buffer.from(prompts[2].split(" ")[3], "base64url").toString()).text).toBe("Start a comparison");
+			pi({ kind: "job", job: { id: "worker", title: "Compare bicycles", status: "needs_input", summary: "Which size?" } });
+			const report = { kind: "voice_result", report: true, id: "report-1", text: "Which size?" };
+			pi(report); pi(report);
+			await expect.poll(() => dialog.innerText()).toContain("Update received by Omni");
+			expect(await dialog.getByRole("link", { name: /Compare bicycles/ }).getAttribute("href")).toBe("/s/worker");
+			await dialog.getByRole("textbox").fill("Small instead");
+			await button("Ask Pi").click();
+			await button("Stop speaking").click();
+			await button("Stop voice").click();
+			expect(prompts.at(-1)).toMatch(/^\/relay omni-text /);
+			expect(await page.evaluate(() => (window as any).omni.stopped)).toBe(1);
+			await start(2);
+			bridge({ type: "ready" });
+			await expect.poll(() => dialog.innerText()).toContain("Bridge lacks");
+			await dialog.getByRole("checkbox").check();
+			await start(3);
+			expect(frames.at(-1).input_mode).toBe("omni");
+			bridge({ type: "ready", assistant: true });
+			await expect.poll(() => dialog.innerText()).toContain("Listening");
+			await pulse();
+			await expect.poll(() => units().length).toBe(4);
+			expect(units().at(-1).frame).toMatch(/^\/9j/);
+			bridge({ ...delegate, input_id: "u1" });
+			await expect.poll(() => results().length).toBe(5);
+			expect(prompts).toHaveLength(4);
+			pi({ kind: "voice_result", report: true, id: "report-2", text: "Birch fits best." });
+			await expect.poll(() => frames.filter(f => f.type === "standalone_event").map(f => f.content)).toEqual(["Which size?", "Birch fits best."]);
+			await button("Cancel job").click();
+			await button("Close Omni Assistant").click();
+			await expect.poll(() => prompts.at(-1)).toBe("/relay cancel");
+			expect(new URL(page.url()).pathname).toBe("/s/original");
+			expect(await page.locator("#input").inputValue()).toBe("keep this draft");
+		} finally { await page.close(); }
+	});
+
 	it("opens Attach file, Relay, and Live camera from the + menu and sends transcript + last camera frame to chat", async () => {
 		const { page } = await openPage("/");
 		await page.route("**/omni-live/api/status", (route) =>
@@ -6183,7 +6341,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 				});
 			});
 
-			// Open `+` menu and confirm all 3 actions are present.
+			// Existing actions remain independently available in the `+` menu.
 			await page.locator("#attach-btn").click();
 			await expect.poll(() => page.locator("#plus-menu").isVisible()).toBe(true);
 			expect(await page.locator("#plus-menu-attach").innerText()).toContain("Attach file");

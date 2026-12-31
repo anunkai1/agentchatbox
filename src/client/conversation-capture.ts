@@ -22,7 +22,14 @@ export async function captureConversation(
 	onUtterance: (turn: CapturedUtterance) => void,
 	onError: (error: unknown) => void,
 	maxInputSeconds: 30 | 120 = 30,
-	options?: { signal: AbortSignal; onInterrupted?: () => void },
+	options?: {
+		signal: AbortSignal;
+		onInterrupted?: () => void;
+		/** Optional continuous duplex tap on the same resampled 16 kHz VAD input. */
+		onFrame?: (frame: Float32Array, speech: boolean) => void;
+		onOnset?: () => void;
+		context?: AudioContext;
+	},
 ): Promise<ConversationCapture> {
 	const signal = options?.signal;
 	signal?.throwIfAborted();
@@ -64,7 +71,7 @@ export async function captureConversation(
 	try {
 		signal?.throwIfAborted();
 		signal?.addEventListener("abort", close, { once: true });
-		context = new AudioContext();
+		context = options?.context ?? new AudioContext();
 		if (options?.onInterrupted) {
 			// A browser can leave resume() pending until it gets another user gesture.
 			let timer: ReturnType<typeof setTimeout> | undefined;
@@ -139,13 +146,15 @@ export async function captureConversation(
 			preSpeechPadMs: 320,
 			minSpeechMs: 128,
 			submitUserSpeechOnPause: false,
-			onFrameProcessed: (probabilities) => {
+			onFrameProcessed: (probabilities, frame) => {
 				if (probabilities.isSpeech >= 0.35) lastSound = performance.now();
+				if (!closed && !paused) options?.onFrame?.(frame, probabilities.isSpeech >= 0.5);
 			},
 			onSpeechStart: () => {
 				if (closed || paused) return;
 				// Fence an older ASR result immediately, before the real-start debounce.
 				speaking = true;
+				options?.onOnset?.();
 				dropSegment = false;
 				revision++;
 			},

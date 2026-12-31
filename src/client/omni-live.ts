@@ -5,6 +5,7 @@
  */
 
 import { el, type MountedModal, mountModal } from "./dom.js";
+import { cameraJpeg, OmniSpeaker, u8ToB64 } from "./omni-media.js";
 
 export interface OmniLiveTurn {
 	time: string;
@@ -51,23 +52,6 @@ function nowStamp(): string {
 	});
 }
 
-function u8ToB64(u8: Uint8Array): string {
-	let bin = "";
-	const step = 0x8000;
-	for (let i = 0; i < u8.length; i += step) {
-		bin += String.fromCharCode(...u8.subarray(i, i + step));
-	}
-	return btoa(bin);
-}
-
-function b64ToF32(b64: string): Float32Array {
-	const bin = atob(b64);
-	const len = bin.length - (bin.length % 4);
-	const u8 = new Uint8Array(len);
-	for (let i = 0; i < len; i++) u8[i] = bin.charCodeAt(i);
-	return new Float32Array(u8.buffer);
-}
-
 function b64ToJpegBlob(b64: string): Blob {
 	const bin = atob(b64);
 	const u8 = new Uint8Array(bin.length);
@@ -104,8 +88,7 @@ export function openOmniLiveModal(
 	let ws: WebSocket | null = null;
 	let wakeLock: WakeLockSentinelLike | null = null;
 
-	let nextPlayTime = 0;
-	const activeSources = new Set<AudioBufferSourceNode>();
+	const speaker = new OmniSpeaker();
 
 	let lastResponseNum: number | null = null;
 	let currentTurnEl: HTMLSpanElement | null = null;
@@ -264,7 +247,6 @@ export function openOmniLiveModal(
 	const handoffBar = el("div", { class: "omni-handoff" }, handoffMeta, sendToChatBtn);
 
 	const canvas = el("canvas", { style: "display:none" });
-	const ctx2d = canvas.getContext("2d", { willReadFrequently: false });
 
 	const box = el(
 		"div",
@@ -362,51 +344,8 @@ export function openOmniLiveModal(
 		updateHandoffBar();
 	}
 
-	function stopPlayback(): void {
-		for (const src of activeSources) {
-			try {
-				src.stop();
-			} catch {
-				// ignore already-stopped sources
-			}
-		}
-		activeSources.clear();
-		nextPlayTime = 0;
-	}
-
-	function playPcm24k(b64: string): void {
-		if (!speakerEnabled || !audioCtx) return;
-		const f32 = b64ToF32(b64);
-		if (!f32.length) return;
-		if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
-		const buf = audioCtx.createBuffer(1, f32.length, 24000);
-		buf.copyToChannel(f32 as Float32Array<ArrayBuffer>, 0);
-		const src = audioCtx.createBufferSource();
-		src.buffer = buf;
-		src.connect(audioCtx.destination);
-		const now = audioCtx.currentTime;
-		if (nextPlayTime < now + 0.03) nextPlayTime = now + 0.05;
-		src.start(nextPlayTime);
-		nextPlayTime += buf.duration;
-		activeSources.add(src);
-		src.onended = () => activeSources.delete(src);
-	}
-
 	function captureJpegB64(): string | null {
-		const vw = video.videoWidth;
-		const vh = video.videoHeight;
-		if (!vw || !vh || !ctx2d) return null;
-		const maxSide = 448;
-		const scale = Math.min(1, maxSide / Math.max(vw, vh));
-		const w = Math.max(64, Math.round((vw * scale) / 16) * 16);
-		const h = Math.max(64, Math.round((vh * scale) / 16) * 16);
-		if (canvas.width !== w || canvas.height !== h) {
-			canvas.width = w;
-			canvas.height = h;
-		}
-		ctx2d.drawImage(video, 0, 0, w, h);
-		const url = canvas.toDataURL("image/jpeg", 0.72);
-		const b64 = url.slice(url.indexOf(",") + 1);
+		const b64 = cameraJpeg(video, canvas);
 		if (!b64) return null;
 		lastFrameB64 = b64;
 		frameDot.classList.add("on");
@@ -459,7 +398,7 @@ export function openOmniLiveModal(
 	function updateSpkBtn(): void {
 		spkBtn.textContent = speakerEnabled ? "Audio On" : "Muted";
 		spkBtn.className = speakerEnabled ? "omni-btn omni-btn-on" : "omni-btn omni-btn-off";
-		if (!speakerEnabled) stopPlayback();
+		if (!speakerEnabled) speaker.stop();
 	}
 
 	async function startCameraAndMic(): Promise<void> {
@@ -563,7 +502,7 @@ export function openOmniLiveModal(
 			clearInterval(fallbackTimer);
 			fallbackTimer = null;
 		}
-		stopPlayback();
+		speaker.stop();
 
 		if (ws) {
 			const sock = ws;
@@ -708,7 +647,7 @@ export function openOmniLiveModal(
 			} else if (type === "text" && typeof ev.text === "string") {
 				appendModelText(ev.text, String(ev.response_id ?? ""));
 			} else if (type === "audio" && typeof ev.audio === "string") {
-				playPcm24k(ev.audio);
+				if (speakerEnabled && audioCtx) speaker.play(audioCtx, ev.audio);
 			} else if (type === "unit_done") {
 				const lagMs = typeof ev.lag_ms === "number" ? ev.lag_ms : null;
 				const lag = lagMs !== null ? `${(lagMs / 1000).toFixed(2)}s lag` : "ok";

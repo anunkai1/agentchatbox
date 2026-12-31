@@ -10,20 +10,25 @@ if (!body) throw new Error("autoVoiceReply not found");
 
 function harness() {
 	let active = false;
+	let omni = false;
 	const state = { voiceMode: "reply", sessionId: "previous-relay", compaction: false };
 	const speak = vi.fn(() => true);
 	const run = new Function(
 		"state",
 		"isVoiceTestActive",
+		"isOmniOpen",
 		"beginPendingVoice",
 		"sendPromptHook",
 		"document",
 		`let sessionSwitch = false; let lastAutoVoiced;
 		return (entryId) => { ${body} };`,
-	)(state, () => active, vi.fn(), speak, { visibilityState: "visible" });
+	)(state, () => active, () => omni, vi.fn(), speak, { visibilityState: "visible" });
 	return {
 		run,
 		speak,
+		setOmni: (value: boolean) => {
+			omni = value;
+		},
 		setActive: (value: boolean) => {
 			active = value;
 		},
@@ -36,6 +41,15 @@ describe("Relay and V+ playback ownership", () => {
 		h.setActive(true);
 		h.run("first-entry");
 		expect(h.speak).not.toHaveBeenCalled();
+	});
+	it("does not feed the originating chat's V+ playback into Omni", () => {
+		const h = harness();
+		h.setOmni(true);
+		h.run("first-entry");
+		expect(h.speak).not.toHaveBeenCalled();
+		h.setOmni(false);
+		h.run("first-entry");
+		expect(h.speak).toHaveBeenCalledExactlyOnceWith("/voice-last long --entry first-entry");
 	});
 	it("restores V+ after voice ends, without consuming the suppressed entry ID", () => {
 		const h = harness();
