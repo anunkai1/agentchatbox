@@ -12,9 +12,9 @@ import { createRelayWakeLock } from "./relay-wake-lock.js";
 
 /** Max silence after opening WS / sending start before any bridge status or ready frame. */
 const VOICE_OPEN_SILENT_MS = 20_000;
-/** Server4 cold boot allows 120s GPU start + 90s session init while emitting status frames. */
+/** Allow a 30s profile release, 120s GPU start and 90s init, with progress between stages. */
 const VOICE_BOOT_PROGRESS_MS = 135_000;
-const VOICE_BOOT_MAX_MS = 240_000;
+const VOICE_BOOT_MAX_MS = 270_000;
 /** Active unpaused units normally commit within bridge MAX_LAG (~4s). */
 const VOICE_STALL_MS = 25_000;
 const VOICE_WATCHDOG_TICK_MS = 5_000;

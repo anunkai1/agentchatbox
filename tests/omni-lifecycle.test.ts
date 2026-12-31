@@ -710,6 +710,25 @@ describe("Omni Assistant Android reliability regressions", () => {
 		expect(a.tracks()).toHaveLength(0);
 	});
 
+	it("keeps the initial Pi handshake deadline through an app switch before ready", async () => {
+		vi.resetModules();
+		const { openOmniAssistant } = await import("../src/client/omni-assistant.js");
+		openOmniAssistant();
+		const pi = FakeSocket.instances[0];
+		pi.open();
+		vi.advanceTimersByTime(5_000);
+		docHidden = true;
+		emitTarget(docListeners, "visibilitychange");
+		vi.advanceTimersByTime(1_000);
+		docHidden = false;
+		emitTarget(docListeners, "visibilitychange");
+		expect(pi.readyState).toBe(FakeSocket.OPEN);
+		vi.advanceTimersByTime(15_000);
+		expect(pi.readyState).toBe(FakeSocket.CLOSED);
+		expect(hoisted.elems.find((e) => e.role === "status")?.textContent).toMatch(/timed out.*reopen/i);
+		expect(FakeSocket.instances).toHaveLength(1);
+	});
+
 	it("3a. Pi socket reaching OPEN without ready times out instead of wedging Reconnect Pi", async () => {
 		const a = await bootOmni();
 		a.pi.close(1006);
@@ -762,11 +781,14 @@ describe("Omni Assistant Android reliability regressions", () => {
 		expect(silent.btn("Start voice").disabled).toBe(false);
 		expect(silent.pi.readyState).toBe(FakeSocket.OPEN);
 
-		// Case 2: Healthy Server4 cold boot (120s GPU start + 90s session init with status progress) succeeds.
+		// Case 2: Release an idle Live camera profile, then cold boot (120s start + 90s init).
 		silent.btn("Start voice").onclick?.();
 		await flush();
 		const cold = silent.voiceSockets().at(-1)!;
 		cold.open();
+		cold.msg({ type: "status", message: "Checking the Server4 voice slot…" });
+		advanceWithPiPings(silent.pi, 30_000);
+		expect(cold.readyState).toBe(FakeSocket.OPEN);
 		cold.msg({ type: "status", message: "Starting MiniCPM-o on Server4 (22 RAM layers)…" });
 		advanceWithPiPings(silent.pi, 120_000);
 		expect(cold.readyState).toBe(FakeSocket.OPEN);

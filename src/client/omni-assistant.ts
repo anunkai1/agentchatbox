@@ -659,7 +659,8 @@ export function openOmniAssistant(): void {
 		if (document.hidden) {
 			if (!hiddenSince) hiddenSince = Date.now();
 			foregroundCatchUpUntil = 0;
-			clearTimers();
+			// Before the first ready, no reconnect path exists to replace the handshake timer.
+			if (config) clearTimers();
 			if (!stream?.isPaused()) stream?.stop();
 			return;
 		}
