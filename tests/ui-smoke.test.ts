@@ -6320,12 +6320,25 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await expect.poll(() => button("Reconnect Pi").isVisible()).toBe(false);
 			expect(sessions.length).toBe(1);
 
+			// A restored request with an unknown outcome supersedes its queued receipt.
+			// Neither the original tool call nor its spoken result may be replayed twice.
+			const routedId = prompts[2].split(" ")[2];
+			const uncertain = { kind: "voice_result", id: routedId, error: true, text: "Previous voice request is uncertain after a restart and was not replayed." };
+			reattachMessages = [
+				{ role: "custom", customType: "acb-relay", details: { kind: "voice_pending", id: routedId } },
+				{ role: "custom", customType: "acb-relay", details: uncertain },
+			];
 			// Non-4001 Pi disconnect while visible auto-reconnects to the same work chat without stopping voice.
 			await chats.at(-1)!.close({ code: 1006, reason: "network drop" });
 			await expect.poll(() => chats.length, { timeout: 5000 }).toBe(5);
 			await expect.poll(() => button("Reconnect Pi").isVisible()).toBe(false);
 			expect(sessions.length).toBe(1);
 
+			await expect.poll(() => dialog.innerText()).toContain(uncertain.text);
+			pi(uncertain);
+			await expect.poll(() => frames.filter(f => f.type === "standalone_event" && f.content === uncertain.text).length).toBe(1);
+			expect(prompts.filter(p => p.startsWith(`/relay omni-call ${routedId} `))).toHaveLength(1);
+			expect(results().filter(r => r.tool_call_id === "job")).toHaveLength(1);
 			await dialog.getByRole("textbox").fill("Small instead");
 			await button("Ask Pi").click();
 			await button("Stop speaking").click();
@@ -6346,7 +6359,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await expect.poll(() => units().length).toBe(4);
 			expect(units().at(-1).frame).toMatch(/^\/9j/);
 			pi({ kind: "voice_result", report: true, id: "report-2", text: "Birch fits best." });
-			await expect.poll(() => frames.filter(f => f.type === "standalone_event").map(f => f.content)).toEqual(["Which size?", "Quota check complete.", "Frame size is medium.", "Birch fits best."]);
+			await expect.poll(() => frames.filter(f => f.type === "standalone_event").map(f => f.content)).toEqual(["Which size?", "Quota check complete.", "Frame size is medium.", uncertain.text, "Birch fits best."]);
 			await checkLayout(360, 740);
 			await checkLayout(360, 420);
 			await checkLayout(740, 360);
@@ -6382,6 +6395,14 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			expect.soft(await dialog.getByRole("status").innerText()).toMatch(/Brave.*Start voice/);
 			expect.soft(await dialog.locator(".omni-dot.err").count()).toBe(1);
 			await button("Cancel job").click();
+			await expect.poll(() => prompts.at(-1)).toBe("/relay cancel");
+			expect(await button("Cancel job").isDisabled()).toBe(true);
+			// Pi republishes the actual job state even when the stop transport rejects.
+			pi({ kind: "job", job: { id: "worker", title: "Compare bicycles", status: "working" } });
+			pi({ kind: "error", text: "Could not stop the worker" });
+			await expect.poll(() => dialog.innerText()).toContain("Could not stop the worker");
+			expect(await button("Cancel job").isEnabled()).toBe(true);
+			expect(prompts.filter(p => p === "/relay cancel")).toHaveLength(1);
 			await button("Close Omni Assistant").click();
 			await expect.poll(() => prompts.at(-1)).toBe("/relay cancel");
 			expect(new URL(page.url()).pathname).toBe("/s/original");
