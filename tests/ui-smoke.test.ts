@@ -6385,6 +6385,17 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await checkLayout(1280, 900);
 			await checkLayout(360, 740, 24);
 			expect.soft(await button("Ask Pi").evaluate(b => parseFloat(getComputedStyle(b).fontSize))).toBeGreaterThan(18);
+			// At enlarged text sizes a very long worker title can need scrolling, but the dock must stay in reach.
+			pi({ kind: "job", job: { id: "worker", title: "Detailed bike comparison for a commuter in Brisbane — ".repeat(4), status: "needs_input", summary: "Please choose a frame size." } });
+			await dialog.getByRole("link", { name: /Detailed bike comparison/ }).waitFor();
+			await dialog.locator("details").evaluate((el: HTMLDetailsElement) => { el.open = true; });
+			for (const name of ["Stop voice", "Ask Pi"]) {
+				expect.soft(await button(name).evaluate(el => el.getBoundingClientRect().bottom <= innerHeight)).toBe(true);
+			}
+			await dialog.locator("summary").click(); // can still scroll to, and collapse, the report
+			expect(await dialog.locator("details").getAttribute("open")).toBeNull();
+			pi({ kind: "job", job: { id: "worker", title: "Compare bicycles", status: "working" } });
+			await dialog.getByRole("link", { name: /Compare bicycles/ }).waitFor();
 			await button("Stop voice").click();
 			await page.evaluate(() => {
 				navigator.mediaDevices.getUserMedia = async () => { throw new DOMException("Permission denied", "NotAllowedError"); };

@@ -5810,7 +5810,10 @@ body.relay-voice-listening #plus-menu-relay .icon-wrap {
 	min-width: 0;
 }
 .omni-history {
-	flex: 1 0 auto;
+	/* Let oversized job titles scroll here rather than push voice controls out of reach. */
+	flex: 1 1 0;
+	min-height: 4rem;
+	overflow-y: auto;
 }
 .omni-assistant [hidden] {
 	display: none;
@@ -5842,6 +5845,7 @@ body.relay-voice-listening #plus-menu-relay .icon-wrap {
 	color: var(--accent);
 }
 .omni-assistant .relay-job {
+	flex-shrink: 0;
 	font-size: 0.95rem;
 }
 .omni-assistant .relay-job:has(details[open]) {

@@ -204,7 +204,9 @@ export function openOmniAssistant(): void {
 		stream = undefined;
 		pending.clear();
 		status(
-			error === undefined ? "Voice off · work continues" : `${error} Tap Start voice to retry.`,
+			error === undefined
+				? "Voice off · work continues"
+				: `${error.trim().replace(/([^.!?])$/, "$1.")} Tap Start voice to retry.`,
 		);
 		if (error !== undefined) dot.className = "omni-dot err";
 		lag.textContent = "";
