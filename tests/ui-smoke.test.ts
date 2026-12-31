@@ -6361,11 +6361,19 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			pi({ kind: "voice_result", report: true, id: "report-2", text: "Birch fits best." });
 			await expect.poll(() => frames.filter(f => f.type === "standalone_event").map(f => f.content)).toEqual(["Which size?", "Quota check complete.", "Frame size is medium.", uncertain.text, "Birch fits best."]);
 			await checkLayout(360, 740);
+			const preview = dialog.locator("video");
+			const baseBox = await preview.boundingBox();
+			expect(baseBox!.height).toBeGreaterThan(220);
+			expect(await preview.evaluate((el) => getComputedStyle(el).objectFit)).toBe("cover");
+			await preview.click();
+			expect((await preview.boundingBox())!.height).toBeGreaterThan(baseBox!.height + 40);
+			await preview.click();
+			expect((await preview.boundingBox())!.height).toBeCloseTo(baseBox!.height, 0);
 			await checkLayout(360, 420);
 			await checkLayout(740, 360);
 			await button("Pause mic").click();
 			await button("Resume mic").waitFor();
-			expect.soft(await dialog.locator("video").isVisible()).toBe(false);
+			expect.soft(await preview.isVisible()).toBe(false);
 			pi({ kind: "job", job: {
 				id: "worker",
 				title: "Compare bicycle options for a commuter riding daily across Brisbane",

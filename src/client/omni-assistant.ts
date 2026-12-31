@@ -42,7 +42,11 @@ export function openOmniAssistant(): void {
 		muted: true,
 		playsInline: true,
 		hidden: true,
+		title: "Tap to resize camera preview",
 	});
+	video.onclick = () => {
+		video.classList.toggle("is-expanded");
+	};
 	const transcript = el("div", {
 		class: "omni-transcript",
 		role: "log",
@@ -94,6 +98,7 @@ export function openOmniAssistant(): void {
 			el("div", { class: "omni-action-row" }, dot, message),
 			lag,
 		),
+		video,
 		el("div", { class: "omni-history" }, transcript, job),
 		el(
 			"div",
@@ -101,7 +106,6 @@ export function openOmniAssistant(): void {
 			el(
 				"div",
 				{ class: "omni-options" },
-				video,
 				el("label", { class: "omni-check-row" }, camera, "Live vision · experimental"),
 				el("div", { class: "omni-handoff" }, work, abort, reconnect),
 			),
@@ -207,6 +211,7 @@ export function openOmniAssistant(): void {
 		lag.textContent = "";
 		camera.disabled = false;
 		video.hidden = quiet.disabled = pause.disabled = true;
+		video.classList.remove("is-expanded");
 		pause.textContent = "Pause mic";
 		pause.setAttribute("aria-pressed", "false");
 		pause.className = "omni-btn";
@@ -347,6 +352,7 @@ export function openOmniAssistant(): void {
 				},
 				paused: (isPaused) => {
 					video.hidden = isPaused || !camera.checked;
+					if (isPaused) video.classList.remove("is-expanded");
 					pause.disabled = false;
 					pause.textContent = isPaused ? "Resume mic" : "Pause mic";
 					pause.setAttribute("aria-pressed", String(isPaused));

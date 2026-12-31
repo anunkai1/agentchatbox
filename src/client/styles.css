@@ -5819,10 +5819,18 @@ body.relay-voice-listening #plus-menu-relay .icon-wrap {
 	display: none;
 }
 .omni-preview {
-	height: min(16cqh, 150px);
+	display: block;
+	flex-shrink: 0;
 	width: 100%;
-	background: var(--bg);
+	height: min(40cqh, 380px);
+	object-fit: cover;
+	background: #050608;
+	border: 1px solid var(--border);
 	border-radius: var(--radius-md);
+	cursor: pointer;
+}
+.omni-preview.is-expanded {
+	height: min(56cqh, 520px);
 }
 .omni-assistant input[type="text"] {
 	flex: 4;
@@ -5868,7 +5876,11 @@ body.relay-voice-listening #plus-menu-relay .icon-wrap {
 	margin: 0;
 }
 .omni-assistant .relay-job:empty,
-.omni-assistant .omni-handoff:has(> a):not(:has(> :not([hidden]))) {
+.omni-assistant .omni-handoff:has(> a):not(:has(> :not([hidden]))),
+.omni-assistant
+	.omni-options:not(
+		:has(> .omni-check-row:not(:has(input:disabled)), > .omni-handoff > :not([hidden]))
+	) {
 	display: none;
 }
 .omni-topbar {
@@ -6163,7 +6175,8 @@ body.relay-voice-listening #plus-menu-relay .icon-wrap {
 	min-height: 5rem;
 }
 /* Give the expanded report the reading pane, not the space for controls. */
-.omni-history:has(details[open]) .omni-transcript {
+.omni-history:has(details[open]) .omni-transcript,
+.omni-assistant:has(details[open]) .omni-preview {
 	display: none;
 }
 .omni-history .omni-turn {
@@ -6268,23 +6281,44 @@ body.relay-voice-listening #plus-menu-relay .icon-wrap {
 		flex-shrink: 1;
 		gap: 4px;
 	}
-	.omni-preview {
-		width: 80px;
-		height: 44px;
+	.omni-preview,
+	.omni-preview.is-expanded {
+		height: min(26cqh, 104px);
+	}
+}
+@container (max-height: 540px) and (max-width: 640px) {
+	.omni-assistant:has(.relay-job:not(:empty)) .omni-preview {
+		display: none;
 	}
 }
 @container (max-height: 540px) and (min-width: 641px) {
 	.omni-live-dialog.omni-assistant {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
-		grid-template-rows: auto auto 1fr;
+		grid-template-rows: auto auto minmax(0, 1fr) auto;
 		column-gap: 12px;
 	}
 	.omni-assistant > :is(.omni-topbar, .omni-handoff) {
 		grid-column: 1 / -1;
 	}
+	.omni-history {
+		grid-column: 1;
+		grid-row: 3 / -1;
+	}
+	.omni-preview,
+	.omni-preview.is-expanded {
+		grid-column: 2;
+		grid-row: 3;
+		height: 100%;
+		min-height: 0;
+	}
 	.omni-dock {
+		grid-column: 2;
+		grid-row: 4;
 		justify-content: end;
+	}
+	.omni-assistant:has(> .omni-preview[hidden]) .omni-dock {
+		grid-row: 3 / -1;
 	}
 }
 
