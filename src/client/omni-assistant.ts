@@ -7,6 +7,11 @@ import { startOmniStream } from "./omni-stream.js";
 import { encodeRelayVoice } from "./relay-voice.js";
 import { state } from "./state.js";
 
+const RECONNECT_BACKOFF_MS = [1000, 2000, 4000, 8000, 10_000];
+const PI_CONNECT_TIMEOUT_MS = 6_000;
+const PI_RESUME_STALE_MS = 25_000;
+const PI_RESUME_GRACE_MS = 1_000;
+
 export function isOmniOpen(): boolean {
 	return Boolean(document.getElementById("omni-assistant"));
 }
@@ -19,6 +24,7 @@ export function openOmniAssistant(): void {
 		currentThinking: thinkingLevel,
 	} = state;
 	if (!provider || !modelId) return;
+	const initBase = { provider, modelId, thinkingLevel };
 	const target = `${provider}/${modelId}`;
 	const button = (label: string) => el("button", { type: "button", class: "omni-btn" }, label);
 	const link = (label: string) => el("a", { target: "_blank", rel: "noopener" }, label);
@@ -51,6 +57,8 @@ export function openOmniAssistant(): void {
 	const cancel = button("Cancel job");
 	const abort = button("Stop Pi turn");
 	abort.hidden = true;
+	const reconnect = button("Reconnect Pi");
+	reconnect.hidden = true;
 	const input = el("input", {
 		type: "text",
 		placeholder: "Request or correction for Pi",
@@ -86,17 +94,26 @@ export function openOmniAssistant(): void {
 		el("div", { class: "omni-action-row" }, start, pause, quiet),
 		transcript,
 		job,
-		el("div", { class: "omni-handoff" }, work, abort),
+		el("div", { class: "omni-handoff" }, work, abort, reconnect),
 		form,
 		privacy,
 	);
-	const socket = new WebSocket(
-		`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/chat`,
-	);
+	let socket: WebSocket | undefined;
 	let config: OmniConfig | undefined;
 	let session: string | undefined;
 	let started = false;
 	let closed = false;
+	let piConnected = false;
+	let piConnecting = false;
+	let piTakenOver = false;
+	let hadDetach = false;
+	let retryFreshSession = false;
+	let jobStopped = true;
+	let lastPiMessageAt = 0;
+	let reconnectAttempt = 0;
+	let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+	let connectTimer: ReturnType<typeof setTimeout> | undefined;
+	let resumeTimer: ReturnType<typeof setTimeout> | undefined;
 	let stream: ReturnType<typeof startOmniStream> | undefined;
 	let reply: HTMLElement | undefined;
 	const pending = new Map<string, (text: string) => void>();
@@ -113,8 +130,32 @@ export function openOmniAssistant(): void {
 		if (follow) transcript.scrollTop = transcript.scrollHeight;
 		return body;
 	}
-	function send(msg: ClientMessage) {
-		if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(msg));
+	function clearTimers() {
+		if (reconnectTimer) clearTimeout(reconnectTimer);
+		if (connectTimer) clearTimeout(connectTimer);
+		if (resumeTimer) clearTimeout(resumeTimer);
+		reconnectTimer = connectTimer = resumeTimer = undefined;
+	}
+	function closeSocket() {
+		const old = socket;
+		socket = undefined;
+		if (old) {
+			old.onopen = old.onclose = old.onmessage = null;
+			old.close();
+		}
+	}
+	function syncPiControls() {
+		start.disabled = closed || !config;
+		submit.disabled = closed || !config || !piConnected;
+		cancel.disabled = closed || !piConnected || jobStopped;
+		reconnect.hidden = closed || !config || piConnected;
+		reconnect.disabled = piConnecting;
+		reconnect.textContent = piConnecting ? "Reconnecting Pi…" : "Reconnect Pi";
+	}
+	function send(msg: ClientMessage): boolean {
+		if (socket?.readyState !== WebSocket.OPEN) return false;
+		socket.send(JSON.stringify(msg));
+		return true;
 	}
 	const command = (text: string) => send({ type: "prompt", text: `/relay ${text}` });
 	function ended(text: string) {
@@ -130,9 +171,100 @@ export function openOmniAssistant(): void {
 		start.className = "omni-btn omni-btn-start";
 		start.textContent = "Start voice";
 	}
+	function scheduleReconnect() {
+		if (closed || !config || piConnected || piConnecting || piTakenOver || document.hidden) return;
+		if (reconnectTimer) return;
+		const delay = RECONNECT_BACKOFF_MS[Math.min(reconnectAttempt, RECONNECT_BACKOFF_MS.length - 1)];
+		reconnectAttempt++;
+		reconnectTimer = setTimeout(() => {
+			reconnectTimer = undefined;
+			connectPi();
+		}, delay);
+	}
+	function connectPi(options?: { fresh?: boolean; force?: boolean }) {
+		if (closed) return;
+		if (!options?.force && (piConnected || piConnecting)) return;
+		clearTimers();
+		closeSocket();
+		if (options?.fresh) {
+			session = undefined;
+			started = false;
+		}
+		piConnected = false;
+		piConnecting = true;
+		piTakenOver = false;
+		retryFreshSession = false;
+		syncPiControls();
+		if (config && !stream) status("Reconnecting to Pi…");
+		const ws = new WebSocket(
+			`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/chat`,
+		);
+		socket = ws;
+		connectTimer = setTimeout(() => {
+			connectTimer = undefined;
+			if (closed || socket !== ws || piConnected) return;
+			closeSocket();
+			piConnecting = false;
+			syncPiControls();
+			if (!config) disconnect("Pi connection timed out · reopen Omni Assistant");
+			else scheduleReconnect();
+		}, PI_CONNECT_TIMEOUT_MS);
+		ws.onopen = () => {
+			if (connectTimer) {
+				clearTimeout(connectTimer);
+				connectTimer = undefined;
+			}
+			if (closed || socket !== ws) return;
+			lastPiMessageAt = Date.now();
+			send({
+				type: "init",
+				...(session ? { sessionId: session } : {}),
+				...initBase,
+			});
+		};
+		ws.onclose = (event) => {
+			if (closed || socket !== ws) return;
+			clearTimers();
+			socket = undefined;
+			piConnecting = false;
+			piConnected = false;
+			abort.hidden = true;
+			if (!config) return disconnect("Pi disconnected · reopen Omni Assistant");
+			const takenOver = piTakenOver || event.code === 4001;
+			piTakenOver = takenOver;
+			hadDetach = true;
+			syncPiControls();
+			if (retryFreshSession) {
+				retryFreshSession = false;
+				connectPi({ fresh: true });
+				return;
+			}
+			if (takenOver) {
+				if (!stream) status("Pi opened in another tab · tap Reconnect Pi");
+				line(
+					"Pi detached",
+					"Work chat was opened in another tab. Return here or tap Reconnect Pi to reattach.",
+				);
+				return;
+			}
+			if (!stream) status("Pi disconnected · reconnecting…");
+			scheduleReconnect();
+		};
+		ws.onmessage = ({ data }) => {
+			if (closed || socket !== ws) return;
+			lastPiMessageAt = Date.now();
+			try {
+				receive(JSON.parse(data));
+			} catch (error) {
+				if (!config) disconnect(String(error));
+				else line("Pi error", String(error));
+			}
+		};
+	}
 	start.onclick = () => {
 		if (stream) return stream.stop();
 		if (!config || closed) return;
+		if (!piConnected && !piConnecting) connectPi();
 		start.textContent = "Stop voice";
 		start.className = "omni-btn omni-btn-stop";
 		camera.disabled = true;
@@ -169,8 +301,18 @@ export function openOmniAssistant(): void {
 					if (follow) transcript.scrollTop = transcript.scrollHeight;
 				},
 				request(id, payload, result) {
+					if (!piConnected) {
+						if (!piConnecting) connectPi();
+						line("Pi", "Reconnecting to Pi…");
+						result("Pi is reconnecting right now. Wait a moment and try again.");
+						return;
+					}
 					pending.set(id, result);
-					command(`omni-call ${id} ${encodeRelayVoice(payload)}`);
+					if (!command(`omni-call ${id} ${encodeRelayVoice(payload)}`)) {
+						pending.delete(id);
+						if (!piConnecting) connectPi();
+						result("Pi is reconnecting right now. Wait a moment and try again.");
+					}
 				},
 			});
 		} catch (error) {
@@ -188,21 +330,31 @@ export function openOmniAssistant(): void {
 		status("Listening · speech interrupted", true);
 	};
 	cancel.onclick = () => {
+		if (!piConnected) return;
 		cancel.disabled = true;
 		line("Pi", "Cancellation requested. Completed effects cannot be undone.");
 		command("cancel");
 	};
 	abort.onclick = () => {
+		if (!piConnected) return;
 		send({ type: "abort" });
 		line("Pi", "Stopping the current Pi turn only. Workers may continue.");
+	};
+	reconnect.onclick = () => {
+		if (closed || !config) return;
+		connectPi({ force: true });
 	};
 	form.onsubmit = (event) => {
 		event.preventDefault();
 		const text = input.value.trim();
-		if (!text || !config || closed) return;
+		if (!text || !config || !piConnected || closed) return;
 		stream?.interrupt();
 		line("You → Pi", text);
-		command(`omni-text ${uuid()} ${encodeRelayVoice({ text })}`);
+		if (!command(`omni-text ${uuid()} ${encodeRelayVoice({ text })}`)) {
+			line("Pi", "Not connected to Pi. Reconnecting…");
+			connectPi({ force: true });
+			return;
+		}
 		input.value = "";
 	};
 	function finish(id: string, text: string) {
@@ -211,9 +363,12 @@ export function openOmniAssistant(): void {
 	}
 	function shutdown() {
 		closed = true;
+		clearTimers();
 		stream?.stop();
-		socket.close();
-		start.disabled = pause.disabled = submit.disabled = abort.disabled = cancel.disabled = true;
+		closeSocket();
+		piConnected = piConnecting = false;
+		syncPiControls();
+		pause.disabled = abort.disabled = true;
 	}
 	function disconnect(reason: string) {
 		if (closed) return;
@@ -228,12 +383,22 @@ export function openOmniAssistant(): void {
 	function relay(event: RelayEvent) {
 		switch (event.kind) {
 			case "ready":
-				if (!started || config) return;
-				if (!event.omni?.system_prompt || !event.omni.tools?.length || event.model !== target)
-					return disconnect("Omni Assistant is not available with the selected Pi model.");
-				config = event.omni;
-				start.disabled = submit.disabled = false;
-				status("Ready · microphone off");
+				if (!started) return;
+				if (!config) {
+					if (!event.omni?.system_prompt || !event.omni.tools?.length || event.model !== target)
+						return disconnect("Omni Assistant is not available with the selected Pi model.");
+					config = event.omni;
+				}
+				piConnecting = false;
+				piConnected = true;
+				piTakenOver = false;
+				reconnectAttempt = 0;
+				syncPiControls();
+				if (hadDetach) {
+					hadDetach = false;
+					line("Pi", "Reconnected to work chat.");
+				}
+				if (!stream) status("Ready · microphone off");
 				break;
 			case "error":
 				if (!config) return disconnect(event.text);
@@ -255,11 +420,12 @@ export function openOmniAssistant(): void {
 			case "job": {
 				job.replaceChildren();
 				if (event.uncertain) job.append("Submission uncertain · inspect work before retrying.");
+				jobStopped = !event.job || event.job.status === "stopped";
 				if (!event.job) return;
 				const { id, title, status, summary } = event.job;
 				const worker = link(`${title} ↗`);
 				worker.href = `/s/${encodeURIComponent(id)}`;
-				cancel.disabled = status === "stopped";
+				cancel.disabled = !piConnected || jobStopped;
 				job.append(
 					el(
 						"div",
@@ -279,20 +445,90 @@ export function openOmniAssistant(): void {
 			}
 		}
 	}
+	function replayTranscript(messages: unknown[]) {
+		const relayEvents: RelayEvent[] = [];
+		for (const msg of messages) {
+			const m = msg as {
+				customType?: string;
+				details?: RelayEvent;
+				_acbInactiveBranch?: boolean;
+			};
+			if (m._acbInactiveBranch || m.customType !== RELAY_MESSAGE || !m.details) continue;
+			relayEvents.push(m.details);
+		}
+		const resultIds = new Set(
+			relayEvents.filter((ev) => ev.kind === "voice_result").map((ev) => ev.id),
+		);
+		let latestJob: Extract<RelayEvent, { kind: "job" }> | undefined;
+		for (const ev of relayEvents) {
+			if (ev.kind === "voice_pending" && pending.has(ev.id) && !resultIds.has(ev.id)) relay(ev);
+			else if (ev.kind === "voice_result") relay(ev);
+			else if (ev.kind === "job") latestJob = ev;
+		}
+		if (latestJob) relay(latestJob);
+	}
 	function receive(wire: ServerMessage) {
+		if (wire.type === "ping") return;
 		if (wire.type === "ready") {
-			if (session || !wire.sessionId || wire.sessionId === state.sessionId)
-				return disconnect("Expected an isolated Pi chat");
-			session = wire.sessionId;
-			work.href = `/s/${encodeURIComponent(session)}`;
-			send({ type: "getCapabilities" });
+			if (!session) {
+				if (!wire.sessionId || wire.sessionId === state.sessionId) {
+					if (!config) return disconnect("Expected an isolated Pi chat");
+					closeSocket();
+					piConnecting = false;
+					syncPiControls();
+					line("Pi error", "Expected an isolated Pi chat");
+					return;
+				}
+				session = wire.sessionId;
+				work.href = `/s/${encodeURIComponent(session)}`;
+				send({ type: "getCapabilities" });
+				return;
+			}
+			if (wire.sessionId !== session) {
+				closeSocket();
+				piConnecting = false;
+				syncPiControls();
+				line("Pi error", "Reattached to an unexpected Pi chat");
+				return;
+			}
+			piConnecting = false;
+			piConnected = true;
+			piTakenOver = false;
+			reconnectAttempt = 0;
+			abort.hidden = !wire.isStreaming;
+			syncPiControls();
+			if (hadDetach) {
+				hadDetach = false;
+				line("Pi", "Reconnected to work chat.");
+			}
+			if (!stream) status("Ready · microphone off");
+			if (!work.hidden) command("status");
 		} else if (wire.type === "capabilities" && session && !started) {
-			if (!wire.commands.some((c) => c.name === "relay"))
-				return disconnect("Pi voice extension unavailable");
+			if (!wire.commands.some((c) => c.name === "relay")) {
+				if (!config) return disconnect("Pi voice extension unavailable");
+				closeSocket();
+				piConnecting = false;
+				syncPiControls();
+				line("Pi error", "Pi voice extension unavailable");
+				return;
+			}
 			started = true;
 			command(`omni-start ${target} ${thinkingLevel}`);
-		} else if (wire.type === "error") disconnect(wire.message);
-		else if (wire.type === "event") {
+		} else if (wire.type === "transcript") {
+			if (wire.sessionId === session && Array.isArray(wire.messages))
+				replayTranscript(wire.messages);
+		} else if (wire.type === "error") {
+			if (!config) return disconnect(wire.message);
+			if (/opened in another tab/i.test(wire.message)) {
+				piTakenOver = true;
+				return;
+			}
+			if (!piConnected && session && work.hidden && /no longer exists/i.test(wire.message)) {
+				retryFreshSession = true;
+				return;
+			}
+			line("Pi error", wire.message);
+		} else if (wire.type === "event") {
 			const e = wire.event;
 			const message = e.message as { customType?: string; details?: RelayEvent } | undefined;
 			if (e.type === "message_end" && message?.customType === RELAY_MESSAGE && message.details)
@@ -300,7 +536,10 @@ export function openOmniAssistant(): void {
 			if (e.type === "agent_start") abort.hidden = false;
 			if (e.type === "agent_end") abort.hidden = true;
 			if (e.type === "tool_execution_start") line("Pi tool", String(e.toolName));
-			if (e.type === "response" && e.success === false) disconnect(String(e.error));
+			if (e.type === "response" && e.success === false) {
+				if (!config) return disconnect(String(e.error));
+				line("Pi error", String(e.error || "Pi command failed"));
+			}
 			if (e.type !== "extension_ui_request") return;
 			if (
 				e.method === "setStatus" &&
@@ -321,25 +560,39 @@ export function openOmniAssistant(): void {
 				);
 		}
 	}
-	socket.onopen = () => send({ type: "init", provider, modelId, thinkingLevel });
-	socket.onclose = () => disconnect("Pi disconnected · reopen Omni Assistant");
-	socket.onmessage = ({ data }) => {
-		if (closed) return;
-		try {
-			receive(JSON.parse(data));
-		} catch (error) {
-			disconnect(String(error));
+	connectPi();
+	const visibility = () => {
+		if (document.hidden) {
+			clearTimers();
+			if (!stream?.isPaused()) stream?.stop();
+			return;
+		}
+		if (closed || !config) return;
+		if (!piConnected) {
+			connectPi({ force: piConnecting });
+			return;
+		}
+		if (resumeTimer) clearTimeout(resumeTimer);
+		resumeTimer = setTimeout(() => {
+			resumeTimer = undefined;
+			if (!closed && piConnected && Date.now() - lastPiMessageAt >= PI_RESUME_STALE_MS) {
+				connectPi({ force: true });
+			}
+		}, PI_RESUME_GRACE_MS);
+	};
+	const online = () => {
+		if (!closed && config && !piConnected && !piConnecting && !piTakenOver && !document.hidden) {
+			connectPi();
 		}
 	};
-	const hide = () => {
-		if (document.hidden && !stream?.isPaused()) stream?.stop();
-	};
-	document.addEventListener("visibilitychange", hide);
+	document.addEventListener("visibilitychange", visibility);
+	window.addEventListener("online", online);
 	window.addEventListener("pagehide", shutdown);
 	mountModal(el("div", { id: "omni-assistant" }, box), box, {
 		onDismiss() {
 			shutdown();
-			document.removeEventListener("visibilitychange", hide);
+			document.removeEventListener("visibilitychange", visibility);
+			window.removeEventListener("online", online);
 			window.removeEventListener("pagehide", shutdown);
 		},
 	});

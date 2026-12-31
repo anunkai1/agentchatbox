@@ -131,6 +131,10 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 					view.paused?.(true);
 				}
 			} else {
+				if (!socket || socket.readyState !== WebSocket.OPEN) {
+					stop("Voice disconnected · tap Start voice to reconnect");
+					return;
+				}
 				camera?.getVideoTracks().forEach((track) => {
 					track.enabled = true;
 				});

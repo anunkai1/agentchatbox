@@ -5826,7 +5826,7 @@ body.relay-voice-listening #plus-menu-relay .icon-wrap {
 	font-size: 14px;
 }
 .omni-assistant .relay-job:empty,
-.omni-assistant .omni-handoff:has(> a[hidden] + button[hidden]) {
+.omni-assistant .omni-handoff:has(> a):not(:has(> :not([hidden]))) {
 	display: none;
 }
 .omni-topbar {

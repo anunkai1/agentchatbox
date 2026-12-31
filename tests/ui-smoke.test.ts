@@ -6109,10 +6109,12 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 		const chats: WebSocketRoute[] = [];
 		const sessions: WebSocketRoute[] = [];
 		const prompts: string[] = [];
+		const inits: Array<{ n: number; sessionId?: string }> = [];
 		const frames: any[] = [];
 		const recognition: Route[] = [];
+		let reattachMessages: object[] = [];
 		const wire = (ws: WebSocketRoute, value: object) => ws.send(JSON.stringify(value));
-		const pi = (details: object) => wire(chats[1], { type: "event", event: { type: "message_end", message: { role: "custom", customType: "acb-relay", details } } });
+		const pi = (details: object) => wire(chats.at(-1)!, { type: "event", event: { type: "message_end", message: { role: "custom", customType: "acb-relay", details } } });
 		const bridge = (data: object) => wire(sessions.at(-1)!, data);
 		const config = { system_prompt: "English fixture", tools: [{ type: "function", function: { name: "multiply" } }] };
 		await page.route("**/api/transcribe", route => { recognition.push(route); });
@@ -6121,11 +6123,17 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			ws.onMessage(raw => {
 				const m = JSON.parse(String(raw));
 				if (m.type === "init") {
+					inits.push({ n, sessionId: m.sessionId });
 					if (n === 2) expect(m.sessionId).toBeUndefined();
+					if (n > 2) expect(m.sessionId).toBe("isolated");
 					wire(ws, { type: "ready", sessionId: n === 1 ? "original" : "isolated", provider: "zai", modelId: "glm-5.2", thinkingLevel: "high" });
+					if (n > 2 && reattachMessages.length) {
+						wire(ws, { type: "transcript", sessionId: "isolated", messages: reattachMessages });
+						reattachMessages = [];
+					}
 				} else if (m.type === "getCapabilities") wire(ws, { type: "capabilities", commands: [{ name: "relay" }] });
 				else if (m.type === "prompt") {
-					expect(n).toBe(2);
+					expect(n).toBeGreaterThanOrEqual(2);
 					prompts.push(m.text);
 					const [, action, id, data] = m.text.split(" ");
 					if (action === "omni-start") pi({ kind: "ready", model: id, omni: config });
@@ -6233,7 +6241,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await expect.poll(() => dialog.innerText()).toContain("Update received by Omni");
 			expect(await dialog.getByRole("link", { name: /Compare bicycles/ }).getAttribute("href")).toBe("/s/worker");
 
-			// Pause mic keeps the MiniCPM session alive, stops audio/units, survives tab hide, and queues reports until resume.
+			// Pause mic keeps the MiniCPM session alive, survives tab hide + 4001 Work chat takeover, reattaches on return, and queues missed reports until resume.
 			await button("Pause mic").click();
 			await expect.poll(() => dialog.innerText()).toContain("Paused · session kept alive");
 			expect(await button("Resume mic").getAttribute("aria-pressed")).toBe("true");
@@ -6244,10 +6252,32 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await page.evaluate(() => {
 				Object.defineProperty(document, "hidden", { configurable: true, value: true });
 				document.dispatchEvent(new Event("visibilitychange"));
+			});
+			expect(frames.filter(f => f.type === "stop").length).toBe(0); // tab hide while paused does not stop session
+			// Opening Work chat in another tab ejects the Pi WS with 4001; Omni must keep voice alive and not ping-pong while hidden.
+			wire(chats.at(-1)!, { type: "error", message: "this session was opened in another tab. Reconnect there to continue, or reload here to start a fresh chat." });
+			await chats.at(-1)!.close({ code: 4001, reason: "session taken over by another connection" });
+			await expect.poll(() => button("Reconnect Pi").isVisible()).toBe(true);
+			expect(await button("Ask Pi").isDisabled()).toBe(true);
+			expect(await button("Resume mic").isDisabled()).toBe(false);
+			expect(frames.filter(f => f.type === "stop").length).toBe(0);
+			expect(chats.length).toBe(2);
+			// Returning to the Omni tab reattaches to the same isolated Pi session and catches up missed results from transcript.
+			reattachMessages = [
+				{ role: "custom", customType: "acb-relay", details: report },
+				{ role: "custom", customType: "acb-relay", details: { kind: "voice_result", report: true, id: "report-missed", text: "Quota check complete." } },
+			];
+			await page.evaluate(() => {
 				Object.defineProperty(document, "hidden", { configurable: true, value: false });
 				document.dispatchEvent(new Event("visibilitychange"));
 			});
-			expect(frames.filter(f => f.type === "stop").length).toBe(0); // tab hide while paused does not stop session
+			await expect.poll(() => chats.length).toBe(3);
+			await expect.poll(() => button("Reconnect Pi").isVisible()).toBe(false);
+			expect(inits.at(-1)).toEqual({ n: 3, sessionId: "isolated" });
+			expect(prompts.filter(p => p.startsWith("/relay omni-start")).length).toBe(1);
+			await expect.poll(() => prompts.at(-1)).toBe("/relay status");
+			await expect.poll(() => dialog.innerText()).toContain("Quota check complete.");
+			expect(await button("Ask Pi").isDisabled()).toBe(false);
 			pi({ kind: "voice_result", report: true, id: "report-paused", text: "Frame size is medium." });
 			await expect.poll(() => dialog.innerText()).toContain("Frame size is medium.");
 			expect(frames.filter(f => f.type === "standalone_event").map(f => f.content)).toEqual(["Which size?"]);
@@ -6255,9 +6285,25 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await expect.poll(() => dialog.innerText()).toContain("Listening");
 			expect(await page.evaluate(() => (window as any).omni.micEnabled)).toBe(true);
 			expect(sessions.length).toBe(1); // exact same MiniCPM WebSocket session
-			await expect.poll(() => frames.filter(f => f.type === "standalone_event").map(f => f.content)).toEqual(["Which size?", "Frame size is medium."]);
+			await expect.poll(() => frames.filter(f => f.type === "standalone_event").map(f => f.content)).toEqual(["Which size?", "Quota check complete.", "Frame size is medium."]);
 			await pulse();
 			await expect.poll(() => units().length).toBe(3);
+
+			// Side-by-side 4001 takeover while visible does not ping-pong; clicking Reconnect Pi reattaches without dropping voice.
+			wire(chats.at(-1)!, { type: "error", message: "this session was opened in another tab." });
+			await chats.at(-1)!.close({ code: 4001, reason: "session taken over by another connection" });
+			await expect.poll(() => button("Reconnect Pi").isVisible()).toBe(true);
+			expect(chats.length).toBe(3);
+			await button("Reconnect Pi").click();
+			await expect.poll(() => chats.length).toBe(4);
+			await expect.poll(() => button("Reconnect Pi").isVisible()).toBe(false);
+			expect(sessions.length).toBe(1);
+
+			// Non-4001 Pi disconnect while visible auto-reconnects to the same work chat without stopping voice.
+			await chats.at(-1)!.close({ code: 1006, reason: "network drop" });
+			await expect.poll(() => chats.length, { timeout: 5000 }).toBe(5);
+			await expect.poll(() => button("Reconnect Pi").isVisible()).toBe(false);
+			expect(sessions.length).toBe(1);
 
 			await dialog.getByRole("textbox").fill("Small instead");
 			await button("Ask Pi").click();
@@ -6277,7 +6323,7 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			await expect.poll(() => units().length).toBe(4);
 			expect(units().at(-1).frame).toMatch(/^\/9j/);
 			pi({ kind: "voice_result", report: true, id: "report-2", text: "Birch fits best." });
-			await expect.poll(() => frames.filter(f => f.type === "standalone_event").map(f => f.content)).toEqual(["Which size?", "Frame size is medium.", "Birch fits best."]);
+			await expect.poll(() => frames.filter(f => f.type === "standalone_event").map(f => f.content)).toEqual(["Which size?", "Quota check complete.", "Frame size is medium.", "Birch fits best."]);
 			await button("Cancel job").click();
 			await button("Close Omni Assistant").click();
 			await expect.poll(() => prompts.at(-1)).toBe("/relay cancel");

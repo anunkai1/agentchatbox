@@ -15,7 +15,7 @@ Omni Assistant combines local full-duplex MiniCPM-o 5.5 voice on Server4 with an
 | Action | Effect |
 |---|---|
 | Speak over Omni or press **Stop speaking** | Immediately stops local playback and suppresses late audio chunks for the interrupted turn. Pi turns and workers continue. |
-| **Pause mic** / **Resume mic** | Mutes the microphone (and camera, if on) and stops playback while keeping the same MiniCPM session alive (including across tab switches). Queues spoken Pi/worker updates until resumed. Reserves Server4's GPU while paused until stopped or Server4's 45-minute limit. |
+| **Pause mic** / **Resume mic** | Mutes the microphone (and camera, if on) and stops playback while keeping the same MiniCPM session alive (including across tab switches or peeking at **Work chat ↗**). Automatically reattaches to the same Pi work chat when you return (or via **Reconnect Pi**) and queues spoken Pi/worker updates until resumed. Reserves Server4's GPU while paused until stopped or Server4's 45-minute limit. |
 | **Stop voice**, hide an unpaused tab or close the modal | Stops microphone, camera and the MiniCPM WebSocket (ending MiniCPM's session memory). Does **not** cancel Pi work or delegated workers. |
 | **Stop Pi turn** | Aborts the current Pi coordinator turn only. Workers may continue. |
 | **Cancel job** | Explicitly cancels the tracked worker and prevents automatic recovery for that execution. Completed external effects cannot be undone. |
