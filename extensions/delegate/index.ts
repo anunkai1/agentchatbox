@@ -2,11 +2,8 @@ import { spawn } from "node:child_process";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import Type from "typebox";
-import { readModelThinking } from "../../src/server/model-thinking.js";
 import { WORKER_REPORT_ENTRY_STATUS_KEY } from "../../src/shared/protocol.js";
-import { THINKING_LEVELS, type ThinkingLevel } from "../../src/shared/thinking.js";
 import { transportStoppedSince } from "../../src/shared/transport-state.js";
-import { parseDelegationMode } from "../claude-delegate/lib.js";
 import {
 	defaultRouting,
 	isQuotaFailure,
@@ -53,6 +50,7 @@ import {
 	writeDelegation,
 	writeDelivered,
 } from "./lib.js";
+import { resolveWorkerModel, validateThinkingLevel } from "./model-select.js";
 import { MODEL_CHOICES } from "./routing.js";
 
 const PUBLIC_URL =
@@ -142,34 +140,6 @@ export default function registerDelegate(
 		};
 	}
 
-	function validateThinking(level: string): ThinkingLevel {
-		if (!THINKING_LEVELS.includes(level as ThinkingLevel)) {
-			throw new Error(`unknown thinking level "${level}"`);
-		}
-		return level as ThinkingLevel;
-	}
-
-	function pickModel(
-		ctx: ExtensionContext,
-		name: string,
-		fallbackThinking: string,
-		explicitThinking?: string,
-	): ModelChoice {
-		const slash = name.indexOf("/");
-		const model =
-			(slash > 0
-				? ctx.modelRegistry.find(name.slice(0, slash), name.slice(slash + 1))
-				: undefined) ?? resolveModelToken(name, ctx.modelRegistry.getAvailable());
-		if (!model) throw new Error(`unknown model "${name}"`);
-		return {
-			provider: model.provider,
-			modelId: model.id,
-			thinkingLevel: explicitThinking
-				? validateThinking(explicitThinking)
-				: (readModelThinking(model.provider, model.id) ?? fallbackThinking),
-		};
-	}
-
 	/** The Claude Code model this chat is in (/cc on), asked of claude-delegate. */
 	function claudeMode(): string | undefined {
 		let mode: string | undefined;
@@ -217,21 +187,22 @@ export default function registerDelegate(
 			task: Type.String({ description: BRIEF_GUIDANCE }),
 			cwd: Type.String({ description: "Absolute path of the folder the worker runs in" }),
 			model: Type.Optional(
-				Type.String({ description: `provider/model-id. Choices: ${MODEL_CHOICES}` }),
+				Type.String({
+					description: `provider/model-id, provider alias, or claude-code[/sonnet|opus|haiku|fable]. Default choices: ${MODEL_CHOICES}`,
+				}),
 			),
 			thinkingLevel: Type.Optional(Type.String({ description: "Thinking level" })),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			const parentModel = currentModel(ctx);
 			const chatClaude = claudeMode();
-			const claude = chatClaude && params.model ? parseDelegationMode(params.model) : undefined;
-			const explicit = claude
-				? { claude }
-				: params.model
-					? {
-							model: pickModel(ctx, params.model, parentModel.thinkingLevel, params.thinkingLevel),
-						}
-					: undefined;
+			const explicit = params.model
+				? resolveWorkerModel(ctx.modelRegistry, params.model, {
+						fallbackThinking: parentModel.thinkingLevel,
+						explicitThinking: params.thinkingLevel,
+						chatClaude,
+					})
+				: undefined;
 			const outcome = await startRoutedWorker(acb, routing, {
 				title: params.title,
 				task: params.task,
@@ -242,7 +213,9 @@ export default function registerDelegate(
 				defaultModel: chatClaude ? undefined : ((await acb.defaultModel?.()) ?? parentModel),
 				chatClaude,
 				thinking:
-					!explicit && params.thinkingLevel ? validateThinking(params.thinkingLevel) : undefined,
+					!explicit && params.thinkingLevel
+						? validateThinkingLevel(params.thinkingLevel)
+						: undefined,
 			});
 			const { record } = outcome;
 			// Fail closed: the caller sees why nothing started.

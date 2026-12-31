@@ -1533,4 +1533,20 @@ describe("manual worker close (/d done and /d stop)", () => {
 			"info",
 		);
 	});
+
+	it("allows explicitly delegating to Claude Code from a normal Pi chat via claude-code", async () => {
+		const h = harness();
+		const res = await h.tools
+			.get("delegate")!
+			.execute(
+				"call",
+				{ title: "Claude task", task: "Inspect repo", cwd: tmpdir(), model: "claude-code/opus" },
+				undefined,
+				undefined,
+				h.ctx("parent-1"),
+			);
+		expect(res.content[0].text).toContain("Claude Code opus");
+		expect(readDelegation("worker-1")?.claude).toBe("opus");
+	});
 });
+

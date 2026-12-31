@@ -3,11 +3,44 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AcbSessions, readDelegation, writeDelegation } from "../extensions/delegate/lib.js";
+import type { RoutingDeps } from "../extensions/delegate/dispatch.js";
+import { AcbSessions, listDelegations, readDelegation, writeDelegation } from "../extensions/delegate/lib.js";
+import { resolveWorkerModel } from "../extensions/delegate/model-select.js";
 import registerRelay, { RELAY_STATE } from "../extensions/voice-test/relay.js";
 
 type Handler = (...args: any[]) => any;
-function harness(manager = SessionManager.create(tmpdir(), root)) {
+function healthyRouting(overrides: Partial<Record<"gpt" | "gemini" | "claude" | "venice", number>> = {}): RoutingDeps {
+	const now = 1_700_000_000;
+	const reading = (provider: "gpt" | "gemini" | "claude" | "venice") => {
+		const left = overrides[provider] ?? 90;
+		return {
+			provider,
+			status: "ok" as const,
+			detail: provider === "venice" ? "$10 left" : undefined,
+			windows:
+				provider === "venice"
+					? []
+					: [
+							{ name: "5h" as const, leftPercent: left },
+							{ name: "weekly" as const, leftPercent: left },
+						],
+			fetchedAt: now,
+		};
+	};
+	return {
+		snapshot: async () => (["gpt", "gemini", "claude", "venice"] as const).map(reading),
+		local: async () => ({ availability: "unreachable" }),
+		records: () => listDelegations(Number.POSITIVE_INFINITY),
+		now: () => now,
+	};
+}
+function harness(
+	manager = SessionManager.create(tmpdir(), root),
+	opts: {
+		available?: Array<{ provider: string; id: string }>;
+		routing?: RoutingDeps;
+	} = {},
+) {
 	const hooks = new Map<string, Handler>();
 	const commands = new Map<string, Handler>();
 	const tools = new Map<string, { execute: Handler }>();
@@ -15,7 +48,13 @@ function harness(manager = SessionManager.create(tmpdir(), root)) {
 		cwd: tmpdir(), sessionManager: manager,
 		ui: { setStatus: vi.fn() },
 		model: { provider: "openai", id: "work-model" },
-		modelRegistry: { find: (provider: string, id: string) => ({ provider, id }) },
+		modelRegistry: {
+			find: (provider: string, id: string) =>
+				opts.available
+					? opts.available.find((m) => m.provider === provider && m.id === id)
+					: { provider, id },
+			...(opts.available ? { getAvailable: () => opts.available! } : {}),
+		},
 		isIdle: () => true,
 	};
 	const defaultTools = ["read", "bash", "edit", "write", "tool_search"];
@@ -62,7 +101,7 @@ function harness(manager = SessionManager.create(tmpdir(), root)) {
 		stop: vi.fn(async () => {}),
 		activity: vi.fn(async () => ({ sessionId: "worker-1", busy: true, streaming: true })),
 	};
-	registerRelay(pi as never, acb as never);
+	registerRelay(pi as never, acb as never, opts.routing);
 	return {
 		pi, acb, hooks, ctx,
 		command: (text: string) => commands.get("relay")!(text, ctx),
@@ -651,4 +690,84 @@ describe("Relay full-access agent and tracked worker", () => {
 		expect(currentModel).toEqual({ provider: "venice", id: "other-venice" });
 		expect(currentThinking).toBe("high");
 	});
+
+	it("resolves worker models dynamically from live registry, supports Claude Code, and fails closed without locking start", async () => {
+		const liveModels = [
+			{ provider: "openai", id: "gpt-6.3-astra" },
+			{ provider: "antigravity-acp", id: "gemini-4-hydrogen" },
+			{ provider: "antigravity-acp", id: "gemini-4-neon" },
+			{ provider: "venice", id: "deepseek-v4-1-flash-1214" },
+			{ provider: "venice", id: "gemini-4-neon" },
+		];
+		const registry = {
+			find: (p: string, id: string) => liveModels.find((m) => m.provider === p && m.id === id),
+			getAvailable: () => liveModels,
+		};
+
+		// Exact, alias, fuzzy, Claude Code, ambiguity, and future renamed-model discovery.
+		expect(resolveWorkerModel(registry, "openai", { fallbackThinking: "high" })).toMatchObject({
+			model: { provider: "openai", modelId: "gpt-6.3-astra" },
+		});
+		expect(resolveWorkerModel(registry, "use openai model", { fallbackThinking: "high" })).toMatchObject({
+			model: { provider: "openai", modelId: "gpt-6.3-astra" },
+		});
+		expect(resolveWorkerModel(registry, "antigravity gemini neon", { fallbackThinking: "high" })).toMatchObject({
+			model: { provider: "antigravity-acp", modelId: "gemini-4-neon" },
+		});
+		expect(resolveWorkerModel(registry, "venice", { fallbackThinking: "high" })).toMatchObject({
+			model: { provider: "venice", modelId: "deepseek-v4-1-flash-1214" },
+		});
+		expect(resolveWorkerModel(registry, "claude code", { fallbackThinking: "high" })).toEqual({
+			claude: "sonnet",
+		});
+		expect(resolveWorkerModel(registry, "claude-code/opus", { fallbackThinking: "high" })).toEqual({
+			claude: "opus",
+		});
+		expect(() => resolveWorkerModel(registry, "gemini neon", { fallbackThinking: "high" })).toThrow(
+			/Multiple models match "gemini neon".*antigravity-acp\/gemini-4-neon.*venice\/gemini-4-neon/,
+		);
+
+		// When models change later (e.g. OpenAI upgrades to gpt-7-nova), dynamic registry lookup still resolves "openai".
+		const upgraded = [{ provider: "openai", id: "gpt-7-nova" }];
+		expect(
+			resolveWorkerModel(
+				{ find: (p, id) => upgraded.find((m) => m.provider === p && m.id === id), getAvailable: () => upgraded },
+				"openai",
+				{ fallbackThinking: "medium" },
+			),
+		).toEqual({ model: { provider: "openai", modelId: "gpt-7-nova", thinkingLevel: "medium" } });
+
+		// 1. Quota refusal fails closed BEFORE setting state.starting, so the owner can immediately pick another model.
+		const h1 = harness(undefined, { available: liveModels, routing: healthyRouting({ gpt: 1 }) });
+		await h1.command("omni-start venice/deepseek-v4-1-flash-1214 high");
+		const prompt = h1.owner();
+		expect(prompt.systemPrompt).toContain("antigravity-acp: gemini-4-hydrogen, gemini-4-neon");
+		expect(prompt.systemPrompt).toContain("claude-code: fable, opus, sonnet, haiku");
+		await expect(h1.run({ ...START, model: "openai" })).rejects.toThrow(/not available.*nothing was started/i);
+		expect(h1.acb.create).not.toHaveBeenCalled();
+		expect(JSON.parse((await h1.run({ action: "status" })).content[0].text).uncertainSubmission).toBe(false);
+
+		// Ambiguous/unknown model also fails closed without locking start.
+		await expect(h1.run({ ...START, model: "gemini neon" })).rejects.toThrow(/Multiple models match/);
+		expect(h1.acb.create).not.toHaveBeenCalled();
+
+		// Picking an available model next succeeds cleanly on the same Omni session!
+		const startedGemini = JSON.parse((await h1.run({ ...START, model: "antigravity gemini neon" })).content[0].text);
+		expect(startedGemini.job.model).toBe("antigravity-acp/gemini-4-neon");
+		expect(startedGemini.routing).toContain("Explicitly requested");
+		expect(h1.acb.create).toHaveBeenCalledWith(tmpdir(), expect.objectContaining({
+			provider: "antigravity-acp",
+			modelId: "gemini-4-neon",
+		}));
+		expect(readDelegation("worker-1")?.routing?.pinned).toBe(true);
+
+		// 2. Delegating explicitly to Claude Code from an Omni session records claude="opus" on the worker.
+		const h2 = harness(undefined, { available: liveModels, routing: healthyRouting() });
+		await h2.command("omni-start openai/gpt-6.3-astra high");
+		h2.owner();
+		const startedClaude = JSON.parse((await h2.run({ ...START, model: "claude-code/opus" })).content[0].text);
+		expect(startedClaude.job.model).toBe("Claude Code opus");
+		expect(readDelegation("worker-1")?.claude).toBe("opus");
+	});
 });
+
