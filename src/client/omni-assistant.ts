@@ -9,8 +9,13 @@ import { state } from "./state.js";
 
 const RECONNECT_BACKOFF_MS = [1000, 2000, 4000, 8000, 10_000];
 const PI_CONNECT_TIMEOUT_MS = 6_000;
+const PI_HANDSHAKE_TIMEOUT_MS = 10_000;
+const PI_BOOT_TIMEOUT_MS = 20_000;
+const PI_STALE_AFTER_MS = 40_000;
+const PI_WATCHDOG_TICK_MS = 5_000;
 const PI_RESUME_STALE_MS = 25_000;
 const PI_RESUME_GRACE_MS = 1_000;
+const PI_RESUME_TAKEOVER_WINDOW_MS = 2_000;
 
 export function isOmniOpen(): boolean {
 	return Boolean(document.getElementById("omni-assistant"));
@@ -114,6 +119,7 @@ export function openOmniAssistant(): void {
 	let session: string | undefined;
 	let started = false;
 	let closed = false;
+	let bfcacheSuspended = false;
 	let piConnected = false;
 	let piConnecting = false;
 	let piTakenOver = false;
@@ -121,10 +127,13 @@ export function openOmniAssistant(): void {
 	let retryFreshSession = false;
 	let jobStopped = true;
 	let lastPiMessageAt = 0;
+	let hiddenSince = 0;
+	let foregroundCatchUpUntil = 0;
 	let reconnectAttempt = 0;
 	let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 	let connectTimer: ReturnType<typeof setTimeout> | undefined;
 	let resumeTimer: ReturnType<typeof setTimeout> | undefined;
+	let piWatchdog: ReturnType<typeof setInterval> | undefined;
 	let stream: ReturnType<typeof startOmniStream> | undefined;
 	let reply: HTMLElement | undefined;
 	const pending = new Map<string, (text: string) => void>();
@@ -146,6 +155,28 @@ export function openOmniAssistant(): void {
 		if (connectTimer) clearTimeout(connectTimer);
 		if (resumeTimer) clearTimeout(resumeTimer);
 		reconnectTimer = connectTimer = resumeTimer = undefined;
+	}
+	function stopWatchdog() {
+		if (piWatchdog) {
+			clearInterval(piWatchdog);
+			piWatchdog = undefined;
+		}
+	}
+	function startWatchdog() {
+		if (piWatchdog || closed) return;
+		piWatchdog = setInterval(() => {
+			if (closed || bfcacheSuspended || !piConnected || document.hidden) return;
+			if (Date.now() - lastPiMessageAt < PI_STALE_AFTER_MS) return;
+			clearTimers();
+			closeSocket();
+			piConnected = false;
+			piConnecting = false;
+			abort.hidden = true;
+			hadDetach = true;
+			syncPiControls();
+			if (!stream) status("Pi connection stalled · reconnecting…");
+			scheduleReconnect();
+		}, PI_WATCHDOG_TICK_MS);
 	}
 	function closeSocket() {
 		const old = socket;
@@ -186,7 +217,16 @@ export function openOmniAssistant(): void {
 		start.textContent = "Start voice";
 	}
 	function scheduleReconnect() {
-		if (closed || !config || piConnected || piConnecting || piTakenOver || document.hidden) return;
+		if (
+			closed ||
+			bfcacheSuspended ||
+			!config ||
+			piConnected ||
+			piConnecting ||
+			piTakenOver ||
+			document.hidden
+		)
+			return;
 		if (reconnectTimer) return;
 		const delay = RECONNECT_BACKOFF_MS[Math.min(reconnectAttempt, RECONNECT_BACKOFF_MS.length - 1)];
 		reconnectAttempt++;
@@ -196,7 +236,7 @@ export function openOmniAssistant(): void {
 		}, delay);
 	}
 	function connectPi(options?: { fresh?: boolean; force?: boolean }) {
-		if (closed) return;
+		if (closed || bfcacheSuspended) return;
 		if (!options?.force && (piConnected || piConnecting)) return;
 		clearTimers();
 		closeSocket();
@@ -214,21 +254,26 @@ export function openOmniAssistant(): void {
 			`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/chat`,
 		);
 		socket = ws;
-		connectTimer = setTimeout(() => {
-			connectTimer = undefined;
-			if (closed || socket !== ws || piConnected) return;
-			closeSocket();
-			piConnecting = false;
-			syncPiControls();
-			if (!config) disconnect("Pi connection timed out · reopen Omni Assistant");
-			else scheduleReconnect();
-		}, PI_CONNECT_TIMEOUT_MS);
-		ws.onopen = () => {
-			if (connectTimer) {
-				clearTimeout(connectTimer);
+		const armConnectTimeout = (timeoutMs: number) => {
+			if (connectTimer) clearTimeout(connectTimer);
+			connectTimer = setTimeout(() => {
 				connectTimer = undefined;
-			}
+				if (closed || socket !== ws || piConnected) return;
+				closeSocket();
+				piConnecting = false;
+				syncPiControls();
+				if (!config) disconnect("Pi connection timed out · reopen Omni Assistant");
+				else {
+					if (!stream) status("Pi connection timed out · reconnecting…");
+					scheduleReconnect();
+				}
+			}, timeoutMs);
+		};
+		armConnectTimeout(PI_CONNECT_TIMEOUT_MS);
+		ws.onopen = () => {
 			if (closed || socket !== ws) return;
+			// Keep connectTimer armed until application-level ready completes.
+			armConnectTimeout(config ? PI_HANDSHAKE_TIMEOUT_MS : PI_BOOT_TIMEOUT_MS);
 			lastPiMessageAt = Date.now();
 			send({
 				type: "init",
@@ -245,6 +290,13 @@ export function openOmniAssistant(): void {
 			abort.hidden = true;
 			if (!config) return disconnect("Pi disconnected · reopen Omni Assistant");
 			const takenOver = piTakenOver || event.code === 4001;
+			if (takenOver && !document.hidden && Date.now() <= foregroundCatchUpUntil) {
+				foregroundCatchUpUntil = 0;
+				piTakenOver = false;
+				hadDetach = true;
+				connectPi({ force: true });
+				return;
+			}
 			piTakenOver = takenOver;
 			hadDetach = true;
 			syncPiControls();
@@ -317,6 +369,14 @@ export function openOmniAssistant(): void {
 				},
 				request(id, payload, result) {
 					if (!piConnected) {
+						if (document.hidden || piTakenOver) {
+							result(
+								piTakenOver
+									? "Pi is currently open in another tab. Ask the user to return to Omni Assistant or tap Reconnect Pi, then try again."
+									: "Omni Assistant is in the background and Pi is disconnected. Wait until the user returns and try again.",
+							);
+							return;
+						}
 						if (!piConnecting) connectPi();
 						line("Pi", "Reconnecting to Pi…");
 						result("Pi is reconnecting right now. Wait a moment and try again.");
@@ -325,7 +385,7 @@ export function openOmniAssistant(): void {
 					pending.set(id, result);
 					if (!command(`omni-call ${id} ${encodeRelayVoice(payload)}`)) {
 						pending.delete(id);
-						if (!piConnecting) connectPi();
+						if (!document.hidden && !piTakenOver && !piConnecting) connectPi();
 						result("Pi is reconnecting right now. Wait a moment and try again.");
 					}
 				},
@@ -378,6 +438,10 @@ export function openOmniAssistant(): void {
 	}
 	function shutdown() {
 		closed = true;
+		bfcacheSuspended = false;
+		hiddenSince = 0;
+		foregroundCatchUpUntil = 0;
+		stopWatchdog();
 		clearTimers();
 		stream?.stop();
 		closeSocket();
@@ -403,6 +467,10 @@ export function openOmniAssistant(): void {
 					if (!event.omni?.system_prompt || !event.omni.tools?.length || event.model !== target)
 						return disconnect("Omni Assistant is not available with the selected Pi model.");
 					config = event.omni;
+				}
+				if (connectTimer) {
+					clearTimeout(connectTimer);
+					connectTimer = undefined;
 				}
 				piConnecting = false;
 				piConnected = true;
@@ -510,6 +578,10 @@ export function openOmniAssistant(): void {
 				line("Pi error", "Reattached to an unexpected Pi chat");
 				return;
 			}
+			if (connectTimer) {
+				clearTimeout(connectTimer);
+				connectTimer = undefined;
+			}
 			piConnecting = false;
 			piConnected = true;
 			piTakenOver = false;
@@ -580,33 +652,78 @@ export function openOmniAssistant(): void {
 		}
 	}
 	connectPi();
+	startWatchdog();
 	const visibility = () => {
 		if (document.hidden) {
+			if (!hiddenSince) hiddenSince = Date.now();
+			foregroundCatchUpUntil = 0;
 			clearTimers();
 			if (!stream?.isPaused()) stream?.stop();
 			return;
 		}
-		if (closed || !config) return;
+		if (closed || bfcacheSuspended || !config) return;
+		if (hiddenSince) {
+			hiddenSince = 0;
+			foregroundCatchUpUntil = Date.now() + PI_RESUME_TAKEOVER_WINDOW_MS;
+		}
 		if (!piConnected) {
+			foregroundCatchUpUntil = 0;
 			connectPi({ force: piConnecting });
 			return;
 		}
 		if (resumeTimer) clearTimeout(resumeTimer);
 		resumeTimer = setTimeout(() => {
 			resumeTimer = undefined;
-			if (!closed && piConnected && Date.now() - lastPiMessageAt >= PI_RESUME_STALE_MS) {
+			if (
+				!closed &&
+				!bfcacheSuspended &&
+				piConnected &&
+				Date.now() - lastPiMessageAt >= PI_RESUME_STALE_MS
+			) {
 				connectPi({ force: true });
 			}
 		}, PI_RESUME_GRACE_MS);
 	};
 	const online = () => {
-		if (!closed && config && !piConnected && !piConnecting && !piTakenOver && !document.hidden) {
+		if (
+			!closed &&
+			!bfcacheSuspended &&
+			config &&
+			!piConnected &&
+			!piConnecting &&
+			!piTakenOver &&
+			!document.hidden
+		) {
 			connectPi();
 		}
 	};
+	const onPageHide = (event: PageTransitionEvent) => {
+		if (closed) return;
+		if (event?.persisted) {
+			bfcacheSuspended = true;
+			hiddenSince = 0;
+			foregroundCatchUpUntil = 0;
+			stopWatchdog();
+			clearTimers();
+			stream?.stop();
+			closeSocket();
+			piConnected = piConnecting = false;
+			abort.hidden = true;
+			syncPiControls();
+			return;
+		}
+		shutdown();
+	};
+	const onPageShow = (event: PageTransitionEvent) => {
+		if (closed || !bfcacheSuspended || !event?.persisted) return;
+		bfcacheSuspended = false;
+		startWatchdog();
+		connectPi({ fresh: !config, force: true });
+	};
 	document.addEventListener("visibilitychange", visibility);
 	window.addEventListener("online", online);
-	window.addEventListener("pagehide", shutdown);
+	window.addEventListener("pagehide", onPageHide);
+	window.addEventListener("pageshow", onPageShow);
 	// Android keyboards can shrink only the visual viewport, leaving 100dvh unchanged.
 	const overlay = el("div", { id: "omni-assistant" }, box);
 	const viewport = window.visualViewport;
@@ -625,7 +742,8 @@ export function openOmniAssistant(): void {
 			viewport?.removeEventListener("scroll", fitViewport);
 			document.removeEventListener("visibilitychange", visibility);
 			window.removeEventListener("online", online);
-			window.removeEventListener("pagehide", shutdown);
+			window.removeEventListener("pagehide", onPageHide);
+			window.removeEventListener("pageshow", onPageShow);
 		},
 	});
 	line(

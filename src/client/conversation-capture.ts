@@ -16,6 +16,38 @@ export interface ConversationCapture {
 }
 
 const INPUT_RATE = 16_000;
+export const AUDIO_TRANSITION_TIMEOUT_MS = 4_000;
+
+/** Bound an AudioContext suspend/resume call by timeout and AbortSignal. */
+export async function settleAudioTransition(
+	op: () => Promise<void>,
+	options: {
+		signal?: AbortSignal;
+		timeoutMs?: number;
+		timeoutMessage: string;
+	},
+): Promise<void> {
+	const { signal, timeoutMs = AUDIO_TRANSITION_TIMEOUT_MS, timeoutMessage } = options;
+	signal?.throwIfAborted();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let onAbort: (() => void) | undefined;
+	try {
+		await Promise.race([
+			op(),
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
+				if (signal) {
+					onAbort = () => reject(signal.reason ?? new Error("Aborted"));
+					signal.addEventListener("abort", onAbort, { once: true });
+				}
+			}),
+		]);
+	} finally {
+		if (timer) clearTimeout(timer);
+		if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+	}
+	signal?.throwIfAborted();
+}
 
 export async function captureConversation(
 	onSpeech: () => void,
@@ -72,23 +104,14 @@ export async function captureConversation(
 		signal?.throwIfAborted();
 		signal?.addEventListener("abort", close, { once: true });
 		context = options?.context ?? new AudioContext();
+		const activeContext = context;
 		if (options?.onInterrupted) {
 			// A browser can leave resume() pending until it gets another user gesture.
-			let timer: ReturnType<typeof setTimeout> | undefined;
-			try {
-				await Promise.race([
-					context.resume(),
-					new Promise<never>((_, reject) => {
-						timer = setTimeout(
-							() => reject(new Error("Audio unavailable. Tap Start microphone to retry.")),
-							4_000,
-						);
-					}),
-				]);
-			} finally {
-				clearTimeout(timer);
-			}
-		} else await context.resume();
+			await settleAudioTransition(() => activeContext.resume(), {
+				signal,
+				timeoutMessage: "Audio unavailable. Tap Start microphone to retry.",
+			});
+		} else await activeContext.resume();
 		signal?.throwIfAborted();
 		const { MicVAD, utils } = await import("@ricky0123/vad-web");
 		signal?.throwIfAborted();
@@ -237,12 +260,35 @@ export async function captureConversation(
 					speechTimer = null;
 					speechRemaining -= performance.now() - speechStartedAt;
 				}
-				await context?.suspend();
+				if (!context) return;
+				const current = context;
+				await settleAudioTransition(() => current.suspend(), {
+					signal,
+					timeoutMessage: "Audio could not pause.",
+				});
+				if (closed || signal?.aborted) return;
+				if (
+					(options?.onInterrupted || current.state !== undefined) &&
+					current.state !== "suspended"
+				)
+					throw new Error("Audio could not pause.");
 			},
 			resume: async () => {
 				if (closed || !paused) return;
-				await context?.resume();
-				if (closed) return;
+				if (context) {
+					const current = context;
+					await settleAudioTransition(() => current.resume(), {
+						signal,
+						timeoutMessage: "Audio could not resume.",
+					});
+					if (closed || signal?.aborted) return;
+					if (
+						(options?.onInterrupted || current.state !== undefined) &&
+						current.state !== "running"
+					)
+						throw new Error("Audio could not resume.");
+				}
+				if (closed || signal?.aborted) return;
 				paused = false;
 				revision++;
 				lastSound = performance.now();

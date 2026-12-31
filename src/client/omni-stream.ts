@@ -1,10 +1,24 @@
 /** One disposable MiniCPM connection. No job ownership, retries or chat history. */
 import type { OmniConfig } from "../shared/relay.js";
 import { transcribeAudio } from "./api.js";
-import { type ConversationCapture, captureConversation } from "./conversation-capture.js";
+import {
+	type ConversationCapture,
+	captureConversation,
+	settleAudioTransition,
+} from "./conversation-capture.js";
 import { uuid } from "./dom.js";
 import { cameraJpeg, OmniSpeaker, u8ToB64 } from "./omni-media.js";
 import { createRelayWakeLock } from "./relay-wake-lock.js";
+
+/** Max silence after opening WS / sending start before any bridge status or ready frame. */
+const VOICE_OPEN_SILENT_MS = 20_000;
+/** Server4 cold boot allows 120s GPU start + 90s session init while emitting status frames. */
+const VOICE_BOOT_PROGRESS_MS = 135_000;
+const VOICE_BOOT_MAX_MS = 240_000;
+/** Active unpaused units normally commit within bridge MAX_LAG (~4s). */
+const VOICE_STALL_MS = 25_000;
+const VOICE_WATCHDOG_TICK_MS = 5_000;
+const MAX_QUEUED_REPORTS = 64;
 
 interface ToolCall {
 	tool_call_id: string;
@@ -48,6 +62,7 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 	const calls = new Set<string>();
 	const events = new Set<string>();
 	const queuedReports: string[] = [];
+	const unackedUnits = new Map<number, number>();
 	const pcm = new Float32Array(16000);
 	let offset = 0;
 	let sent = 0;
@@ -56,6 +71,11 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 	let ready = false;
 	let paused = false;
 	let pauseBusy = false;
+	let omittedReports = 0;
+	let socketStartedAt = 0;
+	let lastBootProgressAt = 0;
+	let sawBootProgress = false;
+	let watchdog: ReturnType<typeof setInterval> | undefined;
 	let capture: ConversationCapture | undefined;
 	let socket: WebSocket | undefined;
 	let camera: MediaStream | undefined;
@@ -68,11 +88,20 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 		if (signal.aborted) return;
 		send({ type: "stop" });
 		controller.abort();
+		if (watchdog) {
+			clearInterval(watchdog);
+			watchdog = undefined;
+		}
 		ready = false;
 		paused = false;
 		queuedReports.length = 0;
+		omittedReports = 0;
+		unackedUnits.clear();
 		speaker.stop();
-		socket?.close();
+		if (socket) {
+			socket.onopen = socket.onclose = socket.onerror = socket.onmessage = null;
+			socket.close();
+		}
 		camera?.getTracks().forEach((track) => {
 			track.stop();
 		});
@@ -126,6 +155,7 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 			if (next) {
 				paused = true;
 				offset = 0;
+				unackedUnits.clear();
 				speaker.stop();
 				audibleFrom = sent + 1;
 				capture.discard();
@@ -139,20 +169,44 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 					view.paused?.(true);
 				}
 			} else {
+				if (document.hidden) {
+					stop();
+					return;
+				}
 				if (!socket || socket.readyState !== WebSocket.OPEN) {
 					stop("Voice disconnected.");
+					return;
+				}
+				await capture.resume();
+				if (signal.aborted) return;
+				if (document.hidden) {
+					stop();
+					return;
+				}
+				if (!socket || socket.readyState !== WebSocket.OPEN) {
+					stop("Voice disconnected.");
+					return;
+				}
+				if (camera?.getVideoTracks().some((track) => track.readyState === "ended")) {
+					stop("Camera disconnected.");
 					return;
 				}
 				camera?.getVideoTracks().forEach((track) => {
 					track.enabled = true;
 				});
-				await capture.resume();
-				if (signal.aborted) return;
 				paused = false;
+				unackedUnits.clear();
 				audibleFrom = sent + 1;
 				wake(true);
 				view.status("Listening", true);
 				view.paused?.(false);
+				if (omittedReports > 0) {
+					const count = omittedReports;
+					omittedReports = 0;
+					sendReport(
+						`${count} earlier update${count === 1 ? "" : "s"} omitted while paused. Check the work chat for details.`,
+					);
+				}
 				const pending = queuedReports.splice(0);
 				for (const content of pending) sendReport(content);
 			}
@@ -175,9 +229,11 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 				offset = 0;
 				const jpeg = video && cameraJpeg(video, canvas);
 				if (video && !jpeg) throw new Error("Camera lost. Restart voice to retry.");
+				const id = ++sent;
+				unackedUnits.set(id, Date.now());
 				send({
 					type: "unit",
-					input_id: `u${++sent}`,
+					input_id: `u${id}`,
 					audio: u8ToB64(new Uint8Array(pcm.buffer)),
 					...(jpeg ? { frame: jpeg } : {}),
 				});
@@ -188,8 +244,11 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 	}
 
 	async function start() {
-		await context.resume();
-		signal.throwIfAborted();
+		await settleAudioTransition(() => context.resume(), {
+			signal,
+			timeoutMessage: "Audio could not start.",
+		});
+		if (context.state && context.state !== "running") throw new Error("Audio could not start.");
 		if (video) {
 			camera = await navigator.mediaDevices.getUserMedia({
 				video: {
@@ -241,9 +300,35 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 		);
 		signal.throwIfAborted();
 		view.status("Connecting to Server4…", false);
+		socketStartedAt = Date.now();
+		lastBootProgressAt = socketStartedAt;
+		sawBootProgress = false;
 		socket = new WebSocket(
 			`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/omni-live/ws`,
 		);
+		watchdog = setInterval(() => {
+			if (signal.aborted || !socket) return;
+			const now = Date.now();
+			if (!ready) {
+				const elapsed = now - socketStartedAt;
+				if (!sawBootProgress && elapsed >= VOICE_OPEN_SILENT_MS) {
+					stop("Voice bridge did not respond.");
+					return;
+				}
+				if (
+					sawBootProgress &&
+					(now - lastBootProgressAt >= VOICE_BOOT_PROGRESS_MS || elapsed >= VOICE_BOOT_MAX_MS)
+				) {
+					stop("Server4 did not finish starting.");
+				}
+				return;
+			}
+			if (paused) return;
+			const oldest = unackedUnits.values().next().value;
+			if (oldest !== undefined && now - oldest >= VOICE_STALL_MS) {
+				stop("Voice connection stalled.");
+			}
+		}, VOICE_WATCHDOG_TICK_MS);
 		socket.onopen = () =>
 			send({
 				type: "start",
@@ -260,8 +345,13 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 				const ev = JSON.parse(data);
 				if (ev.type === "error" || ev.type === "upstream_closed")
 					return stop(ev.message || ev.reason || "Server4 disconnected");
-				if (ev.type === "status" && typeof ev.message === "string")
+				if (ev.type === "status" && typeof ev.message === "string") {
+					if (!ready) {
+						sawBootProgress = true;
+						lastBootProgressAt = Date.now();
+					}
 					return view.status(ev.message, ready && !paused);
+				}
 				if (ev.type === "ready") {
 					if (ev.assistant !== true)
 						return stop("Bridge lacks Omni Assistant support. No audio sent.");
@@ -278,8 +368,14 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 				}
 				const unit = /^u[1-9]\d*$/.test(ev.input_id) ? Number(ev.input_id.slice(1)) : 0;
 				if (!unit || unit > sent) return;
-				if (ev.type === "unit_done" && typeof ev.lag_ms === "number")
-					view.lag(`${(ev.lag_ms / 1000).toFixed(1)} s lag · ${ev.in_flight ?? 0} in flight`);
+				if (ev.type === "unit_done") {
+					for (const id of unackedUnits.keys()) {
+						if (id <= unit) unackedUnits.delete(id);
+						else break;
+					}
+					if (typeof ev.lag_ms === "number")
+						view.lag(`${(ev.lag_ms / 1000).toFixed(1)} s lag · ${ev.in_flight ?? 0} in flight`);
+				}
 				if (ev.type === "tool_call") handleToolCall(ev);
 				if (paused || unit < audibleFrom) return;
 				if (ev.type === "audio" && typeof ev.audio === "string")
@@ -296,11 +392,15 @@ export function startOmniStream(config: OmniConfig, video: HTMLVideoElement | nu
 		interrupt,
 		pause: () => setPaused(true),
 		resume: () => setPaused(false),
-		isPaused: () => paused,
+		// Only a settled pause may keep the stream alive while backgrounded.
+		isPaused: () => paused && !pauseBusy,
 		report(content: string) {
 			if (!ready || signal.aborted) return;
 			if (paused) {
-				if (queuedReports.length >= 8) queuedReports.shift();
+				if (queuedReports.length >= MAX_QUEUED_REPORTS) {
+					queuedReports.shift();
+					omittedReports++;
+				}
 				queuedReports.push(content);
 				return;
 			}
