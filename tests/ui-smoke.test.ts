@@ -6187,7 +6187,14 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			});
 			await page.locator("#input").fill("keep this draft");
 			await page.locator("#attach-btn").click();
-			expect(await page.locator(".plus-menu-label").allTextContents()).toEqual(["Attach file", "Relay", "Live camera", "Omni Assistant"]);
+			expect(await page.locator(".plus-menu-label").allTextContents()).toEqual([
+				"Attach file",
+				"Take photo",
+				"Record video",
+				"Relay",
+				"Live camera",
+				"Omni Assistant",
+			]);
 			await page.locator("#plus-menu-omni").click();
 			const dialog = page.getByRole("dialog", { name: "Omni Assistant" });
 			const button = (name: string) => dialog.getByRole("button", { name, exact: true });
@@ -6587,6 +6594,57 @@ describe("browser smoke", { timeout: 30_000 }, () => {
 			expect(sentPrompts[0].text).toContain("I can see a blue coffee mug on the desk.");
 			expect(Array.isArray(sentPrompts[0].images)).toBe(true);
 			expect(sentPrompts[0].images!.length).toBe(1);
+		} finally {
+			await page.close();
+		}
+	});
+
+	it("opens camera photo and video capture inputs from the + menu and attaches both", async () => {
+		const { page } = await openPage(`/s/${SEEDED_ID}`);
+		try {
+			await expect.poll(() => messages(page).innerText()).toContain("stored answer");
+			expect(await page.locator("#photo-input").getAttribute("accept")).toBe("image/*");
+			expect(await page.locator("#photo-input").getAttribute("capture")).toBe("environment");
+			expect(await page.locator("#photo-input").getAttribute("multiple")).toBeNull();
+			expect(await page.locator("#video-input").getAttribute("accept")).toBe("video/*");
+			expect(await page.locator("#video-input").getAttribute("capture")).toBe("environment");
+			expect(await page.locator("#video-input").getAttribute("multiple")).toBeNull();
+
+			await page.locator("#attach-btn").click();
+			await expect.poll(() => page.locator("#plus-menu").isVisible()).toBe(true);
+			const [photoChooser] = await Promise.all([
+				page.waitForEvent("filechooser"),
+				page.locator("#plus-menu-photo").click(),
+			]);
+			expect(await page.locator("#plus-menu").isVisible()).toBe(false);
+			expect(await photoChooser.element().getAttribute("id")).toBe("photo-input");
+			await photoChooser.setFiles({
+				name: "camera-shot.png",
+				mimeType: "image/png",
+				buffer: PNG_1X1,
+			});
+			await page.getByRole("button", { name: "Remove camera-shot.png", exact: true }).waitFor();
+
+			await page.locator("#attach-btn").click();
+			await expect.poll(() => page.locator("#plus-menu").isVisible()).toBe(true);
+			const [videoChooser] = await Promise.all([
+				page.waitForEvent("filechooser"),
+				page.locator("#plus-menu-video").click(),
+			]);
+			expect(await page.locator("#plus-menu").isVisible()).toBe(false);
+			expect(await videoChooser.element().getAttribute("id")).toBe("video-input");
+			await videoChooser.setFiles({
+				name: "camera-clip.mp4",
+				mimeType: "video/mp4",
+				buffer: Buffer.from("fake-mp4-video"),
+			});
+			await page.getByRole("button", { name: "Remove camera-clip.mp4", exact: true }).waitFor();
+
+			await page.locator("#input").fill("Check these");
+			await page.locator("#send-btn").click();
+			await expect.poll(() => page.locator(".row-assistant").count()).toBe(2);
+			expect(lastPrompt().message).toContain("[file: camera-clip.mp4]");
+			expect(lastPrompt().images).toHaveLength(1);
 		} finally {
 			await page.close();
 		}

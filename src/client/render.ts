@@ -23,6 +23,7 @@ import { $, el, escapeHtml, type LiveAssistantDom, mountModal } from "./dom.js";
 import {
 	ARROW_DOWN_ICON,
 	ARROW_UP_ICON,
+	CAMERA_ICON,
 	CANCEL_ICON,
 	CLOCK_ICON,
 	COLLAPSE_ICON,
@@ -51,6 +52,7 @@ import {
 	STEER_ICON,
 	STOP_ICON,
 	TRASH_ICON,
+	VIDEO_RECORD_ICON,
 	VOICE_MODE_OFF_ICON,
 	VOICE_MODE_REPLY_ICON,
 	VOICE_MODE_SEND_ICON,
@@ -3007,6 +3009,36 @@ export function renderShell(): void {
 			"button",
 			{
 				class: "plus-menu-item",
+				id: "plus-menu-photo",
+				type: "button",
+				role: "menuitem",
+				onclick: () => {
+					closePlusMenu();
+					$<HTMLInputElement>("#photo-input").click();
+				},
+			},
+			iconEl(CAMERA_ICON),
+			el("span", { class: "plus-menu-label" }, "Take photo"),
+		),
+		el(
+			"button",
+			{
+				class: "plus-menu-item",
+				id: "plus-menu-video",
+				type: "button",
+				role: "menuitem",
+				onclick: () => {
+					closePlusMenu();
+					$<HTMLInputElement>("#video-input").click();
+				},
+			},
+			iconEl(VIDEO_RECORD_ICON),
+			el("span", { class: "plus-menu-label" }, "Record video"),
+		),
+		el(
+			"button",
+			{
+				class: "plus-menu-item",
 				id: "plus-menu-relay",
 				type: "button",
 				role: "menuitem",
@@ -3060,7 +3092,7 @@ export function renderShell(): void {
 			class: "icon-btn",
 			id: "attach-btn",
 			type: "button",
-			title: "Add file, Relay, Live camera or Omni Assistant",
+			title: "Add file, photo, video, Relay, Live camera or Omni Assistant",
 			"aria-label": "More options",
 			"aria-haspopup": "menu",
 			"aria-controls": "plus-menu",
@@ -3199,6 +3231,20 @@ export function renderShell(): void {
 	);
 	composerWrap.append(composer);
 	main.append(composerWrap);
+	const photoInput = el("input", {
+		type: "file",
+		id: "photo-input",
+		accept: "image/*",
+		hidden: true,
+	});
+	photoInput.setAttribute("capture", "environment");
+	const videoInput = el("input", {
+		type: "file",
+		id: "video-input",
+		accept: "video/*",
+		hidden: true,
+	});
+	videoInput.setAttribute("capture", "environment");
 	main.append(
 		el("input", {
 			type: "file",
@@ -3206,6 +3252,8 @@ export function renderShell(): void {
 			hidden: true,
 			multiple: true,
 		}),
+		photoInput,
+		videoInput,
 	);
 
 	// Activity reuses the existing bar's second line, never a separate block.
@@ -3258,10 +3306,12 @@ export function renderShell(): void {
 	});
 	main.append(statusBar);
 
-	// File-input handler
-	$("#file-input").addEventListener("change", (e) => {
-		void shellHandlers?.handleFileAttach(e);
-	});
+	// File and camera-capture input handlers
+	for (const id of ["#file-input", "#photo-input", "#video-input"]) {
+		$(id).addEventListener("change", (e) => {
+			void shellHandlers?.handleFileAttach(e);
+		});
+	}
 
 	// Input handlers
 	const input = $<HTMLTextAreaElement>("#input");

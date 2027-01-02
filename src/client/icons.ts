@@ -23,9 +23,19 @@ export const CANCEL_ICON = svg('<path d="M6 6l12 12M18 6L6 18"/>', false, "20");
 export const REC_ICON =
 	'<svg class="icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="12" cy="12" r="7" fill="#ef4444"/></svg>';
 
-/** Composer + menu icons: attach file, Relay voice waveform, live camera. */
+/** Composer + menu icons: attach file, take photo, record video, Relay voice waveform, live camera. */
 export const PAPERCLIP_ICON = svg(
 	'<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+	false,
+	"18",
+);
+export const CAMERA_ICON = svg(
+	'<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/>',
+	false,
+	"18",
+);
+export const VIDEO_RECORD_ICON = svg(
+	'<path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/><circle cx="9" cy="12" r="2" fill="currentColor" stroke="none"/>',
 	false,
 	"18",
 );
